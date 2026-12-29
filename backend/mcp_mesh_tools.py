@@ -38,6 +38,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import trimesh
 from PIL import Image, ImageDraw
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components as _csgraph_connected_components
 from scipy.spatial import cKDTree
 
 try:
@@ -52,6 +54,21 @@ SERVER_NAME = "orbitscan-mesh"
 SERVER_VERSION = "0.2.0"
 MAX_MESH_BYTES = 200 * 1024 * 1024
 MAX_MESH_FACES = 5_000_000
+MAX_CONFIDENCE_JSON_BYTES = 16 * 1024 * 1024
+
+_SEMANTIC_REGIONS: Tuple[str, ...] = ("front", "back", "left", "right", "top", "bottom")
+_SEMANTIC_REGION_DIRS = np.array(
+    [
+        [0.0, -1.0, 0.0],  # front (-Y)
+        [0.0, 1.0, 0.0],   # back (+Y)
+        [-1.0, 0.0, 0.0],  # left (-X)
+        [1.0, 0.0, 0.0],   # right (+X)
+        [0.0, 0.0, 1.0],   # top (+Z)
+        [0.0, 0.0, -1.0],  # bottom (-Z)
+    ],
+    dtype=np.float64,
+)
+_REGION_SUMMARY_ORDER: Tuple[str, ...] = ("top", "bottom", "front", "back", "left", "right")
 
 
 _MESH_CACHE_LOCK = threading.Lock()
@@ -1411,7 +1428,352 @@ def _closest_surface_points_and_faces(
                 best_cp[upd] = cp[better]
                 best_fi[upd] = f_j[upd]
 
+    # Guard against sparse large-triangle corners (e.g. big flat box faces) where the k nearest
+    # sampled points can miss the closest triangle edge: re-check only isolated outliers > 0.5 mm.
+    outliers = np.flatnonzero(best_d > 0.5)
+    if 0 < len(outliers) <= max(200, int(0.03 * len(query_pts))):
+        if len(ref_triangles) <= 500:
+            q_out = query_pts[outliers]
+            for f_idx in range(len(ref_triangles)):
+                tri_rep = np.broadcast_to(ref_triangles[f_idx], (len(q_out), 3, 3))
+                cp = trimesh.triangles.closest_point(tri_rep, q_out)
+                d_sub = np.linalg.norm(q_out - cp, axis=1)
+                better = d_sub < best_d[outliers]
+                if np.any(better):
+                    upd = outliers[better]
+                    best_d[upd] = d_sub[better]
+                    best_cp[upd] = cp[better]
+                    best_fi[upd] = f_idx
+        elif len(ref_pts) > k:
+            k2 = min(48, len(ref_pts))
+            _, nn2 = tree.query(query_pts[outliers], k=k2, workers=1)
+            if k2 == 1:
+                nn2 = nn2[:, None]
+            cand2 = ref_face_idx[nn2]
+            prev = cand_fidx[outliers]
+            for j in range(k2):
+                f_j = cand2[:, j]
+                seen_prev = np.any(prev == f_j[:, None], axis=1)
+                if j > 0:
+                    seen_prev = seen_prev | np.any(cand2[:, :j] == f_j[:, None], axis=1)
+                sub_pos = np.flatnonzero(~seen_prev)
+                if len(sub_pos) == 0:
+                    continue
+                q_idx = outliers[sub_pos]
+                cp = trimesh.triangles.closest_point(ref_triangles[f_j[sub_pos]], query_pts[q_idx])
+                d_sub = np.linalg.norm(query_pts[q_idx] - cp, axis=1)
+                better = d_sub < best_d[q_idx]
+                if np.any(better):
+                    upd = q_idx[better]
+                    best_d[upd] = d_sub[better]
+                    best_cp[upd] = cp[better]
+                    best_fi[upd] = f_j[sub_pos][better]
+
     return best_cp, best_d, best_fi
+
+
+def _reject_symlink_and_ancestors(raw_path: Path, *, field_name: str) -> None:
+    """Reject symlinked path or non-root ancestor directories BEFORE resolve()/open()."""
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing symlinked {field_name}: {raw_path.name}")
+    for anc in raw_path.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked ancestor directory for {field_name}: {raw_path.name}")
+
+
+def _parse_aabb_box(item: Any) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """Parse a 3D AABB from `[x0,y0,z0,x1,y1,z1]`, `[[x0,y0,z0],[x1,y1,z1]]`, or dict box formats."""
+    if isinstance(item, dict):
+        for nested_key in ("bbox", "box", "bounds_mm", "bounds"):
+            if nested_key in item and item[nested_key] is not None:
+                parsed = _parse_aabb_box(item[nested_key])
+                if parsed is not None:
+                    return parsed
+        raw_min = item.get("min_xyz") if "min_xyz" in item else item.get("min")
+        raw_max = item.get("max_xyz") if "max_xyz" in item else item.get("max")
+        if raw_min is None or raw_max is None:
+            return None
+        if not isinstance(raw_min, (list, tuple)) or not isinstance(raw_max, (list, tuple)):
+            return None
+        if len(raw_min) != 3 or len(raw_max) != 3:
+            return None
+        if any(isinstance(v, bool) for v in raw_min) or any(isinstance(v, bool) for v in raw_max):
+            return None
+        try:
+            lo = np.asarray(raw_min, dtype=np.float64)
+            hi = np.asarray(raw_max, dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
+        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+            return None
+        return np.minimum(lo, hi), np.maximum(lo, hi)
+
+    if isinstance(item, (list, tuple)):
+        if len(item) == 6 and not any(isinstance(v, (bool, list, tuple, dict)) for v in item):
+            try:
+                vals = np.asarray(item, dtype=np.float64)
+            except (TypeError, ValueError):
+                return None
+            if not np.all(np.isfinite(vals)):
+                return None
+            lo = vals[:3]
+            hi = vals[3:]
+            return np.minimum(lo, hi), np.maximum(lo, hi)
+        if len(item) == 2 and isinstance(item[0], (list, tuple)) and isinstance(item[1], (list, tuple)):
+            if len(item[0]) == 3 and len(item[1]) == 3:
+                if any(isinstance(v, bool) for v in item[0]) or any(isinstance(v, bool) for v in item[1]):
+                    return None
+                try:
+                    lo = np.asarray(item[0], dtype=np.float64)
+                    hi = np.asarray(item[1], dtype=np.float64)
+                except (TypeError, ValueError):
+                    return None
+                if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+                    return None
+                return np.minimum(lo, hi), np.maximum(lo, hi)
+
+    return None
+
+
+def _dedupe_aabb_boxes(boxes: Sequence[Tuple[np.ndarray, np.ndarray]]) -> List[Tuple[np.ndarray, np.ndarray]]:
+    seen: set[Tuple[float, ...]] = set()
+    out: List[Tuple[np.ndarray, np.ndarray]] = []
+    for lo, hi in boxes:
+        key = tuple(round(float(v), 5) for v in (*lo.tolist(), *hi.tolist()))
+        if key not in seen:
+            seen.add(key)
+            out.append((lo, hi))
+    return out
+
+
+def _load_confidence_ignore_boxes(confidence_json_path: Optional[str | Path]) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """Load untrusted/ignore AABB boxes from `scan_confidence.json` with pre-resolve symlink & 16 MiB checks."""
+    if confidence_json_path is None:
+        return []
+    raw_str = str(confidence_json_path).strip()
+    if not raw_str:
+        return []
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_str):
+        raise ValueError("confidence_json_path must not contain control characters")
+    raw_p = Path(raw_str).expanduser()
+    _reject_symlink_and_ancestors(raw_p, field_name="confidence_json_path")
+    resolved = raw_p.resolve()
+    if resolved.is_symlink():
+        raise ValueError(f"Refusing symlinked confidence_json_path: {raw_p.name}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"confidence_json_path not found: {resolved}")
+    st = resolved.stat()
+    if st.st_size > MAX_CONFIDENCE_JSON_BYTES:
+        raise ValueError(
+            f"confidence_json_path exceeds maximum allowed size ({MAX_CONFIDENCE_JSON_BYTES // (1024 * 1024)} MiB)"
+        )
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in confidence_json_path: {exc}") from exc
+
+    raw_items: List[Any] = []
+    if isinstance(data, list):
+        raw_items.extend(data)
+    elif isinstance(data, dict):
+        for key in (
+            "ignore_boxes",
+            "recommended_ignore_boxes_mm",
+            "exclude_boxes",
+            "untrusted_zones",
+            "low_confidence_zones",
+        ):
+            val = data.get(key)
+            if isinstance(val, list):
+                raw_items.extend(val)
+    else:
+        raise ValueError("confidence_json_path must contain a JSON object or array")
+
+    parsed: List[Tuple[np.ndarray, np.ndarray]] = []
+    for item in raw_items:
+        box = _parse_aabb_box(item)
+        if box is not None:
+            parsed.append(box)
+    return _dedupe_aabb_boxes(parsed)
+
+
+def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Return unit outward face normals for all faces of `mesh`."""
+    fn = np.asarray(mesh.face_normals, dtype=np.float64).copy()
+    if mesh.is_watertight and float(mesh.volume) < 0.0:
+        fn *= -1.0
+    lens = np.linalg.norm(fn, axis=1, keepdims=True)
+    return np.divide(fn, np.maximum(lens, 1e-12))
+
+
+def _assign_semantic_regions(normals: np.ndarray) -> np.ndarray:
+    """Assign unit normals to `_SEMANTIC_REGIONS` indices (0..5)."""
+    if len(normals) == 0:
+        return np.empty(0, dtype=np.int64)
+    dots = normals @ _SEMANTIC_REGION_DIRS.T
+    return np.argmax(dots, axis=1).astype(np.int64)
+
+
+def _compute_signed_regions_and_hotspots(
+    cad_pts: np.ndarray,
+    cad_nrm: np.ndarray,
+    cad_cp: np.ndarray,
+    cad_d: np.ndarray,
+    cad_ref_nrm: np.ndarray,
+    scan_pts: np.ndarray,
+    scan_nrm: np.ndarray,
+    scan_cp: np.ndarray,
+    scan_d: np.ndarray,
+    scan_ref_nrm: np.ndarray,
+    part_diag_mm: float,
+    max_hotspots: int = 5,
+) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    """Compute signed per-region summary (`+` CAD proud, `-` CAD recessed) and top-K localized hotspot clusters."""
+    # CAD -> Scan signed deviations (+ = CAD proud of scan, - = CAD recessed inside scan)
+    if len(cad_pts) > 0:
+        diff_c = cad_pts - cad_cp
+        proj_c = np.einsum("ij,ij->i", diff_c, cad_ref_nrm)
+        amb_c = np.abs(proj_c) < (1e-3 * np.maximum(cad_d, 1e-6))
+        if np.any(amb_c):
+            proj_c = np.where(amb_c, np.einsum("ij,ij->i", diff_c, cad_nrm), proj_c)
+        signed_c = np.where(cad_d < 1e-6, 0.0, np.where(proj_c >= 0.0, 1.0, -1.0) * cad_d)
+        reg_c = _assign_semantic_regions(cad_nrm)
+    else:
+        signed_c = np.empty(0, dtype=np.float64)
+        reg_c = np.empty(0, dtype=np.int64)
+
+    # Scan -> CAD signed deviations (flipped sign so + = CAD proud, - = CAD recessed)
+    if len(scan_pts) > 0:
+        diff_s = scan_pts - scan_cp
+        proj_s = np.einsum("ij,ij->i", diff_s, scan_ref_nrm)
+        amb_s = np.abs(proj_s) < (1e-3 * np.maximum(scan_d, 1e-6))
+        if np.any(amb_s):
+            proj_s = np.where(amb_s, np.einsum("ij,ij->i", diff_s, scan_nrm), proj_s)
+        signed_s = np.where(scan_d < 1e-6, 0.0, np.where(proj_s >= 0.0, -1.0, 1.0) * scan_d)
+        reg_s = _assign_semantic_regions(scan_nrm)
+    else:
+        signed_s = np.empty(0, dtype=np.float64)
+        reg_s = np.empty(0, dtype=np.int64)
+
+    all_pts = np.vstack([cad_pts, scan_pts]) if (len(cad_pts) and len(scan_pts)) else (cad_pts if len(cad_pts) else scan_pts)
+    all_signed = np.concatenate([signed_c, signed_s])
+    all_reg = np.concatenate([reg_c, reg_s])
+
+    region_summary: Dict[str, Dict[str, Any]] = {}
+    name_to_idx = {name: idx for idx, name in enumerate(_SEMANTIC_REGIONS)}
+    for rname in _REGION_SUMMARY_ORDER:
+        r_idx = name_to_idx[rname]
+        vals = all_signed[all_reg == r_idx]
+        if len(vals) == 0:
+            region_summary[rname] = {
+                "sample_count": 0,
+                "signed_median_mm": 0.0,
+                "signed_mean_mm": 0.0,
+                "abs_p95_mm": 0.0,
+                "signed_min_mm": 0.0,
+                "signed_max_mm": 0.0,
+                "direction": "flush",
+            }
+            continue
+        med_v = float(np.median(vals))
+        mean_v = float(np.mean(vals))
+        abs_p95 = float(np.percentile(np.abs(vals), 95))
+        min_v = float(np.min(vals))
+        max_v = float(np.max(vals))
+        if med_v > 0.1 or (abs(med_v) <= 0.1 and mean_v > 0.15):
+            direction = "proud"
+        elif med_v < -0.1 or (abs(med_v) <= 0.1 and mean_v < -0.15):
+            direction = "recessed"
+        else:
+            direction = "flush"
+        region_summary[rname] = {
+            "sample_count": int(len(vals)),
+            "signed_median_mm": round(med_v, 3),
+            "signed_mean_mm": round(mean_v, 3),
+            "abs_p95_mm": round(abs_p95, 3),
+            "signed_min_mm": round(min_v, 3),
+            "signed_max_mm": round(max_v, 3),
+            "direction": direction,
+        }
+
+    # Localized worst hotspot clusters (connected-component clustering per semantic region & sign)
+    hotspots: List[Dict[str, Any]] = []
+    if len(all_signed) > 0:
+        abs_all = np.abs(all_signed)
+        cand_mask = abs_all >= 0.15
+        if np.any(cand_mask):
+            link_r = float(np.clip(part_diag_mm * 0.08, 3.0, 20.0))
+            raw_clusters: List[Dict[str, Any]] = []
+
+            for r_idx, r_name in enumerate(_SEMANTIC_REGIONS):
+                for is_proud in (True, False):
+                    if is_proud:
+                        g_mask = cand_mask & (all_reg == r_idx) & (all_signed >= 0.0)
+                    else:
+                        g_mask = cand_mask & (all_reg == r_idx) & (all_signed < 0.0)
+                    g_idx = np.flatnonzero(g_mask)
+                    if len(g_idx) == 0:
+                        continue
+
+                    # Keep spatial uniformity when downsampling large uniform faces
+                    stride = 1
+                    if len(g_idx) > 800:
+                        stride = max(1, len(g_idx) // 800)
+                        g_idx = g_idx[::stride]
+
+                    g_pts = all_pts[g_idx]
+                    g_signed = all_signed[g_idx]
+                    g_abs = abs_all[g_idx]
+                    n_g = len(g_pts)
+
+                    if n_g == 1:
+                        n_comp = 1
+                        labels = np.zeros(1, dtype=np.int64)
+                    else:
+                        tree = cKDTree(g_pts)
+                        pairs = tree.query_pairs(r=link_r, output_type="ndarray")
+                        if len(pairs) > 0:
+                            graph = csr_matrix(
+                                (np.ones(len(pairs), dtype=np.int8), (pairs[:, 0], pairs[:, 1])),
+                                shape=(n_g, n_g),
+                            )
+                            n_comp, labels = _csgraph_connected_components(graph, directed=False)
+                        else:
+                            n_comp = n_g
+                            labels = np.arange(n_g, dtype=np.int64)
+
+                    for comp_id in range(n_comp):
+                        mem = np.flatnonzero(labels == comp_id)
+                        if len(mem) == 0:
+                            continue
+                        m_abs = g_abs[mem]
+                        m_signed = g_signed[mem]
+                        m_pts = g_pts[mem]
+                        peak_abs = float(np.max(m_abs))
+                        core_mask = m_abs >= (0.5 * peak_abs)
+                        core_signed = m_signed[core_mask] if np.any(core_mask) else m_signed
+                        core_pts = m_pts[core_mask] if np.any(core_mask) else m_pts
+                        rep_signed = float(np.median(core_signed))
+                        center = np.mean(core_pts, axis=0)
+                        raw_clusters.append(
+                            {
+                                "center_xyz_mm": [round(float(v), 2) for v in center.tolist()],
+                                "signed_mm": round(rep_signed, 3),
+                                "abs_mm": round(abs(rep_signed), 3),
+                                "direction": "proud" if rep_signed >= 0.0 else "recessed",
+                                "region": r_name,
+                                "sample_count": int(len(mem) * stride),
+                            }
+                        )
+
+            raw_clusters.sort(key=lambda h: (-h["abs_mm"], -h["sample_count"], h["region"], h["direction"]))
+            hotspots = raw_clusters[:max_hotspots]
+
+    return region_summary, hotspots
 
 
 def _uniform_scale_mesh_copy(mesh: trimesh.Trimesh, scale: float) -> trimesh.Trimesh:
@@ -1567,22 +1929,42 @@ def compare_cad_to_scan(
     sample_count: int = 15000,
     expected_scale: float = 1.0,
     edit_zones: Optional[Sequence[Dict[str, Any]]] = None,
+    confidence_json_path: Optional[str] = None,
+    exclude_boxes: Optional[Sequence[Any]] = None,
+    outer_skin_only: bool = False,
 ) -> Dict[str, Any]:
     """Align CAD to scan (optional normal-gated trimmed SVD ICP) and compute exact point-to-surface deviation statistics."""
     eff_scale = float(expected_scale)
     if not math.isfinite(eff_scale) or eff_scale < 0.05 or eff_scale > 20.0:
         raise ValueError(f"expected_scale must be between 0.05 and 20.0 (got {expected_scale})")
+
+    # Validate & parse confidence/exclude boxes up front (pre-resolve symlink check + 16 MiB cap)
+    conf_boxes: List[Tuple[np.ndarray, np.ndarray]] = _load_confidence_ignore_boxes(confidence_json_path)
+    if exclude_boxes is not None:
+        extra_parsed: List[Tuple[np.ndarray, np.ndarray]] = []
+        for item in exclude_boxes:
+            box = _parse_aabb_box(item)
+            if box is not None:
+                extra_parsed.append(box)
+        conf_boxes = _dedupe_aabb_boxes([*conf_boxes, *extra_parsed])
+
     scan = _load_trimesh(scan_path)
     if abs(eff_scale - 1.0) > 1e-4:
         scan = _uniform_scale_mesh_copy(scan, eff_scale)
     cad = _load_trimesh(cad_path)
     n = max(500, min(50000, int(sample_count)))
 
+    part_diag_mm = float(np.linalg.norm(scan.extents))
+    if part_diag_mm <= 200.0:
+        tol_scale = max(1.0, eff_scale)
+    else:
+        tol_scale = max(1.0, eff_scale, min(2.0, part_diag_mm / 200.0))
+
     rng = np.random.default_rng(42)
     scan_pts, scan_fidx = _fast_sample_surface(scan, n, rng)
     cad_pts, cad_fidx = _fast_sample_surface(cad, n, rng)
-    scan_fn = np.asarray(scan.face_normals, dtype=np.float64)
-    cad_fn0 = np.asarray(cad.face_normals, dtype=np.float64)
+    scan_fn = _outward_face_normals(scan)
+    cad_fn0 = _outward_face_normals(cad)
     scan_tree = cKDTree(scan_pts)
     scan_tris = scan.triangles
 
@@ -1620,6 +2002,38 @@ def compare_cad_to_scan(
             tf_used = tf
         icp_applied = True
 
+    cad_fn = _outward_face_normals(cad_aligned)
+
+    # Full unmasked bidirectional point-to-surface distances + closest points/faces
+    cp_c2s_all, d_c2s_all, fi_c2s_all = _closest_surface_points_and_faces(
+        cad_pts, scan_pts, scan_fidx, scan_tris, k_candidates=6, tree=scan_tree
+    )
+    cp_s2c_all, d_s2c_all, fi_s2c_all = _closest_surface_points_and_faces(
+        scan_pts, cad_pts, cad_fidx, cad_aligned.triangles, k_candidates=6
+    )
+
+    raw_all_dists = np.concatenate([d_c2s_all, d_s2c_all])
+    raw_unmasked_metrics = {
+        "median_mm": round(float(np.median(raw_all_dists)), 3),
+        "p95_mm": round(float(np.percentile(raw_all_dists, 95)), 3),
+        "max_mm": round(float(np.max(raw_all_dists)), 3),
+    }
+
+    # Confidence / exclude_boxes masking
+    cad_keep_mask = np.ones(len(cad_pts), dtype=bool)
+    scan_keep_mask = np.ones(len(scan_pts), dtype=bool)
+    confidence_excluded_points = 0
+    if conf_boxes:
+        cad_in_conf = np.zeros(len(cad_pts), dtype=bool)
+        scan_in_conf = np.zeros(len(scan_pts), dtype=bool)
+        for lo, hi in conf_boxes:
+            cad_in_conf |= np.all((cad_pts >= lo) & (cad_pts <= hi), axis=1)
+            scan_in_conf |= np.all((scan_pts >= lo) & (scan_pts <= hi), axis=1)
+        if np.any(~cad_in_conf) and np.any(~scan_in_conf):
+            cad_keep_mask = ~cad_in_conf
+            scan_keep_mask = ~scan_in_conf
+            confidence_excluded_points = int(np.sum(cad_in_conf)) + int(np.sum(scan_in_conf))
+
     # H6: Detect open-bottom mat scans (non-watertight scan with no downward-facing bottom surface
     # near scan_z_min) so a perfect watertight CAD model isn't falsely graded FAIL on its unscanned base!
     scan_z_min = float(np.min(scan_pts[:, 2]))
@@ -1627,24 +2041,29 @@ def compare_cad_to_scan(
     scan_bottom_down = (scan_pts[:, 2] <= scan_z_min + bottom_band_mm) & (scan_fn[scan_fidx, 2] < -0.75)
     scan_has_open_bottom = (not bool(scan.is_watertight)) and (float(np.mean(scan_bottom_down)) < 0.015)
 
-    cad_fn = np.asarray(cad_aligned.face_normals, dtype=np.float64)
-    cad_eval_pts = cad_pts
-    cad_eval_fidx = cad_fidx
     open_bottom_excluded = 0
     if scan_has_open_bottom:
-        cad_bottom_cap = (cad_pts[:, 2] <= scan_z_min + bottom_band_mm) & (cad_fn[cad_fidx, 2] < -0.75)
-        keep_cad = ~cad_bottom_cap
-        if int(np.sum(keep_cad)) >= max(200, int(0.2 * len(cad_pts))):
+        cad_bottom_cap = cad_keep_mask & (cad_pts[:, 2] <= scan_z_min + bottom_band_mm) & (cad_fn[cad_fidx, 2] < -0.75)
+        keep_after_ob = cad_keep_mask & (~cad_bottom_cap)
+        if int(np.sum(keep_after_ob)) >= max(200, int(0.2 * len(cad_pts))):
             open_bottom_excluded = int(np.sum(cad_bottom_cap))
-            cad_eval_pts = cad_pts[keep_cad]
-            cad_eval_fidx = cad_fidx[keep_cad]
+            cad_keep_mask = keep_after_ob
 
-    d_c2s = _surface_to_mesh_distances(cad_eval_pts, scan_pts, scan_fidx, scan_tris, tree=scan_tree)
-    d_s2c = _surface_to_mesh_distances(scan_pts, cad_pts, cad_fidx, cad_aligned.triangles)
+    cad_eval_pts = cad_pts[cad_keep_mask]
+    cad_eval_fidx = cad_fidx[cad_keep_mask]
+    d_c2s_eval = d_c2s_all[cad_keep_mask]
+    cp_c2s_eval = cp_c2s_all[cad_keep_mask]
+    fi_c2s_eval = fi_c2s_all[cad_keep_mask]
 
-    # Single-sided / hollow-shell scan split: when the scan is non-watertight and a meaningful fraction
-    # of CAD faces point opposite to the nearest observed scan surface (unobserved inner wall of a thin shell),
-    # grade observed-surface fidelity (`scan_to_cad` + outward-normal-matched `cad_to_scan`) honestly.
+    scan_eval_pts = scan_pts[scan_keep_mask]
+    scan_eval_fidx = scan_fidx[scan_keep_mask]
+    d_s2c_eval = d_s2c_all[scan_keep_mask]
+    cp_s2c_eval = cp_s2c_all[scan_keep_mask]
+    fi_s2c_eval = fi_s2c_all[scan_keep_mask]
+
+    # Single-sided / hollow-shell & outer-skin classification:
+    # Exclude only unobserved interior cavity walls (opposite normal OR non-aligned face strictly behind
+    # the observed outer scan surface); keep proud vertical ribs/fins and angled outer protrusions graded!
     _, nearest_scan_idx = scan_tree.query(cad_eval_pts, workers=1)
     cad_n_eval = cad_fn[cad_eval_fidx]
     nearest_scan_n = scan_fn[scan_fidx[nearest_scan_idx]]
@@ -1652,29 +2071,90 @@ def compare_cad_to_scan(
     signed_outward = np.einsum("ij,ij->i", cad_eval_pts - scan_pts[nearest_scan_idx], nearest_scan_n)
     aligned_cad_mask = normal_dots >= 0.5
     opposite_cad_mask = normal_dots <= -0.35
-    # Exclude only unobserved interior cavity walls (opposite normal OR non-aligned face strictly behind
-    # the observed outer scan surface); keep proud vertical ribs/fins and angled outer protrusions graded!
     unobserved_interior_mask = opposite_cad_mask | ((~aligned_cad_mask) & (signed_outward < -0.5 * max(1.0, eff_scale)))
     matched_cad_mask = ~unobserved_interior_mask
+
+    # Automatic false-floor detection (even on watertight capped scans):
+    # Synthetic flat bottom cap at z <= scan_z_min + 1.5*eff_scale (normal.z < -0.85, area share >= 5%)
+    # with large scan-to-CAD distance (median > 3.0 mm) while CAD is an open-bottom hollow shell above it
+    # (interior/opposite-normal faces above z_min + 2.0 mm AND outer non-floor faces match scan well).
+    scan_face_centers = np.asarray(scan.triangles_center, dtype=np.float64)
+    scan_face_areas = np.asarray(scan.area_faces, dtype=np.float64)
+    scan_floor_faces = (scan_face_centers[:, 2] <= scan_z_min + bottom_band_mm) & (scan_fn[:, 2] < -0.85)
+    scan_floor_area_share = float(np.sum(scan_face_areas[scan_floor_faces])) / max(float(np.sum(scan_face_areas)), 1e-9)
+    scan_floor_pts_mask = (scan_eval_pts[:, 2] <= scan_z_min + bottom_band_mm) & (scan_fn[scan_eval_fidx, 2] < -0.85)
+
+    d_c2s_outer = d_c2s_eval[matched_cad_mask] if np.any(matched_cad_mask) else d_c2s_eval
+    d_s2c_non_floor = d_s2c_eval[~scan_floor_pts_mask] if np.any(~scan_floor_pts_mask) else d_s2c_eval
+    cand_outer_dists = np.concatenate([d_c2s_outer, d_s2c_non_floor])
+    cand_outer_p95 = float(np.percentile(cand_outer_dists, 95))
+
+    cad_opposite_above = opposite_cad_mask & (cad_eval_pts[:, 2] > scan_z_min + 2.0 * eff_scale)
+    has_floor_cap = (
+        (scan_floor_area_share >= 0.05)
+        and (int(np.sum(scan_floor_pts_mask)) >= 20)
+        and (int(np.sum(~scan_floor_pts_mask)) >= 50)
+    )
+    floor_s2c_median = float(np.median(d_s2c_eval[scan_floor_pts_mask])) if np.any(scan_floor_pts_mask) else 0.0
+    cad_has_hollow_interior = (int(np.sum(cad_opposite_above)) >= 20) and (float(np.mean(cad_opposite_above)) >= 0.05)
+    false_floor_detected = bool(
+        has_floor_cap
+        and (floor_s2c_median > 3.0)
+        and cad_has_hollow_interior
+        and (cand_outer_p95 <= 3.5 * tol_scale)
+    )
+    false_floor_excluded_points = int(np.sum(scan_floor_pts_mask)) if false_floor_detected else 0
+
     unobserved_interior_fraction = (
-        float(np.mean(unobserved_interior_mask)) if not bool(scan.is_watertight) else 0.0
+        float(np.mean(unobserved_interior_mask))
+        if (not bool(scan.is_watertight) or false_floor_detected or bool(outer_skin_only))
+        else 0.0
     )
     single_sided_scan_detected = (
         (not bool(scan.is_watertight))
         and (unobserved_interior_fraction >= 0.12)
         and (int(np.sum(aligned_cad_mask)) >= max(200, int(0.25 * len(cad_eval_pts))))
     )
-    d_c2s_observed = d_c2s[matched_cad_mask] if np.any(matched_cad_mask) else d_c2s
-    obs_dists = np.concatenate([d_c2s_observed, d_s2c])
+    d_c2s_observed = d_c2s_outer
+    obs_dists = np.concatenate([d_c2s_observed, d_s2c_eval])
 
-    if single_sided_scan_detected:
-        d_c2s_grade = d_c2s_observed
+    d_s2c_outer = d_s2c_non_floor if false_floor_detected else d_s2c_eval
+    outer_skin_dists = np.concatenate([d_c2s_outer, d_s2c_outer])
+    outer_skin_fidelity = {
+        "outer_median_mm": round(float(np.median(outer_skin_dists)), 3),
+        "outer_p95_mm": round(float(np.percentile(outer_skin_dists, 95)), 3),
+        "outer_within_1mm_pct": round(float(np.mean(outer_skin_dists <= 1.0) * 100.0), 1),
+    }
+
+    use_outer_cad = bool(outer_skin_only) or false_floor_detected or single_sided_scan_detected
+    if use_outer_cad and np.any(matched_cad_mask):
+        d_c2s_grade = d_c2s_eval[matched_cad_mask]
         cad_grade_pts = cad_eval_pts[matched_cad_mask]
-        dists = obs_dists
+        cad_grade_fidx = cad_eval_fidx[matched_cad_mask]
+        cp_c2s_grade = cp_c2s_eval[matched_cad_mask]
+        fi_c2s_grade = fi_c2s_eval[matched_cad_mask]
     else:
-        d_c2s_grade = d_c2s
+        d_c2s_grade = d_c2s_eval
         cad_grade_pts = cad_eval_pts
-        dists = np.concatenate([d_c2s, d_s2c])
+        cad_grade_fidx = cad_eval_fidx
+        cp_c2s_grade = cp_c2s_eval
+        fi_c2s_grade = fi_c2s_eval
+
+    if false_floor_detected:
+        scan_grade_mask = ~scan_floor_pts_mask
+        d_s2c_grade = d_s2c_eval[scan_grade_mask]
+        scan_grade_pts = scan_eval_pts[scan_grade_mask]
+        scan_grade_fidx = scan_eval_fidx[scan_grade_mask]
+        cp_s2c_grade = cp_s2c_eval[scan_grade_mask]
+        fi_s2c_grade = fi_s2c_eval[scan_grade_mask]
+    else:
+        d_s2c_grade = d_s2c_eval
+        scan_grade_pts = scan_eval_pts
+        scan_grade_fidx = scan_eval_fidx
+        cp_s2c_grade = cp_s2c_eval
+        fi_s2c_grade = fi_s2c_eval
+
+    dists = np.concatenate([d_c2s_grade, d_s2c_grade])
 
     mean_mm = float(np.mean(dists))
     median_mm = float(np.median(dists))
@@ -1682,16 +2162,16 @@ def compare_cad_to_scan(
     p95_mm = float(np.percentile(dists, 95))
     p99_mm = float(np.percentile(dists, 99))
     max_mm = float(np.max(dists))
+    normalized_p95_pct = round(p95_mm / max(part_diag_mm, 1e-6) * 100.0, 3)
 
     within_025 = float(np.mean(dists <= 0.25) * 100.0)
     within_050 = float(np.mean(dists <= 0.50) * 100.0)
     within_100 = float(np.mean(dists <= 1.00) * 100.0)
 
-    s2c_p95 = float(np.percentile(d_s2c, 95))
+    s2c_p95 = float(np.percentile(d_s2c_grade, 95))
     c2s_p95 = float(np.percentile(d_c2s_grade, 95))
     missing_or_extra_feature = bool(max_mm > 3.5 or p99_mm > 2.0)
 
-    tol_scale = max(1.0, eff_scale)
     if (
         p95_mm <= 0.50 * tol_scale
         and p99_mm <= 1.25 * tol_scale
@@ -1709,6 +2189,21 @@ def compare_cad_to_scan(
     else:
         grade = "FAIL"
 
+    region_signed_summary, hotspots = _compute_signed_regions_and_hotspots(
+        cad_grade_pts,
+        cad_fn[cad_grade_fidx],
+        cp_c2s_grade,
+        d_c2s_grade,
+        scan_fn[fi_c2s_grade],
+        scan_grade_pts,
+        scan_fn[scan_grade_fidx],
+        cp_s2c_grade,
+        d_s2c_grade,
+        cad_fn[fi_s2c_grade],
+        part_diag_mm,
+        max_hotspots=5,
+    )
+
     # Optional outside-edit-zones preservation metrics for surgical revision verification
     outside_edit_zones_p99_mm: Optional[float] = None
     outside_edit_zones_max_mm: Optional[float] = None
@@ -1716,29 +2211,16 @@ def compare_cad_to_scan(
     if edit_zones is not None:
         parsed_zones: List[Tuple[np.ndarray, np.ndarray]] = []
         for z in edit_zones:
-            if not isinstance(z, dict):
-                continue
-            raw_min = z.get("min_xyz")
-            raw_max = z.get("max_xyz")
-            if raw_min is None or raw_max is None or len(raw_min) != 3 or len(raw_max) != 3:
-                continue
-            if any(isinstance(v, bool) for v in raw_min) or any(isinstance(v, bool) for v in raw_max):
-                continue
-            try:
-                lo = np.asarray(raw_min, dtype=np.float64)
-                hi = np.asarray(raw_max, dtype=np.float64)
-            except (TypeError, ValueError):
-                continue
-            if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
-                continue
-            parsed_zones.append((np.minimum(lo, hi), np.maximum(lo, hi)))
+            box = _parse_aabb_box(z)
+            if box is not None:
+                parsed_zones.append(box)
 
         in_cad = np.zeros(len(cad_grade_pts), dtype=bool)
-        in_scan = np.zeros(len(scan_pts), dtype=bool)
+        in_scan = np.zeros(len(scan_grade_pts), dtype=bool)
         for lo, hi in parsed_zones:
             in_cad |= np.all((cad_grade_pts >= lo) & (cad_grade_pts <= hi), axis=1)
-            in_scan |= np.all((scan_pts >= lo) & (scan_pts <= hi), axis=1)
-        outside_d = np.concatenate([d_c2s_grade[~in_cad], d_s2c[~in_scan]])
+            in_scan |= np.all((scan_grade_pts >= lo) & (scan_grade_pts <= hi), axis=1)
+        outside_d = np.concatenate([d_c2s_grade[~in_cad], d_s2c_grade[~in_scan]])
         outside_edit_zones_sample_count = int(len(outside_d))
         if len(outside_d) > 0:
             outside_edit_zones_p99_mm = round(float(np.percentile(outside_d, 99)), 3)
@@ -1765,14 +2247,14 @@ def compare_cad_to_scan(
     seam_vconf = _load_seam_confidence(scan_path, len(scan.vertices))
     if seam_vconf is not None:
         face_conf = seam_vconf[np.asarray(scan.faces, dtype=np.int64)].mean(axis=1)
-        w_s2c = np.clip(face_conf[scan_fidx], 0.05, 1.0)
+        w_s2c = np.clip(face_conf[scan_grade_fidx], 0.05, 1.0)
         # Keep d_c2s unweighted (weight=1.0) so genuine missing CAD features are NEVER hidden
         w_all = np.concatenate([np.ones(len(d_c2s_grade), dtype=np.float64), w_s2c])
         seam_weighted = {
             "confidence_file": "stitch_seam_confidence.bin",
             "low_confidence_fraction": round(float(np.mean(seam_vconf < 0.5)), 4),
-            "scan_to_cad_median_mm": round(_weighted_quantile(d_s2c, w_s2c, 0.50), 3),
-            "scan_to_cad_p95_mm": round(_weighted_quantile(d_s2c, w_s2c, 0.95), 3),
+            "scan_to_cad_median_mm": round(_weighted_quantile(d_s2c_grade, w_s2c, 0.50), 3),
+            "scan_to_cad_p95_mm": round(_weighted_quantile(d_s2c_grade, w_s2c, 0.95), 3),
             "median_mm": round(_weighted_quantile(dists, w_all, 0.50), 3),
             "p95_mm": round(_weighted_quantile(dists, w_all, 0.95), 3),
         }
@@ -1783,11 +2265,23 @@ def compare_cad_to_scan(
         "icp_aligned": icp_applied,
         "expected_scale": round(eff_scale, 6),
         "sample_count": n,
+        "part_diag_mm": round(part_diag_mm, 3),
+        "normalized_p95_pct": normalized_p95_pct,
+        "effective_tol_scale": round(tol_scale, 4),
+        "outer_skin_only": bool(outer_skin_only),
         "open_bottom_scan_detected": scan_has_open_bottom,
         "open_bottom_excluded_points": open_bottom_excluded,
+        "false_floor_detected": bool(false_floor_detected),
+        "false_floor_excluded_points": int(false_floor_excluded_points),
+        "confidence_masked_points": int(confidence_excluded_points),
+        "confidence_excluded_points": int(confidence_excluded_points),
+        "raw_unmasked_metrics": raw_unmasked_metrics,
+        "outer_skin_fidelity": outer_skin_fidelity,
         "single_sided_scan_detected": bool(single_sided_scan_detected),
         "unobserved_interior_fraction": round(float(unobserved_interior_fraction), 4),
         "observed_surface_fidelity": observed_surface_fidelity,
+        "region_signed_summary": region_signed_summary,
+        "hotspots": hotspots,
         "grade": grade,
         "missing_or_extra_feature_detected": missing_or_extra_feature,
         "mean_mm": round(mean_mm, 3),
@@ -1798,7 +2292,7 @@ def compare_cad_to_scan(
         "max_mm": round(max_mm, 3),
         "cad_to_scan_median_mm": round(float(np.median(d_c2s_grade)), 3),
         "cad_to_scan_p95_mm": round(float(c2s_p95), 3),
-        "scan_to_cad_median_mm": round(float(np.median(d_s2c)), 3),
+        "scan_to_cad_median_mm": round(float(np.median(d_s2c_grade)), 3),
         "scan_to_cad_p95_mm": round(float(s2c_p95), 3),
         "within_025mm_pct": round(within_025, 1),
         "within_050mm_pct": round(within_050, 1),
@@ -1815,12 +2309,40 @@ def compare_cad_to_scan(
 # ---------------------------------------------------------------------------
 # 5. qa_printability
 # ---------------------------------------------------------------------------
+def _min_footprint_width_2d(xy_points: np.ndarray) -> float:
+    """Return the shorter edge of the 2D minimum rotated bounding rectangle (mm)."""
+    if len(xy_points) < 2:
+        return 0.0
+    try:
+        from shapely.geometry import MultiPoint
+
+        geom = MultiPoint(xy_points).minimum_rotated_rectangle
+        if geom.geom_type == "Polygon":
+            coords = np.asarray(geom.exterior.coords, dtype=np.float64)
+            edge_lens = np.linalg.norm(np.diff(coords[:4], axis=0), axis=1)
+            return float(np.min(edge_lens)) if len(edge_lens) > 0 else 0.0
+        if geom.geom_type in ("LineString", "Point"):
+            return 0.0
+    except Exception:
+        pass
+    # Deterministic PCA fallback when shapely is unavailable
+    centered = xy_points - np.mean(xy_points, axis=0, keepdims=True)
+    try:
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        proj = centered @ vt.T
+        spans = np.ptp(proj, axis=0)
+        return float(np.min(spans))
+    except np.linalg.LinAlgError:
+        spans = np.ptp(xy_points, axis=0)
+        return float(np.min(spans))
+
+
 def qa_printability(
     mesh_path: str,
     printer_id: Optional[str] = None,
     min_wall_mm: float = 1.6,
 ) -> Dict[str, Any]:
-    """Run printability QA: watertightness, non-manifold edges, bed fit, overhangs >45 deg, and orientation."""
+    """Run printability QA: watertightness, non-manifold edges, bed fit, overhangs >45 deg, and stability-ranked orientation."""
     mesh = _load_trimesh(mesh_path)
     watertight = bool(mesh.is_watertight)
     winding = bool(mesh.is_winding_consistent)
@@ -1830,33 +2352,80 @@ def qa_printability(
     _, counts = np.unique(edges_sorted, axis=0, return_counts=True)
     non_manifold_edges = int(np.sum(counts != 2))
 
-    # Overhang fraction > 45 deg (normal.z < -0.7071 excluding bottom bed contact face)
+    # Evaluate all 6 cardinal orientations with overhang + bed-contact stability ratio
     total_area = max(float(mesh.area), 1e-6)
-    normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    normals = _outward_face_normals(mesh)
     areas = np.asarray(mesh.area_faces, dtype=np.float64)
     centers = np.asarray(mesh.triangles_center, dtype=np.float64)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
     z_min = float(mesh.bounds[0][2])
     z_max = float(mesh.bounds[1][2])
+    max_stability_ratio = 5.0
 
-    def _overhang_pct_for_up(up_axis: int, sign: float) -> float:
-        coord = centers[:, up_axis] * sign
-        c_min = float(np.min(coord))
-        nz = normals[:, up_axis] * sign
-        mask = (nz < -0.7071) & (coord > c_min + 0.5)
-        return round(float(np.sum(areas[mask])) / total_area * 100.0, 2)
-
-    overhang_upright = _overhang_pct_for_up(2, 1.0)
-    overhang_flipped = _overhang_pct_for_up(2, -1.0)
-    overhang_x = _overhang_pct_for_up(0, 1.0)
-    overhang_y = _overhang_pct_for_up(1, 1.0)
-
-    candidates = [
-        ("upright_+Z", overhang_upright),
-        ("flipped_-Z", overhang_flipped),
-        ("side_+X", overhang_x),
-        ("side_+Y", overhang_y),
+    cardinal_specs: List[Tuple[str, int, float]] = [
+        ("upright_+Z", 2, 1.0),
+        ("flipped_-Z", 2, -1.0),
+        ("side_+X", 0, 1.0),
+        ("side_-X", 0, -1.0),
+        ("side_+Y", 1, 1.0),
+        ("side_-Y", 1, -1.0),
     ]
-    best_orient, best_overhang = min(candidates, key=lambda item: item[1])
+
+    orientation_candidates: List[Dict[str, Any]] = []
+    overhang_upright = 0.0
+    for orient_name, up_axis, sign in cardinal_specs:
+        v_coord = verts[:, up_axis] * sign
+        v_min = float(np.min(v_coord))
+        v_max = float(np.max(v_coord))
+        height_mm = max(v_max - v_min, 0.0)
+
+        coord = centers[:, up_axis] * sign
+        nz = normals[:, up_axis] * sign
+
+        overhang_mask = (nz < -0.7071) & (coord > v_min + 0.5)
+        overhang_pct = round(float(np.sum(areas[overhang_mask])) / total_area * 100.0, 2)
+        if orient_name == "upright_+Z":
+            overhang_upright = overhang_pct
+
+        # Bed contact: faces within 0.5 mm of lowest coordinate with normal · (-up) >= 0.85
+        bed_mask = (coord <= v_min + 0.5) & ((-nz) >= 0.85)
+        bed_contact_area = float(np.sum(areas[bed_mask]))
+        bed_face_idx = np.flatnonzero(bed_mask)
+        uv_axes = [ax for ax in (0, 1, 2) if ax != up_axis]
+        if len(bed_face_idx) > 0:
+            bed_verts_2d = verts[np.unique(faces[bed_face_idx].reshape(-1))][:, uv_axes]
+            min_width = _min_footprint_width_2d(bed_verts_2d)
+        else:
+            min_width = 0.0
+
+        stability_ratio = float(height_mm / max(min_width, 1e-3))
+        stable = bool(stability_ratio <= max_stability_ratio and bed_contact_area > 1e-6)
+        orientation_candidates.append(
+            {
+                "orientation": orient_name,
+                "overhang_gt45_pct": overhang_pct,
+                "bed_contact_area_mm2": round(bed_contact_area, 2),
+                "bed_contact_min_width_mm": round(min_width, 3),
+                "height_mm": round(height_mm, 2),
+                "stability_ratio": round(stability_ratio, 3),
+                "stable": stable,
+            }
+        )
+
+    orientation_candidates.sort(
+        key=lambda c: (
+            not c["stable"],
+            float(c["overhang_gt45_pct"]),
+            -float(c["bed_contact_area_mm2"]),
+        )
+    )
+    for rank_idx, cand in enumerate(orientation_candidates, start=1):
+        cand["rank"] = rank_idx
+
+    best_cand = orientation_candidates[0]
+    best_orient = str(best_cand["orientation"])
+    best_overhang = float(best_cand["overhang_gt45_pct"])
 
     ext_list = [round(float(v), 2) for v in mesh.extents]
     printer_fit = check_part_fit(ext_list, printer_id=printer_id)
@@ -1943,6 +2512,9 @@ def qa_printability(
         "overhang_gt45_pct": overhang_upright,
         "recommended_orientation": best_orient,
         "recommended_orientation_overhang_pct": best_overhang,
+        "recommended_orientation_stability_ratio": best_cand["stability_ratio"],
+        "recommended_orientation_bed_contact_mm2": best_cand["bed_contact_area_mm2"],
+        "orientation_candidates": orientation_candidates,
         "wall_thickness_mm": wall,
         "min_wall_target_mm": float(min_wall_mm),
         "printer_fit": printer_fit,
@@ -3292,6 +3864,31 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                             "max_xyz": {"type": "array", "items": {"type": "number"}},
                         },
                     },
+                },
+                "confidence_json_path": {
+                    "type": "string",
+                    "description": "Optional path to scan_confidence.json containing ignore_boxes or untrusted_zones bounding boxes to exclude from graded metrics.",
+                },
+                "exclude_boxes": {
+                    "type": "array",
+                    "description": "Optional 3D bounding boxes ([xmin,ymin,zmin,xmax,ymax,zmax] or {'min_xyz':[x,y,z],'max_xyz':[x,y,z]}) to exclude from graded metrics.",
+                    "items": {
+                        "oneOf": [
+                            {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "min_xyz": {"type": "array", "items": {"type": "number"}},
+                                    "max_xyz": {"type": "array", "items": {"type": "number"}},
+                                },
+                            },
+                        ],
+                    },
+                },
+                "outer_skin_only": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, filter CAD-to-scan grading to outward-normal-aligned outer skin faces and exclude interior recessed cavity walls.",
                 },
             },
             "required": ["scan_path", "cad_path"],

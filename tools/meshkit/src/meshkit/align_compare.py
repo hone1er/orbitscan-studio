@@ -15,6 +15,8 @@ import numpy as np
 from PIL import Image
 from scipy.ndimage import binary_erosion
 from scipy.optimize import minimize_scalar
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components as _csgraph_connected_components
 from scipy.spatial import cKDTree
 import trimesh
 
@@ -47,6 +49,19 @@ __all__ = [
 
 _AXIS_MAP = {"x": 0, "y": 1, "z": 2}
 _AXIS_LABELS = ("X", "Y", "Z")
+_MAX_CONFIDENCE_JSON_BYTES = 16 * 1024 * 1024
+_SEMANTIC_REGIONS: tuple[str, ...] = ("front", "back", "left", "right", "top", "bottom")
+_SEMANTIC_REGION_DIRS = np.array(
+    [
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ],
+    dtype=np.float64,
+)
 
 
 def _parse_axis(axis: str) -> int:
@@ -899,24 +914,291 @@ def align_trimmed_icp(
     return result
 
 
+def _points_to_surface_closest(
+    points: np.ndarray,
+    mesh: trimesh.Trimesh,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return `(closest_points, distances, face_indices)` from each point to the mesh surface."""
+    pts = np.ascontiguousarray(points, dtype=np.float64)
+    if len(pts) == 0:
+        return (
+            np.empty((0, 3), dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.int64),
+        )
+    if igl is not None:
+        sq, fidx, cp = igl.point_mesh_squared_distance(
+            pts,
+            np.ascontiguousarray(mesh.vertices, dtype=np.float64),
+            np.ascontiguousarray(mesh.faces, dtype=np.int64),
+        )
+        return (
+            np.asarray(cp, dtype=np.float64).reshape(-1, 3),
+            np.sqrt(np.maximum(np.asarray(sq, dtype=np.float64).ravel(), 0.0)),
+            np.asarray(fidx, dtype=np.int64).ravel(),
+        )
+    cp, dist, fidx = trimesh.proximity.closest_point(mesh, pts)
+    return (
+        np.asarray(cp, dtype=np.float64).reshape(-1, 3),
+        np.asarray(dist, dtype=np.float64).ravel(),
+        np.asarray(fidx, dtype=np.int64).ravel(),
+    )
+
+
 def _points_to_surface_distance(points: np.ndarray, mesh: trimesh.Trimesh) -> np.ndarray:
     """Exact unsigned distance from each point to the closest point on the mesh surface (mm).
 
     Point-to-surface (not point-to-sampled-point) so identical surfaces score ~0 regardless of
     sample density. Uses libigl's AABB tree when available, else trimesh proximity.
     """
-    pts = np.ascontiguousarray(points, dtype=np.float64)
-    if len(pts) == 0:
-        return np.empty(0, dtype=np.float64)
-    if igl is not None:
-        sq, _, _ = igl.point_mesh_squared_distance(
-            pts,
-            np.ascontiguousarray(mesh.vertices, dtype=np.float64),
-            np.ascontiguousarray(mesh.faces, dtype=np.int64),
+    _, dists, _ = _points_to_surface_closest(points, mesh)
+    return dists
+
+
+def _reject_symlink_and_ancestors(raw_path: Path, label: str = "confidence_json") -> None:
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing symlinked {label}: {raw_path.name}")
+    for anc in raw_path.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked ancestor directory for {label}: {raw_path.name}")
+
+
+def _parse_aabb_box(item: Any) -> tuple[np.ndarray, np.ndarray] | None:
+    """Parse an AABB from `[x0,y0,z0,x1,y1,z1]`, `[[x0,y0,z0],[x1,y1,z1]]`, or dict box formats."""
+    if isinstance(item, dict):
+        for nested_key in ("bbox", "box", "bounds_mm", "bounds"):
+            if nested_key in item and item[nested_key] is not None:
+                parsed = _parse_aabb_box(item[nested_key])
+                if parsed is not None:
+                    return parsed
+        raw_min = item.get("min_xyz") if "min_xyz" in item else item.get("min")
+        raw_max = item.get("max_xyz") if "max_xyz" in item else item.get("max")
+        if raw_min is None or raw_max is None:
+            return None
+        if not isinstance(raw_min, (list, tuple)) or not isinstance(raw_max, (list, tuple)):
+            return None
+        if len(raw_min) != 3 or len(raw_max) != 3:
+            return None
+        if any(isinstance(v, bool) for v in raw_min) or any(isinstance(v, bool) for v in raw_max):
+            return None
+        try:
+            lo = np.asarray(raw_min, dtype=np.float64)
+            hi = np.asarray(raw_max, dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
+        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+            return None
+        return np.minimum(lo, hi), np.maximum(lo, hi)
+
+    if isinstance(item, (list, tuple)):
+        if len(item) == 6 and not any(isinstance(v, (bool, list, tuple, dict)) for v in item):
+            try:
+                vals = np.asarray(item, dtype=np.float64)
+            except (TypeError, ValueError):
+                return None
+            if not np.all(np.isfinite(vals)):
+                return None
+            return np.minimum(vals[:3], vals[3:]), np.maximum(vals[:3], vals[3:])
+        if len(item) == 2 and isinstance(item[0], (list, tuple)) and isinstance(item[1], (list, tuple)):
+            if len(item[0]) == 3 and len(item[1]) == 3:
+                if any(isinstance(v, bool) for v in item[0]) or any(isinstance(v, bool) for v in item[1]):
+                    return None
+                try:
+                    lo = np.asarray(item[0], dtype=np.float64)
+                    hi = np.asarray(item[1], dtype=np.float64)
+                except (TypeError, ValueError):
+                    return None
+                if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+                    return None
+                return np.minimum(lo, hi), np.maximum(lo, hi)
+
+    return None
+
+
+def _load_confidence_ignore_boxes(confidence_json: str | Path | None) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Load ignore_boxes / untrusted_zones bounding boxes with pre-resolve symlink & 16 MiB checks."""
+    if confidence_json is None:
+        return []
+    raw_str = str(confidence_json).strip()
+    if not raw_str:
+        return []
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_str):
+        raise ValueError("confidence_json must not contain control characters")
+    raw_p = Path(raw_str).expanduser()
+    _reject_symlink_and_ancestors(raw_p, label="confidence_json")
+    resolved = raw_p.resolve()
+    if resolved.is_symlink():
+        raise ValueError(f"Refusing symlinked confidence_json: {raw_p.name}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"confidence_json not found: {resolved}")
+    st = resolved.stat()
+    if st.st_size > _MAX_CONFIDENCE_JSON_BYTES:
+        raise ValueError(
+            f"confidence_json exceeds maximum allowed size ({_MAX_CONFIDENCE_JSON_BYTES // (1024 * 1024)} MiB)"
         )
-        return np.sqrt(np.maximum(np.asarray(sq, dtype=np.float64), 0.0))
-    _, dist, _ = trimesh.proximity.closest_point(mesh, pts)
-    return np.asarray(dist, dtype=np.float64)
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in confidence_json: {exc}") from exc
+
+    raw_items: list[Any] = []
+    if isinstance(data, list):
+        raw_items.extend(data)
+    elif isinstance(data, dict):
+        for key in (
+            "ignore_boxes",
+            "recommended_ignore_boxes_mm",
+            "exclude_boxes",
+            "untrusted_zones",
+            "low_confidence_zones",
+        ):
+            val = data.get(key)
+            if isinstance(val, list):
+                raw_items.extend(val)
+    else:
+        raise ValueError("confidence_json must contain a JSON object or array")
+
+    seen: set[tuple[float, ...]] = set()
+    boxes: list[tuple[np.ndarray, np.ndarray]] = []
+    for item in raw_items:
+        parsed = _parse_aabb_box(item)
+        if parsed is None:
+            continue
+        lo, hi = parsed
+        key = tuple(round(float(v), 5) for v in (*lo.tolist(), *hi.tolist()))
+        if key not in seen:
+            seen.add(key)
+            boxes.append((lo, hi))
+    return boxes
+
+
+def _outward_face_normals(mesh: trimesh.Trimesh) -> np.ndarray:
+    fn = np.asarray(mesh.face_normals, dtype=np.float64).copy()
+    if mesh.is_watertight and float(mesh.volume) < 0.0:
+        fn *= -1.0
+    lens = np.linalg.norm(fn, axis=1, keepdims=True)
+    return np.divide(fn, np.maximum(lens, 1e-12))
+
+
+def _compute_signed_hotspots(
+    pts_a: np.ndarray,
+    nrm_a: np.ndarray,
+    cp_a2b: np.ndarray,
+    d_a2b: np.ndarray,
+    ref_nrm_b: np.ndarray,
+    pts_b: np.ndarray,
+    nrm_b: np.ndarray,
+    cp_b2a: np.ndarray,
+    d_b2a: np.ndarray,
+    ref_nrm_a: np.ndarray,
+    bbox_diag_mm: float,
+    max_hotspots: int = 5,
+) -> list[dict[str, Any]]:
+    """Cluster top-K localized signed deviation hotspots (`+` A proud of B, `-` A recessed inside B)."""
+    if len(pts_a) > 0:
+        diff_a = pts_a - cp_a2b
+        proj_a = np.einsum("ij,ij->i", diff_a, ref_nrm_b)
+        amb_a = np.abs(proj_a) < (1e-3 * np.maximum(d_a2b, 1e-6))
+        if np.any(amb_a):
+            proj_a = np.where(amb_a, np.einsum("ij,ij->i", diff_a, nrm_a), proj_a)
+        signed_a = np.where(d_a2b < 1e-6, 0.0, np.where(proj_a >= 0.0, 1.0, -1.0) * d_a2b)
+        reg_a = np.argmax(nrm_a @ _SEMANTIC_REGION_DIRS.T, axis=1).astype(np.int64)
+    else:
+        signed_a = np.empty(0, dtype=np.float64)
+        reg_a = np.empty(0, dtype=np.int64)
+
+    if len(pts_b) > 0:
+        diff_b = pts_b - cp_b2a
+        proj_b = np.einsum("ij,ij->i", diff_b, ref_nrm_a)
+        amb_b = np.abs(proj_b) < (1e-3 * np.maximum(d_b2a, 1e-6))
+        if np.any(amb_b):
+            proj_b = np.where(amb_b, np.einsum("ij,ij->i", diff_b, nrm_b), proj_b)
+        signed_b = np.where(d_b2a < 1e-6, 0.0, np.where(proj_b >= 0.0, -1.0, 1.0) * d_b2a)
+        reg_b = np.argmax(nrm_b @ _SEMANTIC_REGION_DIRS.T, axis=1).astype(np.int64)
+    else:
+        signed_b = np.empty(0, dtype=np.float64)
+        reg_b = np.empty(0, dtype=np.int64)
+
+    all_pts = np.vstack([pts_a, pts_b]) if (len(pts_a) and len(pts_b)) else (pts_a if len(pts_a) else pts_b)
+    all_signed = np.concatenate([signed_a, signed_b])
+    all_reg = np.concatenate([reg_a, reg_b])
+    if len(all_signed) == 0:
+        return []
+
+    abs_all = np.abs(all_signed)
+    cand_mask = abs_all >= 0.15
+    if not np.any(cand_mask):
+        return []
+
+    link_r = float(np.clip(bbox_diag_mm * 0.08, 3.0, 20.0))
+    clusters: list[dict[str, Any]] = []
+
+    for r_idx, r_name in enumerate(_SEMANTIC_REGIONS):
+        for is_proud in (True, False):
+            if is_proud:
+                g_mask = cand_mask & (all_reg == r_idx) & (all_signed >= 0.0)
+            else:
+                g_mask = cand_mask & (all_reg == r_idx) & (all_signed < 0.0)
+            g_idx = np.flatnonzero(g_mask)
+            if len(g_idx) == 0:
+                continue
+
+            stride = 1
+            if len(g_idx) > 800:
+                stride = max(1, len(g_idx) // 800)
+                g_idx = g_idx[::stride]
+
+            g_pts = all_pts[g_idx]
+            g_signed = all_signed[g_idx]
+            g_abs = abs_all[g_idx]
+            n_g = len(g_pts)
+
+            if n_g == 1:
+                n_comp = 1
+                labels = np.zeros(1, dtype=np.int64)
+            else:
+                tree = cKDTree(g_pts)
+                pairs = tree.query_pairs(r=link_r, output_type="ndarray")
+                if len(pairs) > 0:
+                    graph = csr_matrix(
+                        (np.ones(len(pairs), dtype=np.int8), (pairs[:, 0], pairs[:, 1])),
+                        shape=(n_g, n_g),
+                    )
+                    n_comp, labels = _csgraph_connected_components(graph, directed=False)
+                else:
+                    n_comp = n_g
+                    labels = np.arange(n_g, dtype=np.int64)
+
+            for comp_id in range(n_comp):
+                mem = np.flatnonzero(labels == comp_id)
+                if len(mem) == 0:
+                    continue
+                m_abs = g_abs[mem]
+                m_signed = g_signed[mem]
+                m_pts = g_pts[mem]
+                peak_abs = float(np.max(m_abs))
+                core_mask = m_abs >= (0.5 * peak_abs)
+                core_signed = m_signed[core_mask] if np.any(core_mask) else m_signed
+                core_pts = m_pts[core_mask] if np.any(core_mask) else m_pts
+                rep_signed = float(np.median(core_signed))
+                center = np.mean(core_pts, axis=0)
+                clusters.append(
+                    {
+                        "center_xyz_mm": [round(float(v), 2) for v in center.tolist()],
+                        "signed_mm": round(rep_signed, 3),
+                        "abs_mm": round(abs(rep_signed), 3),
+                        "direction": "proud" if rep_signed >= 0.0 else "recessed",
+                        "region": r_name,
+                        "sample_count": int(len(mem) * stride),
+                    }
+                )
+
+    clusters.sort(key=lambda h: (-h["abs_mm"], -h["sample_count"], h["region"], h["direction"]))
+    return clusters[:max_hotspots]
 
 
 def _distance_summary(dists: np.ndarray) -> dict[str, float]:
@@ -937,22 +1219,124 @@ def surface_deviation_audit(
     samples: int = 100000,
     f1_tau_mm: float = 1.0,
     seed: int = 42,
+    confidence_json: str | Path | None = None,
+    outer_skin_only: bool = False,
+    include_hotspots: bool = True,
 ) -> dict[str, Any]:
-    """Compute bidirectional surface deviation metrics, symmetric Chamfer, F1 score, and outside-edit-zone invariants."""
+    """Compute bidirectional surface deviation metrics, symmetric Chamfer, F1 score, hotspots, and outside-edit-zone invariants."""
+    conf_boxes = _load_confidence_ignore_boxes(confidence_json)
+
     a = load_trimesh(mesh_a, process=False, merge_vertices=True)
     b = load_trimesh(mesh_b, process=False, merge_vertices=True)
 
-    pts_a, _ = trimesh.sample.sample_surface(a, int(samples), seed=int(seed))
-    pts_b, _ = trimesh.sample.sample_surface(b, int(samples), seed=int(seed) + 1)
+    pts_a, fid_a = trimesh.sample.sample_surface(a, int(samples), seed=int(seed))
+    pts_b, fid_b = trimesh.sample.sample_surface(b, int(samples), seed=int(seed) + 1)
+    pts_a = np.asarray(pts_a, dtype=np.float64)
+    pts_b = np.asarray(pts_b, dtype=np.float64)
+    fn_a = _outward_face_normals(a)
+    fn_b = _outward_face_normals(b)
+    nrm_a = fn_a[fid_a]
+    nrm_b = fn_b[fid_b]
 
-    d_a2b = _points_to_surface_distance(pts_a, b)
-    d_b2a = _points_to_surface_distance(pts_b, a)
+    cp_a2b, d_a2b, fi_a2b = _points_to_surface_closest(pts_a, b)
+    cp_b2a, d_b2a, fi_b2a = _points_to_surface_closest(pts_b, a)
+
+    keep_a = np.ones(len(pts_a), dtype=bool)
+    keep_b = np.ones(len(pts_b), dtype=bool)
+    confidence_excluded_count = 0
+    if conf_boxes:
+        in_conf_a = np.zeros(len(pts_a), dtype=bool)
+        in_conf_b = np.zeros(len(pts_b), dtype=bool)
+        for lo, hi in conf_boxes:
+            in_conf_a |= np.all((pts_a >= lo) & (pts_a <= hi), axis=1)
+            in_conf_b |= np.all((pts_b >= lo) & (pts_b <= hi), axis=1)
+        if np.any(~in_conf_a) and np.any(~in_conf_b):
+            keep_a = ~in_conf_a
+            keep_b = ~in_conf_b
+            confidence_excluded_count = int(np.sum(in_conf_a)) + int(np.sum(in_conf_b))
+
+    pts_a_eval = pts_a[keep_a]
+    nrm_a_eval = nrm_a[keep_a]
+    cp_a2b_eval = cp_a2b[keep_a]
+    d_a2b_eval = d_a2b[keep_a]
+    fi_a2b_eval = fi_a2b[keep_a]
+
+    pts_b_eval = pts_b[keep_b]
+    nrm_b_eval = nrm_b[keep_b]
+    cp_b2a_eval = cp_b2a[keep_b]
+    d_b2a_eval = d_b2a[keep_b]
+    fi_b2a_eval = fi_b2a[keep_b]
+
+    false_floor_detected = False
+    false_floor_excluded_count = 0
+    outer_skin_excluded_a_count = 0
+
+    if outer_skin_only and len(pts_a_eval) > 0 and len(pts_b_eval) > 0:
+        ref_n_b = fn_b[fi_a2b_eval]
+        dot_a2b = np.einsum("ij,ij->i", nrm_a_eval, ref_n_b)
+        signed_out_a = np.einsum("ij,ij->i", pts_a_eval - cp_a2b_eval, ref_n_b)
+        outer_a_mask = (dot_a2b >= 0.35) | ((dot_a2b > -0.35) & (signed_out_a >= -0.5))
+
+        # Detect synthetic flat bottom cap on mesh_b when mesh_a is an open-bottom hollow shell
+        b_z_min = float(b.bounds[0, 2])
+        b_floor_faces = (b.triangles_center[:, 2] <= b_z_min + 1.5) & (fn_b[:, 2] < -0.85)
+        b_floor_share = float(np.sum(b.area_faces[b_floor_faces])) / max(float(b.area), 1e-9)
+        b_floor_pts = (pts_b_eval[:, 2] <= b_z_min + 1.5) & (nrm_b_eval[:, 2] < -0.85)
+        a_opp_above = (dot_a2b <= -0.35) & (pts_a_eval[:, 2] > b_z_min + 2.0)
+
+        if (
+            b_floor_share >= 0.05
+            and int(np.sum(b_floor_pts)) >= 20
+            and int(np.sum(~b_floor_pts)) >= 50
+            and float(np.median(d_b2a_eval[b_floor_pts])) > 3.0
+            and int(np.sum(a_opp_above)) >= 20
+            and float(np.mean(a_opp_above)) >= 0.05
+        ):
+            false_floor_detected = True
+            false_floor_excluded_count = int(np.sum(b_floor_pts))
+            keep_non_floor = ~b_floor_pts
+            pts_b_eval = pts_b_eval[keep_non_floor]
+            nrm_b_eval = nrm_b_eval[keep_non_floor]
+            cp_b2a_eval = cp_b2a_eval[keep_non_floor]
+            d_b2a_eval = d_b2a_eval[keep_non_floor]
+            fi_b2a_eval = fi_b2a_eval[keep_non_floor]
+
+        if np.any(outer_a_mask):
+            outer_skin_excluded_a_count = int(np.sum(~outer_a_mask))
+            pts_a_eval = pts_a_eval[outer_a_mask]
+            nrm_a_eval = nrm_a_eval[outer_a_mask]
+            cp_a2b_eval = cp_a2b_eval[outer_a_mask]
+            d_a2b_eval = d_a2b_eval[outer_a_mask]
+            fi_a2b_eval = fi_a2b_eval[outer_a_mask]
 
     tau = float(f1_tau_mm)
-    precision = float(np.mean(d_a2b <= tau))
-    recall = float(np.mean(d_b2a <= tau))
+    precision = float(np.mean(d_a2b_eval <= tau))
+    recall = float(np.mean(d_b2a_eval <= tau))
     f1_score = float(2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0.0 else 0.0
-    chamfer_mm = float(0.5 * (float(np.mean(d_a2b)) + float(np.mean(d_b2a))))
+    chamfer_mm = float(0.5 * (float(np.mean(d_a2b_eval)) + float(np.mean(d_b2a_eval))))
+
+    bbox_diag_mm = float(np.linalg.norm(b.extents))
+    if bbox_diag_mm <= 1e-6:
+        bbox_diag_mm = float(np.linalg.norm(a.extents))
+    combined_p95 = float(np.quantile(np.concatenate([d_a2b_eval, d_b2a_eval]), 0.95))
+    normalized_p95_pct = round(combined_p95 / max(bbox_diag_mm, 1e-6) * 100.0, 3)
+
+    signed_hotspots: list[dict[str, Any]] = []
+    if include_hotspots:
+        signed_hotspots = _compute_signed_hotspots(
+            pts_a_eval,
+            nrm_a_eval,
+            cp_a2b_eval,
+            d_a2b_eval,
+            fn_b[fi_a2b_eval],
+            pts_b_eval,
+            nrm_b_eval,
+            cp_b2a_eval,
+            d_b2a_eval,
+            fn_a[fi_b2a_eval],
+            bbox_diag_mm,
+            max_hotspots=5,
+        )
 
     outside_max_mm: float | None = None
     outside_p99_mm: float | None = None
@@ -960,15 +1344,15 @@ def surface_deviation_audit(
     outside_count = 0
 
     if edit_zones is not None:
-        in_zone_a = np.zeros(len(pts_a), dtype=bool)
-        in_zone_b = np.zeros(len(pts_b), dtype=bool)
+        in_zone_a = np.zeros(len(pts_a_eval), dtype=bool)
+        in_zone_b = np.zeros(len(pts_b_eval), dtype=bool)
         for lo_raw, hi_raw in edit_zones:
             lo = np.minimum(np.asarray(lo_raw, dtype=np.float64), np.asarray(hi_raw, dtype=np.float64))
             hi = np.maximum(np.asarray(lo_raw, dtype=np.float64), np.asarray(hi_raw, dtype=np.float64))
-            in_zone_a |= np.all((pts_a >= lo) & (pts_a <= hi), axis=1)
-            in_zone_b |= np.all((pts_b >= lo) & (pts_b <= hi), axis=1)
+            in_zone_a |= np.all((pts_a_eval >= lo) & (pts_a_eval <= hi), axis=1)
+            in_zone_b |= np.all((pts_b_eval >= lo) & (pts_b_eval <= hi), axis=1)
 
-        out_dists = np.concatenate([d_a2b[~in_zone_a], d_b2a[~in_zone_b]])
+        out_dists = np.concatenate([d_a2b_eval[~in_zone_a], d_b2a_eval[~in_zone_b]])
         outside_count = int(len(out_dists))
         if outside_count > 0:
             outside_max_mm = float(np.max(out_dists))
@@ -978,13 +1362,21 @@ def surface_deviation_audit(
     return to_json_safe(
         {
             "samples": int(samples),
-            "a_to_b": _distance_summary(d_a2b),
-            "b_to_a": _distance_summary(d_b2a),
+            "a_to_b": _distance_summary(d_a2b_eval),
+            "b_to_a": _distance_summary(d_b2a_eval),
             "symmetric_chamfer_mm": chamfer_mm,
             "f1_tau_mm": tau,
             "precision": precision,
             "recall": recall,
             "f1_score": f1_score,
+            "bbox_diag_mm": round(bbox_diag_mm, 3),
+            "normalized_p95_pct": normalized_p95_pct,
+            "confidence_excluded_count": int(confidence_excluded_count),
+            "outer_skin_only": bool(outer_skin_only),
+            "outer_skin_excluded_a_count": int(outer_skin_excluded_a_count),
+            "false_floor_detected": bool(false_floor_detected),
+            "false_floor_excluded_count": int(false_floor_excluded_count),
+            "signed_hotspots": signed_hotspots,
             "outside_edit_zones_max_mm": outside_max_mm,
             "outside_edit_zones_p99_mm": outside_p99_mm,
             "outside_edit_zones_median_mm": outside_median_mm,
