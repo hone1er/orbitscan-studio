@@ -192,10 +192,12 @@ assert.strictEqual(
   false
 );
 
-// Shot budget clamping (0..60 exact numbers)
-assert.strictEqual(clampShotBudget(0, 60), 0);
-assert.strictEqual(clampShotBudget(-5, 60), 0);
-assert.strictEqual(clampShotBudget(27, 60), 27);
+// Shot budget clamping (0..100 exact numbers, matching backend MAX_SHOTS_USER_CAP)
+assert.strictEqual(clampShotBudget(0), 0);
+assert.strictEqual(clampShotBudget(-5), 0);
+assert.strictEqual(clampShotBudget(27), 27);
+assert.strictEqual(clampShotBudget(100), 100);
+assert.strictEqual(clampShotBudget(140), 100);
 assert.strictEqual(clampShotBudget(99, 60), 60);
 
 // Stage-to-tab mapping
@@ -270,7 +272,7 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
                         "shots_used": 2,
                         "max_shots": mx,
                         "shots_remaining": max(0, mx - 2),
-                        "max_shots_user_cap": 60,
+                        "max_shots_user_cap": 100,
                     }
                 ),
             )
@@ -478,10 +480,14 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
 
         # 6. Stage 5: Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
         page.click('[data-testid="stage-tab-5"]')
+        page.wait_for_timeout(400)
         assert page.locator('[data-testid="persistent-3d-stage"]').is_visible()
         assert page.locator('[data-testid="s5-ext-chips"]').is_visible()
         assert page.locator('[data-testid="s5-discuss-chat-btn"]').is_visible()
         assert page.locator("#extPipelinesPanel").is_visible()
+        ext_status_text = page.locator("#extStatusChip").inner_text()
+        assert "Extension Host Unavailable" not in ext_status_text, f"fetchExtensions failed: {ext_status_text}"
+        assert page.locator("#extWorkspace").is_visible() or page.locator("#extEmptyState").is_visible()
 
         # 7. Phone Live View PIP
         page.click('[data-testid="stage-phone-pip-btn"]')

@@ -104,9 +104,9 @@ export function stageToCanonicalTab(stage) {
 }
 
 /**
- * Clamp and normalize a flexible AI shot budget value (0..maxCap, default cap 60 for UI stepper).
+ * Clamp and normalize a flexible AI shot budget value (0..maxCap, default 100 matching backend MAX_SHOTS_USER_CAP).
  */
-export function clampShotBudget(value, maxCap = 60) {
+export function clampShotBudget(value, maxCap = 100) {
   const cap = Math.max(1, clampInt(maxCap, 1, 100));
   return clampInt(value, 0, cap);
 }

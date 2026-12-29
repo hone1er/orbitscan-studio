@@ -6732,10 +6732,8 @@ import { createStudioShell } from "./studio_shell.js";
             : "Run selected pipeline on this project";
         });
 
-        const isSelected = selectedExtId === extId;
-      void isSelected;
-      renderExtensionsList();
-      syncStudioShellState();
+        renderExtensionsList();
+        syncStudioShellState();
         if (extensionsList.length > 0) {
           if (!selectedExtId || !extensionsList.some(e => e.id === selectedExtId)) {
             const firstLive = extensionsList.find(e => e.connected) || extensionsList[0];
@@ -6855,8 +6853,6 @@ import { createStudioShell } from "./studio_shell.js";
     async function selectExtension(extId, userClicked = false) {
       selectedExtId = extId;
       if (userClicked) selectedExtJobId = null;
-      const isSelected = selectedExtId === extId;
-      void isSelected;
       renderExtensionsList();
       syncStudioShellState();
       const ext = extensionsList.find(e => e.id === extId);
