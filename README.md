@@ -2,7 +2,9 @@
 
 # OrbitScan Studio v0.2.0
 
-**Turn a single iPhone into a local-first, true-millimeter 3D scanner & AI Mesh-to-CAD workstation — zero cloud lock-in.**
+**Give AI live visual eyes and physical rig control to turn real-world parts into verified, watertight parametric CAD — automatically.**
+
+*An open-source, local-first motorized 3D scanner &amp; Active Vision MCP workstation powered by a single iPhone. Press Start and let your AI aim the rig, shoot targeted close-ups, fill blind spots, rebuild editable CAD, and ping you only when the part is ready — with full manual control whenever you want it.*
 
 [![Software License: AGPL v3](https://img.shields.io/badge/Software_License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Hardware License: CERN-OHL-S v2](https://img.shields.io/badge/Hardware_License-CERN--OHL--S_v2-teal.svg)](HARDWARE_LICENSE)
@@ -12,9 +14,10 @@
 [![Sponsor](https://img.shields.io/badge/%E2%99%A5_Sponsor-ea4aaa.svg)](https://github.com/sponsors/hone1er)
 
 <p>
-  <a href="#how-it-works">How It Works</a> ·
-  <a href="#pick-your-setup">Pick Your Setup</a> ·
+  <a href="#why-ai-first">Why AI-First</a> ·
   <a href="#ai-rig-control--active-vision-mcp">AI Rig Control (MCP)</a> ·
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#pick-your-workflow--rig">Pick Your Workflow</a> ·
   <a href="#5-minute-quick-start">5-Min Quick Start</a> ·
   <a href="#hardware-readiness--print-kits">Hardware &amp; Print Kits</a> ·
   <a href="#extensions--multi-step-pipelines">Extensions</a> ·
@@ -35,15 +38,33 @@
 
 ---
 
+## Why AI-First?
+
+Most 3D scanners hand an AI a noisy, half-occluded mesh and ask it to guess what the real part looks like. **OrbitScan is built the other way around: AI is the operator, and the motorized rig + iPhone are its live visual eyes.**
+
+| Blind Mesh-to-CAD | OrbitScan AI-First Active Vision |
+|---|---|
+| Static mesh only — shiny plastics, deep pockets, lettering, and shadowed seams get guessed | **Live rig + optics control via MCP** — AI moves the turntable &amp; arm (`15°–65°`), zooms (`0.5×–4×`), toggles torch / 4-LED, sets focus &amp; EV, and inspects the real part directly |
+| Occlusions discovered only after teardown | **Autonomous Next-Best-View (NBV) infill** detects blind spots, shoots extra views automatically, and rebuilds the mesh |
+| Manual slice-and-fix loops across disconnected tools | **Zero-Touch Autopilot** chains scan → reconstruction → calibration → infill → cleanup → parametric CAD → independent review → single final ping |
+| One agent grades its own homework | **Independent reviewer agent** (also authorized to use OrbitScan MCP &amp; `cad_inspect` close-ups) checks silhouette overlays, tolerances, and hashes before notifying you |
+
+1. **One-Button Zero-Touch Autopilot:** Press Start (in Studio or the physical `GPIO 27` button) → 360° multi-ring scan → Blur-BG reconstruction → ArUco true-mm calibration → NBV gap infill → mesh cleanup → AI parametric CAD → independent review → single final notification.
+2. **Live Visual Eyes on the Real Part:** Instead of guessing from photogrammetry artifacts alone, the AI captures targeted close-ups of fine creases, bosses, lettering, and deep cavities, then reprojects candidate CAD wireframes and millimeter grids directly onto those calibrated photos.
+3. **Autonomous Verification Before You Look:** Confidence-masked, false-floor-aware deviation checks plus a fresh independent reviewer agent sign off the deliverables before Studio pings you that the part is ready for inspection.
+4. **Full Manual Mode Anytime:** Handheld no-mat scans, manual Lazy Susan turntables, manual rig jogging, direct 3D mesh editing, caliper measurements, and direct `.3mf` slicer export all work standalone without enabling AI rig control.
+
+---
+
 ## How It Works
 
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/images/anim_xl_scanning.svg" alt="Animated simulation of OrbitScan AutoRig XL scanning an object on a rotating Ø520 mm ArUco platter" width="100%" />
+      <img src="docs/images/anim_ai_rig_control.svg" alt="Animated simulation of AI controlling AutoRig XL and iPhone optics via Active Vision MCP" width="100%" />
     </td>
     <td width="50%">
-      <img src="docs/images/anim_ai_rig_control.svg" alt="Animated simulation of AI controlling AutoRig XL and iPhone optics via Active Vision MCP" width="100%" />
+      <img src="docs/images/anim_xl_scanning.svg" alt="Animated simulation of OrbitScan AutoRig XL scanning an object on a rotating Ø520 mm ArUco platter" width="100%" />
     </td>
   </tr>
   <tr>
@@ -114,72 +135,31 @@
 
 ---
 
-## Pick Your Setup
-
-| Path | Hardware Cost | Best For | Status | Start Here |
-|---|---:|---|---|---|
-| **Handheld (No-Mat)** | **`$0`** | Fast scans with just an iPhone (scale from 1 known mm dimension) | **Ready Now** | [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) |
-| **`$0` Printed Manual Rig** | **`$0`** | Support-free Lazy Susan (`164 g`), Standard (`934 g`), or XL (`2.9 kg`) — upgradable later | **Ready / Printable** | [`cad/print_plates/README.md`](cad/print_plates/README.md) |
-| **Motorized AutoRig** | **`~$41–85`** | Automated 360° rings + tilt arm (`202 mm` Compact or `520 mm` XL, ESP32 + TMC2209) | **XL Prototype · Compact WIP** | [`ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) |
-| **Zero-Touch AI Autopilot** | Same as AutoRig | 1 button press (`GPIO 27` or UI Start) → Scan → NBV Infill → Clean → AI CAD → Final Ping | **Live (Opt-in + Armed)** | [`#ai-rig-control--active-vision-mcp`](#ai-rig-control--active-vision-mcp) |
-
-### Core Capabilities
-
-<table>
-  <tr>
-    <td valign="top" width="33%">
-      <strong>⚡ Apple Silicon GPU &amp; Flexible Capture</strong><br /><br />
-      Native <strong>RealityKit + Metal</strong> (<code>swift-engine</code> ABI v2) &amp; cross-platform COLMAP. Connect via <strong>USB-C Direct</strong> (<code>usbmuxd</code>) or <strong>Wi-Fi</strong> using Safari (<code>/phone</code>), MPL-2.0 <a href="docs/IOS_COMPANION.md"><code>orbitscan-ios</code></a> (48 MP, manual focus/EV, LiDAR), or AirDrop import — with live iPhone battery level &amp; 1-click project ZIP export.
-    </td>
-    <td valign="top" width="33%">
-      <strong>📐 True-mm ArUco &amp; Flip-Stitch</strong><br /><br />
-      Printable <code>macro</code> / <code>standard</code> / <code>xl_450</code> mats or built-in 2-color <code>.3mf</code> platters, Blur-BG dense reconstruction, guided 30 s calibration, flip-and-rescan advisory with same-project flip stitching, and live flat/<code>45°</code> bed-fit badges for 14 printers (<a href="docs/CALIBRATION_AND_CAPTURE_GUIDE.md">Capture Guide</a>).
-    </td>
-    <td valign="top" width="33%">
-      <strong>🧠 CAD-Agnostic AI Mesh → CAD</strong><br /><br />
-      Upfront <strong>New Project Setup</strong> with AI provider/model picker. Pairs with <strong>SolidCraft MCP, Fusion 360, FreeCAD, OpenSCAD, Build123d / CadQuery</strong>, or Custom MCP/CLI — photo-first inspection, QA deviation guidance + manual pass override, and independent reviewer verification (<a href="skills/mesh-to-cad/SKILL.md">Skill</a>).
-    </td>
-  </tr>
-  <tr>
-    <td valign="top" width="33%">
-      <strong>🤖 Closed-Loop Active Vision &amp; Autopilot</strong><br /><br />
-      Opt-in AI moves the rig (<code>15°–65°</code>), controls iPhone zoom (<code>0.5×–4×</code>), torch / 4-LED, focus &amp; EV for NBV infill sweeps and targeted CAD close-ups with wireframe overlays. Adjust photo allowance up to <strong>100 shots</strong> anytime; chain the whole flow hands-free.
-    </td>
-    <td valign="top" width="33%">
-      <strong>🔌 Multi-Provider AI &amp; Local Privacy</strong><br /><br />
-      Direct <strong>Claude Code</strong>, <strong>OpenCode</strong>, <strong>T3 Code Harness</strong>, <strong>official Gemini API</strong>, <strong>Anthropic</strong>, <strong>OpenAI</strong>, <strong>OpenRouter</strong>, local <strong>Ollama / LM Studio / llama.cpp</strong>, or 1-click <code>mcp.json</code> for external coding agents. Camera photos stay private unless you opt in.
-    </td>
-    <td valign="top" width="33%">
-      <strong>🧩 1-Click .3mf Plates &amp; 6 Extensions</strong><br /><br />
-      Pre-packed, support-free <code>.3mf</code> plates for <strong>Bambu Studio, OrcaSlicer, PrusaSlicer &amp; Cura</strong> across 14 printer profiles, plus chained post-export manufacturing pipelines (DFM, Cost, CNC CAM, Batch Nesting, Slicer, Webhooks &amp; Shopify).
-    </td>
-  </tr>
-</table>
-
----
-
 ## AI Rig Control &amp; Active Vision MCP
 
 <img src="docs/images/orbitscan_active_vision_loop.svg" alt="OrbitScan Studio Closed-Loop AI Active Vision &amp; Safety Interlocks" width="100%" />
 
-> **Safety defaults:** **Off by default** (UI toggle or `ORBITSCAN_ALLOW_AI_RIG_CONTROL=1`; `=0` hard-locks it off) · **Per-session Arm AI Rig Control** required · **Homed arm clamped to `15°–65°`** with auto optics reset &amp; `/stop` e-stop · **Loopback-only MCP** (`127.0.0.1` / `localhost` / `[::1]`) with adjustable shot budget up to **`100`** — authorized for both the **CAD builder** and **fresh independent reviewer agents** (`purpose="cad_inspect"` only, overlays under `work/review_*.png`).
+> **Safety defaults:** **Off by default** (UI toggle or `ORBITSCAN_ALLOW_AI_RIG_CONTROL=1`; `=0` hard-locks it off) · **Per-session Arm AI Rig Control** required · **Homed arm clamped to `15°–65°`** with auto optics reset &amp; `/stop` e-stop · **Loopback-only MCP** (`127.0.0.1` / `localhost` / `[::1]`) with **separate `cad_inspect` and `mesh_nbv` shot budgets** adjustable up to **`100`** anytime — authorized for both the **CAD builder** and **fresh independent reviewer agents** (`purpose="cad_inspect"` only, overlays under `work/review_*.png`).
 
 <details>
-<summary><strong>Explore All 17 MCP Tools &amp; Try a Read-Only CLI Check (click to expand)</strong></summary>
+<summary><strong>Explore All 20 OrbitScan MCP Tools (plus 61-tool <code>meshkit</code> MCP) &amp; Try a Read-Only CLI Check (click to expand)</strong></summary>
 
 | Category | Tool | Mode | Purpose |
 |---|---|---|---|
-| **Active Vision (5)** | `active_vision_status` | Read-Only | Check opt-in consent, arm state, remaining shot budget, homing &amp; phone readiness |
+| **Active Vision (5)** | `active_vision_status` | Read-Only | Check opt-in consent, arm state, split shot budgets, homing &amp; phone readiness |
 | | `plan_nbv_views` | Read-Only | Rank occluded/low-coverage mesh regions and propose safe NBV poses |
-| | `capture_active_closeup` | Motion *(Armed)* | Aim turntable + arm (`15°–65°`), set zoom/light/focus/EV &amp; shoot 1 close-up |
-| | `execute_nbv_infill` | Motion *(Armed)* | Run sequential NBV infill sweep (`mesh_nbv`) to close occluded regions |
+| | `capture_active_closeup` | Motion *(Armed)* | Aim turntable + arm (`15°–65°`), set zoom/light/focus/EV &amp; return ready `.jpg` + `camera_pose` |
+| | `execute_nbv_infill` | Motion *(Armed)* | Run sequential NBV infill sweep (`mesh_nbv`) without spending CAD close-up quota |
 | | `overlay_cad_on_closeup` | Read-Only | Reproject candidate CAD wireframe onto a close-up photo for visual fit |
-| **Metrology &amp; QA (7)** | `inspect_scan_mesh` | Read-Only | Measure extents (mm), volume, watertightness, scale sanity &amp; components |
+| **Metrology, Frame &amp; Photo-Grid (10)** | `inspect_scan_mesh` | Read-Only | Measure extents (mm), volume, watertightness, scale sanity &amp; components |
 | | `slice_cross_sections` | Read-Only | Slice calibrated contour cross-sections along X, Y, or Z stations |
 | | `raycast_surface_profile` | Read-Only | Sample surface profile elevations and wall thickness via BVH rays |
 | | `detect_primitive_features` | Read-Only | Extract dominant planes, circular holes/bosses &amp; symmetry axes |
-| | `compare_cad_to_scan` | Read-Only | ICP-aligned bidirectional deviation metrics (`cad_to_scan` &amp; `scan_to_cad`) |
-| | `qa_printability` | Read-Only | Audit manifoldness, overhang %, wall thickness &amp; 14-printer bed fit |
+| | `scan_part_frame` | Read-Only | Recover confidence-masked upright `+Z` &amp; `X=0` bilateral symmetry frame |
+| | `project_3d_grid` | Read-Only | Render a labeled mm coordinate grid &amp; named 3D probe points onto calibrated photos |
+| | `triangulate_photo_feature` | Read-Only | Triangulate a 3D feature point from `≥2` calibrated photos via DLT + LM refinement |
+| | `compare_cad_to_scan` | Read-Only | Confidence-masked, false-floor-aware ICP deviation, signed hotspots &amp; scale-aware grade |
+| | `qa_printability` | Read-Only | Audit manifoldness, overhangs, walls, stability-ranked orientations &amp; 14-printer fit |
 | | `render_comparison_views` | Read-Only | Render multi-angle comparison PNGs of scan vs candidate CAD |
 | **CAD Job Queue (5)** | `heartbeat_mcp_agent` | Queue | Keep an external MCP CAD agent registered as online |
 | | `list_pending_cad_jobs` | Queue | List queued Mesh-to-CAD jobs awaiting claim |
@@ -192,9 +172,55 @@
 ./bin/orbitscan-mcp --cli active_vision_status --args '{"session_id":"<id>"}'
 ```
 
-Full tool schemas &amp; adapter setup: [`skills/mesh-to-cad/TOOLS.md`](skills/mesh-to-cad/TOOLS.md) · [`skills/mesh-to-cad/CAD_ADAPTERS.md`](skills/mesh-to-cad/CAD_ADAPTERS.md)
+Paired with the **61-tool `meshkit` MCP/CLI server** (`./bin/meshkit-mcp` / `./bin/meshkit list`) for `photo_reproject`, `scan_remove_plane`, `qa_preflight`, `review_packet`, `verify_bundle`, and SolidCraft automation. Full tool schemas &amp; adapter setup: [`skills/mesh-to-cad/TOOLS.md`](skills/mesh-to-cad/TOOLS.md) · [`skills/mesh-to-cad/CAD_ADAPTERS.md`](skills/mesh-to-cad/CAD_ADAPTERS.md)
 
 </details>
+
+---
+
+## Pick Your Workflow &amp; Rig
+
+OrbitScan is **AI-first by design** — arm your rig and let the AI run the full physical-to-CAD loop — while keeping every **manual** capture, calibration, editing, and slicing tool ready standalone whenever you want hands-on control.
+
+| Path | Hardware Cost | Best For | Status | Start Here |
+|---|---:|---|---|---|
+| **Zero-Touch AI Autopilot + Live Rig Control** | **`~$41–85`** | **1 button press (`GPIO 27` or UI Start) → Scan → NBV Infill → Clean → AI CAD → Review → Final Ping** | **Flagship · Opt-in + Armed** | [`#ai-rig-control--active-vision-mcp`](#ai-rig-control--active-vision-mcp) |
+| **Motorized AutoRig (Guided / Manual)** | **`~$41–85`** | Automated 360° rings + tilt arm (`202 mm` Compact or `520 mm` XL, ESP32 + TMC2209) | **XL Prototype · Compact WIP** | [`ASSEMBLY_AND_WIRING_GUIDE.md`](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md) |
+| **`$0` Printed Manual Rig** | **`$0`** | Support-free Lazy Susan (`164 g`), Standard (`934 g`), or XL (`2.9 kg`) — upgradable later | **Ready / Printable** | [`cad/print_plates/README.md`](cad/print_plates/README.md) |
+| **Handheld (No-Mat) Manual Mode** | **`$0`** | Fast scans with just an iPhone (scale from 1 known mm dimension, print or AI-CAD later) | **Ready Now** | [`docs/SETUP_GUIDE.md`](docs/SETUP_GUIDE.md) |
+
+### Core Capabilities
+
+<table>
+  <tr>
+    <td valign="top" width="33%">
+      <strong>🤖 AI Rig Control &amp; Live Visual Eyes</strong><br /><br />
+      Opt-in AI moves the rig (<code>15°–65°</code>), controls iPhone zoom (<code>0.5×–4×</code>), torch / 4-LED, focus &amp; EV for NBV infill sweeps and targeted CAD close-ups with wireframe overlays, returning ready <code>.jpg</code> + exact <code>camera_pose</code>. Separate <code>cad_inspect</code> &amp; <code>mesh_nbv</code> budgets adjust up to <strong>100 shots</strong> anytime.
+    </td>
+    <td valign="top" width="33%">
+      <strong>🧠 Zero-Touch Autopilot &amp; Parametric CAD</strong><br /><br />
+      Choose AI provider/model upfront in <strong>New Project Setup</strong>. Chains scan → Blur-BG rebuild → NBV infill → cleanup → <strong>SolidCraft MCP, Fusion 360, FreeCAD, OpenSCAD, Build123d</strong>, or Custom MCP/CLI, with auto-staged reprojection JSON, independent MCP-enabled review, QA guidance &amp; manual pass override (<a href="skills/mesh-to-cad/SKILL.md">Skill</a>).
+    </td>
+    <td valign="top" width="33%">
+      <strong>📐 Photo-First Metrology &amp; 3D Triangulation</strong><br /><br />
+      True-mm ArUco mats / 2-color <code>.3mf</code> platters, <code>aruco_only</code> vs caliper-confirmed scale tracking, confidence-masked &amp; false-floor-aware deviation audits, signed hotspots, <code>scan_part_frame</code>, <code>project_3d_grid</code>, multi-view <code>triangulate_photo_feature</code> &amp; same-project flip stitching (<a href="docs/CALIBRATION_AND_CAPTURE_GUIDE.md">Capture Guide</a>).
+    </td>
+  </tr>
+  <tr>
+    <td valign="top" width="33%">
+      <strong>⚡ Apple Silicon GPU &amp; Flexible Capture</strong><br /><br />
+      Native <strong>RealityKit + Metal</strong> (<code>swift-engine</code> ABI v2) &amp; cross-platform COLMAP. Connect via <strong>USB-C Direct</strong> (<code>usbmuxd</code>) or <strong>Wi-Fi</strong> using Safari (<code>/phone</code>), MPL-2.0 <a href="docs/IOS_COMPANION.md"><code>orbitscan-ios</code></a> (48 MP, manual focus/EV, LiDAR), or AirDrop import — with live iPhone battery level &amp; 1-click project ZIP export.
+    </td>
+    <td valign="top" width="33%">
+      <strong>🛠️ Full Manual Mode &amp; Direct Editing</strong><br /><br />
+      Run everything hands-on anytime: handheld no-mat capture, manual Lazy Susan turntables, manual rig jogging, 3D caliper measurements, circle-to-edit mesh cleanup, crease-split 3D viewport inspection, and live flat/<code>45°</code> bed-fit badges for 14 printers.
+    </td>
+    <td valign="top" width="33%">
+      <strong>🔌 Local Privacy, Multi-Provider &amp; 6 Extensions</strong><br /><br />
+      Direct <strong>Claude Code</strong>, <strong>OpenCode</strong>, <strong>T3 Code Harness</strong>, <strong>Gemini API</strong>, <strong>Anthropic</strong>, <strong>OpenAI</strong>, <strong>OpenRouter</strong>, local <strong>Ollama / LM Studio / llama.cpp</strong>, or <code>mcp.json</code>. Camera photos stay private unless opted in. 1-click <code>.3mf</code> plates + 6 manufacturing pipeline extensions.
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -363,7 +389,7 @@ orbitscan-studio/
 │   ├── cad_vision.py            # Scan renders, measured cuts & error overlays for the AI
 │   ├── cad_adapters.py          # SolidCraft, Fusion 360, FreeCAD, OpenSCAD, Build123d, Custom
 │   ├── cad_sandbox.py           # Isolated subprocess sandbox for CAD scripts & adapters
-│   ├── mcp_mesh_tools.py        # 17 MCP tools: 7 mesh/QA + 5 CAD job + 5 Active Vision / rig tools
+│   ├── mcp_mesh_tools.py        # 20 MCP tools: 10 metrology/frame/photo-grid + 5 CAD job + 5 Active Vision / rig tools
 │   ├── active_vision.py         # 3D feature aim solver, NBV planner & CAD wireframe photo overlay
 │   ├── active_vision_routes.py  # Fail-closed Active Vision routes, arming, budgets & optics reset
 │   ├── guides.py                # Allowlisted Build, Wiring, Print-Kit & Setup Guides Hub API
@@ -383,7 +409,7 @@ orbitscan-studio/
 ├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.2.0 firmware
 ├── assets/calibration_mats/     # macro, standard & 3×3 xl_450 ArUco PDFs + two-color .3mf plates
 ├── docs/                        # Guides, wiring schematics & SVG diagrams (docs/images/)
-├── tools/                       # meshkit, hypermesh_benchmark, swift_engine_build, sign_firmware, deploy
+├── tools/                       # 61-tool meshkit CLI/MCP, hypermesh_benchmark, swift_engine_build, sign_firmware, deploy
 └── tests/                       # Full pytest suite (E2E, metrology, AI/MCP, pipelines, OSS hygiene)
 ```
 
