@@ -2194,6 +2194,547 @@
       display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
     }
 
+    /* ===================================================================== */
+    /* UNIFIED 5-STAGE AGENTIC STUDIO SHELL (OPTION C2 + D2 DESIGN LANGUAGE) */
+    /* ===================================================================== */
+    .studio-topbar {
+      position: sticky; top: 0; z-index: 60;
+      display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+      height: 54px; padding: 0 14px;
+      background: rgba(13, 19, 31, 0.96);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+    }
+    .studio-topbar .nav-brand { gap: 9px; flex: 0 0 auto; }
+    .studio-topbar .nav-logo { width: 28px; height: 28px; border-radius: 8px; font-size: 12px; }
+    .studio-topbar .nav-title { font-size: 14px; }
+    .studio-topbar .nav-sub { display: none; }
+    .studio-legacy-nav-dock { display: none !important; }
+    .studio-top-btn {
+      display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px;
+      border-radius: 8px; font-size: 12.5px; font-weight: 600; white-space: nowrap; flex: 0 0 auto;
+      background: var(--card2); border: 1px solid var(--border-hi); color: var(--text);
+    }
+    .studio-top-btn:hover { border-color: var(--cyan); }
+    .studio-top-btn.pri { background: var(--cyan); border-color: var(--cyan); color: #04131f; font-weight: 700; }
+    .studio-top-btn.is-warn { border-color: rgba(245, 158, 11, 0.72); color: #fde68a; background: rgba(245, 158, 11, 0.12); }
+    .studio-top-btn.is-calibrated { border-color: rgba(16, 185, 129, 0.55); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
+    .studio-top-btn.active { background: rgba(34, 211, 238, 0.16); border-color: var(--cyan); color: #cffafe; }
+    .studio-top-project-name {
+      flex: 1 1 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 13px; font-weight: 600; color: #cbd5e1; padding: 0 6px;
+    }
+    .studio-top-estop {
+      position: relative; z-index: 65;
+      display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 13px;
+      border-radius: 8px; background: #dc2626; border: 1px solid #ef4444; color: #ffffff;
+      font-size: 12.5px; font-weight: 800; white-space: nowrap; flex: 0 0 auto;
+      box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.28);
+    }
+    .studio-top-estop[hidden] { display: none; }
+    .studio-top-estop:hover { background: #ef4444; }
+    .studio-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); display: inline-block; flex: 0 0 auto; }
+    .studio-dot.off { background: #64748b; }
+    .studio-dot.warn { background: var(--amber); }
+    .studio-dot.busy { background: var(--cyan); animation: aiRigPulse 1.2s ease-in-out infinite; }
+    .studio-unread-pill {
+      min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+      background: var(--cyan); color: #04131f; font-size: 11px; font-weight: 800;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .studio-unread-pill[hidden] { display: none; }
+
+    /* 5-Stage Workspace Strip */
+    .studio-stage-strip {
+      position: sticky; top: 54px; z-index: 55;
+      display: flex; align-items: center; gap: 4px; height: 42px; padding: 0 14px;
+      background: #0a0f18; border-bottom: 1px solid var(--border);
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .studio-stage-strip button {
+      position: relative; flex: 1 1 auto; height: 32px; padding: 0 12px; border-radius: 8px;
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      font-size: 12.5px; font-weight: 650; white-space: nowrap; text-align: center;
+    }
+    .studio-stage-strip button:hover { color: var(--text); background: var(--card); }
+    .studio-stage-strip button.active,
+    .studio-stage-strip button[aria-selected="true"] {
+      background: var(--card2); color: var(--text); border-color: var(--border-hi);
+      box-shadow: inset 0 -2px 0 var(--cyan);
+    }
+
+    /* Two-column Workspace + Dedicated Agent Chat Shell */
+    .studio-app-shell {
+      display: flex; align-items: stretch; min-height: calc(100vh - 96px);
+      width: 100%; position: relative;
+    }
+    .studio-main-col {
+      flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column;
+      padding: 14px 18px 36px; gap: 16px; max-width: 1520px; margin: 0 auto; width: 100%;
+    }
+    body.agent-chat-open .studio-main-col { max-width: none; }
+
+    .studio-app-shell [hidden],
+    .studio-topbar [hidden],
+    .studio-slide-drawer [hidden],
+    .studio-stage-tool-btn[hidden] { display: none !important; }
+
+    /* Persistent Unified 3D Viewport Stage (Visible across ALL 5 Stages) */
+    .studio-stage-host {
+      position: relative; border-radius: 16px; overflow: hidden;
+      background: radial-gradient(620px 360px at 50% 42%, #132036 0%, #0a101b 64%, #070b12 100%);
+      border: 1px solid var(--border-hi); box-shadow: var(--shadow);
+      display: flex; flex-direction: column;
+    }
+    .studio-stage-viewport-slot {
+      position: relative; width: 100%; height: 336px; overflow: hidden;
+    }
+    .studio-stage-viewport-slot > #viewer3d,
+    .studio-stage-viewport-slot > #cadViewer3d {
+      position: absolute; inset: 0; width: 100%; height: 100% !important;
+      border: 0; border-radius: 0; background: transparent;
+      display: none;
+    }
+    .studio-stage-viewport-slot > #viewer3d.stage-vp-active,
+    .studio-stage-viewport-slot > #cadViewer3d.stage-vp-active {
+      display: block;
+    }
+    .studio-stage-host.pin-mode-active .studio-stage-viewport-slot { cursor: crosshair; }
+
+    /* Stage Floating Toolbar */
+    .studio-stage-toolbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 12px; background: rgba(13, 19, 31, 0.94);
+      border-top: 1px solid var(--border);
+    }
+    .studio-stage-toolbar .seg-group button { padding: 5px 10px; font-size: 12px; min-height: 28px; }
+    .studio-stage-toolbar .seg-group button.active,
+    .studio-stage-toolbar .seg-group button[aria-pressed="true"] {
+      background: var(--card2); color: var(--text); border-color: var(--border-hi);
+    }
+    .studio-stage-tool-btn {
+      display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px;
+      border-radius: 8px; font-size: 12px; font-weight: 600;
+      background: var(--card); border: 1px solid var(--border); color: var(--text); white-space: nowrap;
+    }
+    .studio-stage-tool-btn:hover { border-color: var(--border-hi); background: var(--card2); }
+    .studio-stage-tool-btn.active,
+    .studio-stage-tool-btn[aria-pressed="true"] {
+      background: rgba(34, 211, 238, 0.18); border-color: var(--cyan); color: #cffafe;
+    }
+    .studio-stage-tool-btn.pin-btn.active {
+      background: var(--amber); border-color: var(--amber); color: #1c1002; font-weight: 750;
+    }
+    .studio-stage-heatmap-host {
+      padding: 0 12px; background: rgba(10, 16, 27, 0.92);
+    }
+    .studio-stage-heatmap-host:empty { display: none; }
+    .studio-stage-heatmap-host .cad-heatmap-controls { margin: 8px 0; }
+
+    /* 3D Surface Pins & Inline Pin Note Popover */
+    .studio-pin-layer {
+      position: absolute; inset: 0; pointer-events: none; z-index: 12; overflow: hidden;
+    }
+    .studio-3d-pin {
+      position: absolute; left: 0; top: 0; pointer-events: auto;
+      display: inline-flex; align-items: center; gap: 6px; height: 27px;
+      padding: 2px 9px 2px 3px; border-radius: 999px;
+      background: rgba(13, 19, 31, 0.95); border: 1.5px solid var(--border-hi);
+      color: var(--text); font-size: 11.5px; font-weight: 600; white-space: nowrap;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); will-change: transform;
+    }
+    .studio-3d-pin.selected { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35); }
+    .studio-pin-num {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px;
+      background: var(--cyan); color: #04131f; font-size: 11px; font-weight: 800;
+    }
+    .studio-3d-pin.warn .studio-pin-num { background: var(--amber); color: #1c1002; }
+    .studio-3d-pin.bad .studio-pin-num { background: var(--red); color: #ffffff; }
+    .studio-pin-note-preview { max-width: 140px; overflow: hidden; text-overflow: ellipsis; color: #e2e8f0; }
+
+    .studio-pin-popover {
+      position: absolute; left: 0; top: 0; z-index: 20; width: 328px; max-width: calc(100% - 20px);
+      padding: 11px 12px; border-radius: 12px;
+      background: rgba(13, 19, 31, 0.98); border: 1.5px solid var(--cyan);
+      box-shadow: 0 16px 38px rgba(0, 0, 0, 0.6);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .studio-pin-popover[hidden] { display: none; }
+    .studio-pin-pop-head { display: flex; align-items: flex-start; gap: 8px; }
+    .studio-pin-pop-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .studio-pin-pop-title strong { font-size: 12.5px; color: var(--text); }
+    .studio-pin-pop-title small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .studio-pin-pop-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .studio-pin-pop-textarea {
+      width: 100%; min-height: 60px; padding: 7px 9px; font-size: 12.5px;
+      border-radius: 8px; border: 1px solid var(--border-hi); background: var(--input); color: var(--text);
+    }
+    .studio-pin-pop-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .studio-pin-pop-actions { display: flex; gap: 6px; }
+    .studio-icon-x {
+      width: 26px; height: 26px; padding: 0; border-radius: 7px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-size: 16px; line-height: 1;
+      display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    }
+    .studio-icon-x:hover { background: var(--card2); color: var(--text); }
+
+    /* Pin Chip Trays (Stage 3, Stage 4, Agent Chat Composer) */
+    .studio-pin-tray { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .studio-pin-tray[hidden] { display: none; }
+    .studio-pin-tray-empty { font-size: 11.5px; color: var(--muted); }
+    .studio-pin-chip {
+      display: inline-flex; align-items: center; gap: 2px; max-width: 100%;
+      border-radius: 999px; background: rgba(34, 211, 238, 0.14);
+      border: 1px solid rgba(34, 211, 238, 0.42); overflow: hidden;
+    }
+    .studio-pin-chip.active { border-color: var(--cyan); background: rgba(34, 211, 238, 0.24); }
+    .studio-pin-chip-open {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 6px 3px 9px;
+      border: 0; background: transparent; color: #e0f2fe; font-size: 11.5px; max-width: 220px;
+    }
+    .studio-pin-chip-open b { color: var(--cyan); }
+    .studio-pin-chip-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .studio-pin-chip-del {
+      padding: 3px 7px; border: 0; background: transparent; color: #fca5a5; font-size: 13px; line-height: 1;
+    }
+    .studio-pin-chip-del:hover { background: rgba(239, 68, 68, 0.22); }
+    .studio-pin-clear-all {
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: transparent; border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5;
+    }
+
+    /* Draggable Phone Live View PIP */
+    .studio-phone-pip {
+      position: absolute; right: 14px; top: 14px; z-index: 18; width: 286px;
+      border-radius: 14px; overflow: hidden;
+      background: rgba(13, 19, 31, 0.96); border: 1px solid var(--border-hi);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    }
+    .studio-phone-pip[hidden] { display: none; }
+    .studio-phone-pip-head {
+      display: flex; align-items: center; gap: 7px; padding: 7px 8px 7px 11px;
+      background: var(--card2); border-bottom: 1px solid var(--border);
+      font-size: 12px; font-weight: 700; cursor: move; user-select: none;
+    }
+    .studio-phone-pip-meta { margin-left: auto; font-size: 11px; color: var(--muted); font-weight: 500; }
+    .studio-phone-pip-stage {
+      position: relative; height: 158px; background: #05080d;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .studio-phone-pip-stage canvas { max-width: 100%; max-height: 158px; display: block; cursor: crosshair; }
+    .studio-phone-pip-lock {
+      position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 3;
+      padding: 2px 8px; border-radius: 6px; background: var(--amber); color: #1c1002;
+      font-size: 10.5px; font-weight: 800;
+    }
+    .studio-phone-pip-lock[hidden] { display: none; }
+    .studio-phone-pip-controls {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 8px;
+    }
+    .studio-phone-pip-controls button { padding: 5px 6px; font-size: 11px; min-height: 28px; }
+    .studio-phone-pip-controls .seg-group { grid-column: span 2; justify-content: space-between; }
+    .studio-phone-pip-controls .seg-group button { flex: 1; padding: 4px 5px; }
+
+    /* Stage 1: New & Pre-Flight Option D2 2-Column Panel */
+    .stage1-panel[hidden] { display: none; }
+    .stage1-panel .panel { padding: 15px 18px; gap: 11px; }
+    .stage1-panel .field-grid-2 { gap: 10px 12px; }
+    .stage1-panel input, .stage1-panel select { padding: 8px 11px; font-size: 13px; }
+    .stage1-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.95fr); gap: 14px; }
+    .stage1-autopilot-card {
+      background: linear-gradient(155deg, rgba(14, 29, 43, 0.96), rgba(11, 22, 36, 0.98));
+      border: 1.5px solid rgba(34, 211, 238, 0.55); border-radius: 16px;
+      padding: 15px 18px; display: flex; flex-direction: column; gap: 11px;
+    }
+    .stage1-autopilot-card.autopilot-on {
+      border-color: var(--cyan);
+      background: linear-gradient(155deg, rgba(11, 36, 48, 0.98), rgba(12, 26, 42, 0.98));
+    }
+    .studio-big-switch {
+      position: relative; width: 50px; height: 28px; border-radius: 999px; border: 0; padding: 0;
+      background: #334155; cursor: pointer; flex: 0 0 auto; transition: background 160ms;
+    }
+    .studio-big-switch::after {
+      content: ""; position: absolute; left: 3px; top: 3px; width: 22px; height: 22px;
+      border-radius: 50%; background: #f8fafc; transition: transform 160ms;
+    }
+    .studio-big-switch[aria-checked="true"] { background: var(--cyan); }
+    .studio-big-switch[aria-checked="true"]::after { transform: translateX(22px); }
+    .stage1-flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .stage1-flow button {
+      height: 34px; padding: 0 6px; border-radius: 9px; font-size: 11.5px; font-weight: 700;
+      background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border); color: var(--muted);
+    }
+    .stage1-flow button.on {
+      background: rgba(34, 211, 238, 0.18); border-color: rgba(34, 211, 238, 0.65); color: #cffafe;
+    }
+    .stage1-flow button.skip { text-decoration: line-through; opacity: 0.6; }
+
+    /* Flexible AI Shot Budget Stepper (- [N] +) */
+    .shot-budget-stepper {
+      display: inline-flex; align-items: center; gap: 4px;
+      background: var(--input); border: 1px solid var(--border-hi); border-radius: 9px; padding: 2px;
+    }
+    .shot-budget-stepper button {
+      width: 28px; height: 28px; padding: 0; border-radius: 7px; border: 0;
+      background: var(--card2); color: var(--text); font-size: 15px; font-weight: 800;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .shot-budget-stepper button:hover:not(:disabled) { background: rgba(34, 211, 238, 0.2); color: var(--cyan); }
+    .shot-budget-stepper input[type="number"] {
+      width: 56px; height: 28px; padding: 0 6px; text-align: center;
+      border: 0; background: transparent; color: var(--cyan); font-weight: 800; font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+    .stage1-arm-btn {
+      width: 100%; min-height: 40px; font-size: 13.5px; font-weight: 800;
+      background: linear-gradient(135deg, #f59e0b, #fbbf24); border: none; color: #1c1002;
+    }
+    .stage1-arm-btn.armed {
+      background: rgba(16, 185, 129, 0.16); border: 1.5px solid rgba(16, 185, 129, 0.6); color: #6ee7b7;
+    }
+
+    /* Stage 2: Mandatory Stopped-Scan Recovery Card */
+    .stopped-scan-card {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+      padding: 15px 18px; border-radius: 14px;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.94));
+      border: 1.5px solid rgba(245, 158, 11, 0.62); box-shadow: var(--shadow);
+    }
+    .stopped-scan-card[hidden] { display: none; }
+
+    /* Stage 3: Full Agent & CAD Adapter Selector Bar */
+    .s3-connector-bar {
+      display: flex; flex-direction: column; gap: 10px;
+      padding: 14px 16px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border-hi);
+    }
+    .s3-connector-grid {
+      display: grid; grid-template-columns: minmax(190px, 1.1fr) minmax(200px, 1.2fr) minmax(170px, 1fr) auto;
+      gap: 10px; align-items: end;
+    }
+
+    /* Stage 4: Option D2 Crisp 3-Card Review & Print Dock */
+    .stage4-panel[hidden] { display: none; }
+    .stage4-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .stage4-card {
+      background: var(--card); border: 1px solid var(--border-hi); border-radius: 15px;
+      padding: 16px; display: flex; flex-direction: column; gap: 12px; justify-content: space-between;
+    }
+    .s4-face-bars { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+    .s4-face-bar {
+      display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px;
+      background: var(--input); border: 1px solid var(--border); text-align: left;
+    }
+    .s4-face-bar:hover { border-color: var(--cyan); }
+    .s4-face-bar-row { display: flex; justify-content: space-between; font-size: 11.5px; }
+    .s4-face-bar-track { height: 4px; border-radius: 999px; background: rgba(148, 163, 184, 0.18); overflow: hidden; }
+    .s4-face-bar-fill { height: 100%; border-radius: 999px; background: var(--green); }
+    .s4-face-bar.tone-warn .s4-face-bar-fill { background: var(--amber); }
+    .s4-face-bar.tone-fail .s4-face-bar-fill { background: var(--red); }
+    .s4-face-bar.tone-muted .s4-face-bar-fill { background: #64748b; }
+    .s4-export-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .s4-export-row .link-btn.disabled { opacity: 0.42; pointer-events: none; }
+
+    /* Stage 5: Extensions Quick Chip Bar */
+    .s5-ext-header-card {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 12px 15px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border-hi);
+    }
+    .s5-ext-chips-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 auto; }
+    .s5-ext-chip {
+      display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px;
+      border-radius: 9px; background: var(--input); border: 1px solid var(--border);
+      color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap;
+    }
+    .s5-ext-chip.active, .s5-ext-chip[aria-pressed="true"] {
+      background: rgba(34, 211, 238, 0.16); border-color: var(--cyan); color: #cffafe;
+    }
+
+    /* Stage-Scoped Visibility Rules (Clean Zero-Clutter Transitions) */
+    body[data-studio-stage="1"] #viewScan { display: none !important; }
+    body[data-studio-stage="2"] .scan-layout { grid-template-columns: 310px minmax(0, 1fr); min-height: 0; }
+    body[data-studio-stage="2"] .scan-layout .sidebar { max-height: none; position: static; padding: 14px; border-radius: 14px; border: 1px solid var(--border); }
+    body[data-studio-stage="2"] .scan-layout .main { padding: 0; max-width: none; }
+    body[data-studio-stage="2"] .recon-grid { grid-template-columns: minmax(0, 1fr); }
+    /* Collapse empty viewport wrappers since real canvases live in Persistent 3D Stage */
+    #viewportPanel:not(:has(#uncalibratedRescaleCard.show)):not(:has(#meshEditPanel:not([hidden]))) { display: none; }
+    #viewportPanel > .panel-title { display: none; }
+    #cadViewportPanel:not(:has(#cadScaleBar:not([hidden]))) { display: none; }
+    #cadViewportPanel > .panel-title { display: none; }
+    body[data-studio-stage="3"] #viewCadAgent .cad-wrap { padding: 0; max-width: none; }
+    body[data-studio-stage="4"] #viewCadAgent .cad-wrap { padding: 0; max-width: none; }
+    body[data-studio-stage="4"] #viewCadAgent .ext-ribbon,
+    body[data-studio-stage="4"] #viewCadAgent #s3ConnectorBar,
+    body[data-studio-stage="4"] #viewCadAgent #cadConnectorsDrawer,
+    body[data-studio-stage="4"] #viewCadAgent .cad-work-grid { display: none; }
+    body[data-studio-stage="5"] #viewExtensions .ext-wrap { padding: 0; max-width: none; }
+
+    /* Dedicated Agent Chat Side Panel (Strictly Separated, Built for Long Conversations) */
+    .agent-chat-panel {
+      position: sticky; top: 96px; height: calc(100vh - 96px); width: 390px; flex: 0 0 390px;
+      display: flex; flex-direction: column; min-height: 0;
+      background: var(--bg2); border-left: 1px solid var(--border-hi);
+      z-index: 45;
+    }
+    .agent-chat-panel[hidden] { display: none; }
+    .agent-chat-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--card); flex: 0 0 auto;
+    }
+    .agent-chat-head-title h2 { margin: 0; font-size: 14px; font-weight: 800; }
+    .agent-chat-head-sub { font-size: 11.5px; color: var(--muted); }
+    .agent-chat-head-actions { display: flex; align-items: center; gap: 6px; }
+    .agent-chat-feed-wrap {
+      position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+    }
+    .agent-chat-feed {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+      padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+      scroll-behavior: smooth;
+    }
+    .agent-chat-empty {
+      margin: auto; text-align: center; padding: 24px 14px; color: var(--muted); font-size: 12.5px;
+    }
+    .agent-chat-empty strong { display: block; color: var(--text); margin-bottom: 6px; }
+    .agent-chat-msg {
+      display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+      border-radius: 12px; font-size: 12.5px; line-height: 1.48; max-width: 92%;
+      word-break: break-word;
+    }
+    .agent-chat-msg.is-user {
+      align-self: flex-end; background: rgba(34, 211, 238, 0.14);
+      border: 1px solid rgba(34, 211, 238, 0.36); border-bottom-right-radius: 4px;
+    }
+    .agent-chat-msg.is-agent {
+      align-self: flex-start; background: var(--card);
+      border: 1px solid var(--border); border-bottom-left-radius: 4px;
+    }
+    .agent-chat-msg.tone-warn { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.08); }
+    .agent-chat-msg.tone-ok { border-color: rgba(16, 185, 129, 0.48); }
+    .agent-chat-msg-meta {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: 11px; color: var(--muted);
+    }
+    .agent-chat-sender { font-weight: 700; color: #cbd5e1; }
+    .agent-chat-msg.is-user .agent-chat-sender { color: var(--cyan); }
+    .agent-chat-msg-body p { margin: 0 0 6px; }
+    .agent-chat-msg-body p:last-child { margin-bottom: 0; }
+    .agent-chat-msg-pins { display: flex; flex-wrap: wrap; gap: 4px; }
+    .agent-chat-tool-steps {
+      border-radius: 8px; background: rgba(7, 11, 18, 0.72); border: 1px solid var(--border);
+      padding: 4px 8px; font-size: 11.5px; color: var(--muted);
+    }
+    .agent-chat-tool-steps summary { cursor: pointer; font-weight: 600; color: #94a3b8; }
+    .agent-chat-tool-steps ul { margin: 6px 0 2px; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
+    .agent-chat-artifacts { display: flex; flex-wrap: wrap; gap: 6px; }
+    .agent-chat-thumb-btn {
+      display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 8px;
+      background: var(--input); border: 1px solid var(--border); width: 112px; text-align: left;
+    }
+    .agent-chat-thumb-btn img { width: 100%; height: 64px; object-fit: cover; border-radius: 5px; }
+    .agent-chat-thumb-btn span { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .agent-chat-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .agent-chat-jump-btn {
+      position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5;
+      height: 30px; padding: 0 13px; border-radius: 999px;
+      background: var(--cyan); border: 0; color: #04131f; font-size: 12px; font-weight: 800;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+    }
+    .agent-chat-jump-btn[hidden] { display: none; }
+    .agent-chat-composer {
+      flex: 0 0 auto; padding: 10px 12px 12px; border-top: 1px solid var(--border);
+      background: var(--card); display: flex; flex-direction: column; gap: 7px;
+    }
+    .agent-chat-route-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .agent-chat-route-chip {
+      font-size: 11px; font-weight: 700; color: var(--cyan);
+      padding: 2px 8px; border-radius: 999px; background: rgba(34, 211, 238, 0.12);
+    }
+    .agent-chat-input-box { display: flex; align-items: flex-end; gap: 7px; }
+    .agent-chat-input {
+      flex: 1 1 auto; min-height: 44px; max-height: 110px; padding: 8px 10px; font-size: 13px;
+      resize: none;
+    }
+    .agent-chat-send-btn { flex: 0 0 auto; height: 38px; padding: 0 13px; }
+
+    /* Slide-Over Drawers (Projects Left, Rig & Defaults Right — Below Top Bar so Stop Rig stays reachable) */
+    .studio-drawer-scrim {
+      position: fixed; left: 0; right: 0; top: 54px; bottom: 0; z-index: 56;
+      background: rgba(4, 7, 12, 0.65); opacity: 0; pointer-events: none; transition: opacity 180ms;
+    }
+    .studio-drawer-scrim.open { opacity: 1; pointer-events: auto; }
+    .studio-slide-drawer {
+      position: fixed; top: 54px; bottom: 0; z-index: 58;
+      background: var(--bg2); display: flex; flex-direction: column;
+      box-shadow: 0 20px 54px rgba(0, 0, 0, 0.65);
+      transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+    .studio-slide-drawer[hidden] { display: none; }
+    .studio-slide-drawer.left {
+      left: 0; width: 410px; max-width: 94vw; border-right: 1px solid var(--border-hi);
+      transform: translateX(-102%);
+    }
+    .studio-slide-drawer.right {
+      right: 0; width: 520px; max-width: 94vw; border-left: 1px solid var(--border-hi);
+      transform: translateX(102%);
+    }
+    .studio-slide-drawer.open { transform: translateX(0); }
+    .studio-drawer-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 13px 16px; border-bottom: 1px solid var(--border); background: var(--card);
+    }
+    .studio-drawer-head h3 { margin: 0; font-size: 15px; font-weight: 800; }
+    .studio-drawer-tabs {
+      display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border);
+      overflow-x: auto; flex: 0 0 auto;
+    }
+    .studio-drawer-tabs button {
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      background: transparent; border: 1px solid transparent; color: var(--muted); white-space: nowrap;
+    }
+    .studio-drawer-tabs button.active { background: var(--card2); color: var(--text); border-color: var(--border-hi); }
+    .studio-drawer-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 16px 24px; display: flex; flex-direction: column; gap: 12px; }
+    .studio-drawer-sec { display: flex; flex-direction: column; gap: 8px; }
+    .studio-drawer-sec h4 { margin: 0; font-size: 13.5px; font-weight: 800; color: var(--text); }
+    .studio-drawer-desc { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .studio-drawer-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--border);
+    }
+    .studio-drawer-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .studio-drawer-row-text strong { font-size: 12.5px; color: var(--text); }
+    .studio-drawer-row-text small { font-size: 11.5px; color: var(--muted); }
+    .studio-proj-row {
+      display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px; align-items: center;
+      padding: 8px; border-radius: 10px; background: var(--card); border: 1px solid var(--border);
+    }
+    .studio-proj-row.current { border-color: rgba(34, 211, 238, 0.6); }
+    .studio-proj-thumb {
+      width: 56px; height: 44px; border-radius: 7px; overflow: hidden;
+      background: var(--input); display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 800; color: var(--muted);
+    }
+    .studio-proj-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .studio-proj-open-btn {
+      display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 2px 4px;
+      border: 0; background: transparent; text-align: left;
+    }
+    .studio-proj-open-btn strong { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .studio-proj-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .studio-proj-acts { display: flex; gap: 4px; }
+    .studio-proj-rename-form { display: flex; gap: 5px; align-items: center; }
+    .studio-proj-rename-form input { height: 30px; padding: 0 8px; font-size: 12.5px; flex: 1; }
+    .studio-drawer-empty { text-align: center; padding: 28px 14px; color: var(--muted); font-size: 12.5px; }
+
+    @media (max-width: 1120px) {
+      .stage1-grid, .stage4-grid, .s3-connector-grid { grid-template-columns: 1fr; }
+      body[data-studio-stage="2"] .scan-layout { grid-template-columns: 1fr; }
+      .agent-chat-panel { position: fixed; right: 0; top: 96px; bottom: 0; width: min(390px, 94vw); }
+    }
+
     /* §3 375 px One-Handed Mobile Web Layout Rules */
     @media (max-width: 540px) {
       html, body { overflow-x: clip; }
@@ -2233,8 +2774,8 @@
   </style>
 </head>
 <body>
-  <!-- TOP NAVIGATION BAR -->
-  <header class="topnav">
+  <!-- TOP NAVIGATION BAR (Compact Option C2/D2 Top Bar + Legacy Hooks Preserved) -->
+  <header class="topnav studio-topbar">
     <div class="nav-brand">
       <div class="nav-logo">OS</div>
       <div>
@@ -2243,7 +2784,24 @@
       </div>
     </div>
 
-    <div class="project-switch">
+    <button type="button" id="btnStudioProjects" class="studio-top-btn" data-testid="top-projects-btn" aria-haspopup="dialog" aria-expanded="false">
+      <span>📁</span><span id="studioTopProjectsCount">Projects (0)</span>
+    </button>
+    <button type="button" id="btnStudioNewProject" class="studio-top-btn pri" data-testid="top-new-project-btn">+ New Project</button>
+    <div id="studioTopProjectName" class="studio-top-project-name" title="Active Project">Loading…</div>
+
+    <button type="button" id="btnTopStopRig" class="studio-top-estop" data-testid="top-stop-rig-btn" hidden>■ Stop Rig</button>
+    <button type="button" id="btnTopCalibrateRig" class="studio-top-btn is-warn" data-testid="top-calibrate-rig-btn" title="AutoRig Kinematic Calibration (30s)">Calibrate Rig (30s)</button>
+    <button type="button" id="btnOpenRigDefaultsDrawer" class="studio-top-btn" data-testid="open-rig-defaults-btn" aria-haspopup="dialog" aria-expanded="false">
+      <span id="studioTopRigDot" class="studio-dot off"></span><span>Rig &amp; Defaults</span>
+    </button>
+    <button type="button" id="btnToggleAgentChat" class="studio-top-btn" data-testid="toggle-agent-chat-btn" aria-expanded="false">
+      <span id="agentChatLiveDot" class="studio-dot busy" hidden></span>
+      <span>💬 Agent Chat</span>
+      <span id="agentChatUnreadBadge" class="studio-unread-pill" hidden>0</span>
+    </button>
+
+    <div class="project-switch studio-legacy-nav-dock">
       <button type="button" id="btnProjects" class="project-btn" aria-haspopup="dialog" title="See all projects, open another one, rename or delete">
         <span class="project-kicker">Project</span>
         <span id="navProjectName" class="project-name">Loading…</span>
@@ -2252,7 +2810,7 @@
       <button type="button" id="btnNewProject" class="sm primary" title="Start a new, empty project">+ New</button>
     </div>
 
-    <nav class="nav-tabs" role="tablist" aria-label="OrbitScan Studio Workspaces">
+    <nav class="nav-tabs studio-legacy-nav-dock" role="tablist" aria-label="OrbitScan Studio Workspaces">
       <button id="tabBtnScan" class="nav-tab active" role="tab" aria-selected="true" aria-controls="viewScan">
         <span>1. Scan</span>
         <span id="scanShotPill" class="tab-pill">0 shots</span>
@@ -2267,7 +2825,7 @@
       </button>
     </nav>
 
-    <div class="nav-status">
+    <div class="nav-status studio-legacy-nav-dock">
       <span id="engineBadge" class="status-chip"><span class="dot-sm"></span>Checking GPU…</span>
       <button type="button" id="navAiRigChip" class="status-chip" hidden title="View AI Rig Control status"><span class="dot-sm"></span><span id="navAiRigChipText">AI Armed</span></button>
       <span id="hostResourcePill" class="status-chip host-resource-pill" data-testid="host-resource-pill" title="Server CPU load and free unified memory" hidden></span>
@@ -2291,6 +2849,15 @@
       </button>
     </div>
   </header>
+
+  <!-- CLEAN 5-STAGE WORKSPACE STRIP -->
+  <nav id="studioStageStrip" class="studio-stage-strip" data-testid="studio-stage-strip" role="tablist" aria-label="Studio Workflow Stages">
+    <button type="button" role="tab" data-stage="1" data-testid="stage-tab-1" aria-selected="false">1. New &amp; Pre-Flight</button>
+    <button type="button" role="tab" data-stage="2" data-testid="stage-tab-2" class="active" aria-selected="true">2. Capture &amp; Mesh</button>
+    <button type="button" role="tab" data-stage="3" data-testid="stage-tab-3" aria-selected="false">3. AI → CAD</button>
+    <button type="button" role="tab" data-stage="4" data-testid="stage-tab-4" aria-selected="false">4. Review &amp; Print</button>
+    <button type="button" role="tab" data-stage="5" data-testid="stage-tab-5" aria-selected="false">5. Extensions</button>
+  </nav>
 
   <!-- Persistent Emergency Stop Failure Alert Banner (H2 / R3 Item 11: fixed viewport overlay) -->
   <div id="rigStopFailedBanner" role="alert" aria-live="assertive" style="display:none;position:fixed;top:12px;left:16px;right:16px;z-index:9999;padding:12px 16px;border-radius:12px;background:rgba(127,29,29,0.98);border:2px solid #ef4444;color:#fef2f2;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;box-shadow:0 12px 32px rgba(239,68,68,0.45);">
@@ -2331,6 +2898,174 @@
       <button type="button" id="btnAiRigEstop" class="sm danger" hidden>⛔ Emergency Stop</button>
     </div>
   </div>
+
+  <!-- =================================================================== -->
+  <!-- UNIFIED STUDIO WORKSPACE SHELL + PERSISTENT 3D STAGE + AGENT CHAT   -->
+  <!-- =================================================================== -->
+  <div class="studio-app-shell" id="studioAppShell">
+    <div class="studio-main-col" id="studioMainCol">
+      <!-- PERSISTENT UNIFIED LIVE 3D VIEWPORT STAGE (VISIBLE ACROSS ALL 5 STAGES) -->
+      <section id="studioStageHost" class="studio-stage-host" data-testid="persistent-3d-stage" aria-label="Persistent Live 3D Stage">
+        <div id="studioStageViewportSlot" class="studio-stage-viewport-slot">
+          <div id="studioPinLayer" class="studio-pin-layer" aria-label="3D surface pins"></div>
+          <div id="studioPinPopover" class="studio-pin-popover" role="dialog" aria-label="3D Pin Note" hidden></div>
+        </div>
+
+        <!-- Draggable Floating iPhone Live View PIP -->
+        <section id="studioPhonePip" class="studio-phone-pip" data-testid="phone-live-view-pip" aria-label="Phone Live View PIP" hidden>
+          <header id="studioPhonePipHead" class="studio-phone-pip-head">
+            <span class="studio-dot"></span>
+            <span>iPhone Live View</span>
+            <span id="studioPhonePipMeta" class="studio-phone-pip-meta">Waiting for iPhone…</span>
+            <button type="button" id="btnClosePhonePip" class="studio-icon-x" aria-label="Close Phone Live View">×</button>
+          </header>
+          <div id="studioPhonePipStage" class="studio-phone-pip-stage">
+            <span id="studioPhonePipLockBadge" class="studio-phone-pip-lock" hidden>AE/AF Lock</span>
+          </div>
+          <div class="studio-phone-pip-controls">
+            <button type="button" id="btnPipTorch" class="sm ghost" aria-pressed="false">🔦 Torch</button>
+            <div id="pipZoomGroup" class="seg-group" role="group" aria-label="Phone Zoom">
+              <button type="button" data-zoom="1" class="active" aria-pressed="true">1×</button>
+              <button type="button" data-zoom="1.5" aria-pressed="false">1.5×</button>
+              <button type="button" data-zoom="2" aria-pressed="false">2×</button>
+            </div>
+            <button type="button" id="btnPipFocusPlatter" class="sm ghost" aria-pressed="false">🎯 Focus Platter</button>
+            <button type="button" id="btnPipFocusAuto" class="sm ghost">AE/AF Auto</button>
+            <button type="button" id="btnPipImport48" class="sm ghost">+ 48MP</button>
+            <button type="button" id="btnPipCapture" class="sm primary" style="grid-column:span 3;">● Capture Photo [Space]</button>
+          </div>
+        </section>
+
+        <div id="studioStageHeatmapHost" class="studio-stage-heatmap-host"></div>
+
+        <!-- Floating Stage Toolbar -->
+        <div class="studio-stage-toolbar" data-testid="stage-floating-toolbar">
+          <div id="stageLayerGroup" class="seg-group" role="group" aria-label="3D Viewport Layer">
+            <button type="button" data-stage-layer="raw" data-testid="layer-raw-btn" class="active" aria-pressed="true">Raw Scan</button>
+            <button type="button" data-stage-layer="heatmap" data-testid="layer-heatmap-btn" aria-pressed="false">Heatmap</button>
+            <button type="button" data-stage-layer="cad" data-testid="layer-cad-btn" aria-pressed="false">Rebuilt CAD</button>
+          </div>
+          <div class="row-auto" style="gap:6px;">
+            <button type="button" id="btnStageCaliper" class="studio-stage-tool-btn" data-testid="stage-caliper-btn">📏 Caliper</button>
+            <button type="button" id="btnStagePin" class="studio-stage-tool-btn pin-btn" data-testid="stage-pin-btn" aria-pressed="false">📌 Pin</button>
+            <button type="button" id="btnStageClearPins" class="studio-stage-tool-btn" data-testid="stage-clear-pins-btn" hidden>Clear All</button>
+            <button type="button" id="btnStageEditMesh" class="studio-stage-tool-btn" data-testid="stage-edit-mesh-btn">✂️ Edit Mesh</button>
+            <button type="button" id="btnStageFlip" class="studio-stage-tool-btn" data-testid="stage-flip-btn">🔄 Flip</button>
+            <button type="button" id="btnStageGrid" class="studio-stage-tool-btn active" aria-pressed="true">Grid</button>
+            <div id="stageSectionGroup" class="seg-group" role="group" aria-label="Section plane">
+              <button type="button" data-axis="off" class="active" aria-pressed="true">Sec: Off</button>
+              <button type="button" data-axis="x" aria-pressed="false">X</button>
+              <button type="button" data-axis="y" aria-pressed="false">Y</button>
+              <button type="button" data-axis="z" aria-pressed="false">Z</button>
+            </div>
+            <button type="button" id="btnStagePhonePip" class="studio-stage-tool-btn" data-testid="stage-phone-pip-btn" aria-pressed="false">📱 Phone Live View</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- STAGE 1: NEW & PRE-FLIGHT (OPTION D2 2-COLUMN STRUCTURED PANEL) -->
+      <section id="stage1Panel" class="stage1-panel" data-testid="stage-1-panel" aria-label="Stage 1 New Project and Pre-Flight" hidden>
+        <div class="stage1-grid">
+          <div class="panel">
+            <div class="panel-title">
+              <span>New Project Setup</span>
+              <span class="badge b-a">Pre-filled from Defaults</span>
+            </div>
+            <div class="field-grid-2">
+              <div class="field">
+                <label for="s1PartName">Part Name</label>
+                <input id="s1PartName" data-testid="s1-part-name" placeholder="e.g. Clamp Bracket v2" maxlength="120" />
+              </div>
+              <div class="field">
+                <label for="s1ScaleSelect">Scale Source</label>
+                <select id="s1ScaleSelect" data-testid="s1-scale-select">
+                  <option value="standard" selected>ArUco Standard Mat (1:1)</option>
+                  <option value="xl_450">ArUco XL 450 mm Mat</option>
+                  <option value="macro">ArUco Macro Mat</option>
+                  <option value="rig_cal">Rig Kinematic Calibration</option>
+                  <option value="handheld">Handheld (No Mat · Caliper Snap)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="s1SurfaceSelect">Surface Finish</label>
+                <select id="s1SurfaceSelect" data-testid="s1-surface-select">
+                  <option value="standard" selected>Standard Surface</option>
+                  <option value="smooth_plastic">Smooth Plastic (Single-Color)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="s1FilamentSelect">Target Filament</label>
+                <select id="s1FilamentSelect" data-testid="s1-filament-select">
+                  <option value="PETG" selected>PETG</option>
+                  <option value="PETG-CF">PETG-CF</option>
+                  <option value="ASA">ASA</option>
+                  <option value="PLA">PLA</option>
+                  <option value="TPU">TPU</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Rebuild Goal</label>
+              <div id="s1GoalGroup" class="seg-group" role="group" aria-label="Stage 1 Rebuild Goal">
+                <button type="button" data-goal="exact_replica" class="active" aria-pressed="true">Exact Replica</button>
+                <button type="button" data-goal="functional_replacement" aria-pressed="false">Functional</button>
+                <button type="button" data-goal="fit_dummy" aria-pressed="false">Fit Dummy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="s1PrinterSelect"><span>Target 3D Printer</span><span class="badge b-muted">From Defaults</span></label>
+              <select id="s1PrinterSelect" data-testid="s1-printer-select"></select>
+            </div>
+            <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
+              <div class="row-auto" style="gap:6px;">
+                <button type="button" id="btnS1Import48" class="sm ghost">+ Import 48MP</button>
+                <button type="button" id="btnS1ImportMesh" class="sm ghost">📦 Import Mesh</button>
+                <button type="button" id="btnS1EditBrief" class="sm ghost">CAD Brief…</button>
+              </div>
+              <button type="button" id="btnS1CreateAndScan" class="accent-cta" data-testid="s1-create-scan-btn">Create &amp; Scan →</button>
+            </div>
+          </div>
+
+          <div id="s1AutopilotCard" class="stage1-autopilot-card" data-testid="s1-autopilot-card">
+            <div class="row-auto" style="justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:15.5px;font-weight:800;color:var(--text);">Zero-Touch Autopilot</div>
+                <div style="font-size:12px;color:var(--muted);">Unattended capture, AI infill, cleanup &amp; parametric CAD</div>
+              </div>
+              <button type="button" id="s1AutopilotToggle" class="studio-big-switch" role="switch" aria-checked="false" aria-label="Toggle Zero-Touch Autopilot" data-testid="s1-autopilot-toggle"></button>
+            </div>
+
+            <div id="s1AutopilotFlow" class="stage1-flow" role="group" aria-label="Autopilot Pipeline Steps">
+              <button type="button" data-ap-step="scan" class="on" aria-pressed="true">1 Scan</button>
+              <button type="button" data-ap-step="infill" aria-pressed="false">2 Infill</button>
+              <button type="button" data-ap-step="clean" class="on" aria-pressed="true">3 Clean</button>
+              <button type="button" data-ap-step="cad" class="on" aria-pressed="true">4 AI CAD</button>
+            </div>
+
+            <div class="row-auto" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:rgba(8,12,19,0.55);border:1px solid var(--border);" data-testid="s1-shot-budget">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--text);">AI Shot Budget</div>
+                <div id="s1ShotBudgetLabel" style="font-size:11px;color:var(--muted);">0 used / 12 max</div>
+              </div>
+              <div class="shot-budget-stepper">
+                <button type="button" id="s1ShotBudgetDec" data-testid="s1-budget-dec" aria-label="Decrease AI shot budget">−</button>
+                <input type="number" id="s1ShotBudgetInput" data-testid="s1-budget-input" min="0" max="100" step="1" value="12" aria-label="AI shot budget maximum" />
+                <button type="button" id="s1ShotBudgetInc" data-testid="s1-budget-inc" aria-label="Increase AI shot budget">+</button>
+              </div>
+            </div>
+
+            <button type="button" id="btnS1ArmAiRig" class="stage1-arm-btn" data-testid="s1-arm-ai-rig-btn">⚡ Arm AI Rig Control (0/12)</button>
+
+            <div class="row-auto" style="justify-content:space-between;align-items:center;padding-top:8px;border-top:1px solid var(--border);">
+              <div>
+                <div style="font-size:12px;font-weight:700;color:var(--text);">AutoRig Kinematics</div>
+                <div id="s1CalibrateStatus" style="font-size:11.5px;color:var(--muted);">Uncalibrated — takes 30s</div>
+              </div>
+              <button type="button" id="btnS1CalibrateRig" class="sm amber" data-testid="s1-calibrate-rig-btn">🎯 Calibrate Rig (30s)</button>
+            </div>
+          </div>
+        </div>
+      </section>
 
   <!-- =================================================================== -->
   <!-- TAB 1: SCAN STUDIO                                                  -->
@@ -2681,6 +3416,26 @@
       </aside>
 
       <main class="main">
+        <!-- MANDATORY STOPPED-SCAN RECOVERY CARD (Above fold in Stage 2: Continue Scan vs Discard Current Scan) -->
+        <div id="stoppedScanRecoveryCard" class="stopped-scan-card" data-testid="stopped-scan-recovery-card" role="region" aria-label="Stopped scan recovery options" hidden>
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:220px;flex:1;">
+            <div class="row-auto" style="gap:8px;">
+              <span id="stoppedScanBadge" class="badge b-warn">Scan Stopped</span>
+              <strong id="stoppedScanSummary" data-testid="stopped-scan-summary" style="font-size:14px;color:var(--text);">Scan stopped — 0 photos saved</strong>
+            </div>
+            <div id="stoppedScanDetail" style="font-size:12px;color:#cbd5e1;">Your captured photos are safe on disk. Continue from where you stopped or discard to start clean.</div>
+          </div>
+          <div class="row-auto" style="gap:8px;">
+            <button type="button" id="btnStoppedScanContinue" class="emerald sm" data-testid="stopped-scan-continue-btn">▶ Continue Scan</button>
+            <button type="button" id="btnStoppedScanDiscard" class="danger sm" data-testid="stopped-scan-discard-btn">🗑 Discard Current Scan</button>
+            <div id="stoppedScanDiscardConfirm" class="row-auto" style="gap:6px;" hidden>
+              <span style="font-size:12px;color:#fecaca;font-weight:700;">Delete saved frames?</span>
+              <button type="button" id="btnStoppedScanDiscardCancel" class="sm ghost">Cancel</button>
+              <button type="button" id="btnStoppedScanDiscardConfirm" class="sm danger" data-testid="stopped-scan-discard-confirm-btn">Confirm Discard</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Unified Guided Workspace Header + Capture Bar -->
         <div class="studio-hero">
           <div id="coachBanner" class="coach-banner">
@@ -3375,6 +4130,88 @@
   <!-- =================================================================== -->
   <section id="viewCadAgent" class="view-pane" role="tabpanel" aria-labelledby="tabBtnCadAgent">
     <div class="cad-wrap">
+      <!-- STAGE 3: FULL AGENT (12+ PROVIDERS) & CAD ADAPTER SELECTOR BAR + 3D PINS -->
+      <div id="s3ConnectorBar" class="s3-connector-bar" data-testid="s3-connector-bar">
+        <div class="s3-connector-grid">
+          <div class="field" style="gap:4px;">
+            <label for="s3AiProviderSelect">AI Provider (All 12+ Local &amp; Cloud)</label>
+            <select id="s3AiProviderSelect" data-testid="s3-ai-provider-select" aria-label="Stage 3 AI Provider"></select>
+          </div>
+          <div class="field" style="gap:4px;">
+            <label for="s3AiModelInput"><span>Model (Live Unfiltered)</span><button type="button" id="btnS3RefreshModels" class="sm ghost" style="padding:1px 7px;font-size:11px;">↻ Refresh</button></label>
+            <input id="s3AiModelInput" data-testid="s3-ai-model-input" placeholder="Pick a live model or type any model ID…" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="field" style="gap:4px;">
+            <label for="s3CadAdapterSelect">CAD Adapter (All 6)</label>
+            <select id="s3CadAdapterSelect" data-testid="s3-cad-adapter-select" aria-label="Stage 3 CAD Adapter"></select>
+          </div>
+          <button type="button" id="btnS3OpenFullConnectors" class="sm ghost" style="height:38px;">⚙ API Key / MCP</button>
+        </div>
+        <div class="row-auto" style="justify-content:space-between;gap:8px;">
+          <div id="s3PinTray" class="studio-pin-tray" hidden></div>
+          <button type="button" id="btnS3FixPins" class="sm amber" data-testid="s3-fix-pins-btn" hidden>✨ Revise CAD with Pins</button>
+        </div>
+      </div>
+
+      <!-- STAGE 4: OPTION D2 CRISP 3-CARD REVIEW & PRINT DOCK -->
+      <div id="stage4Panel" class="stage4-panel" data-testid="stage-4-panel" role="region" aria-label="Stage 4 Review and Print" hidden>
+        <div class="stage4-grid">
+          <!-- Card 1: Per-Face Deviation & 3D Pins -->
+          <div class="stage4-card" data-testid="s4-card-deviation">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-title">
+                <span>1. Per-Face Deviation &amp; Pins</span>
+                <span class="badge b-a">Click Face to Orbit</span>
+              </div>
+              <div id="s4FaceBars" class="s4-face-bars"></div>
+              <div id="s4PinTray" class="studio-pin-tray"></div>
+            </div>
+            <div class="row-auto" style="gap:6px;">
+              <button type="button" id="btnS4DropPin" class="sm ghost">📌 Drop Pin</button>
+              <button type="button" id="btnS4FixPins" class="sm amber" data-testid="s4-fix-pins-btn">✨ Fix Pins</button>
+              <button type="button" id="btnS4OverrideQa" class="sm emerald" data-testid="s4-override-qa-btn" hidden>✓ Override QA</button>
+            </div>
+          </div>
+
+          <!-- Card 2: Print & Export Readiness -->
+          <div class="stage4-card" data-testid="s4-card-print">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-title">
+                <span>2. Print &amp; Export Readiness</span>
+                <span class="badge b-pass">1:1 mm</span>
+              </div>
+              <div id="s4PrintMeta" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">Ready for slicing &amp; export.</div>
+              <div class="s4-export-row">
+                <a id="s4ExportStep" class="link-btn sm" download>STEP</a>
+                <a id="s4Export3mf" class="link-btn sm" download>3MF</a>
+                <a id="s4ExportStl" class="link-btn sm" download>STL</a>
+                <a id="s4ExportZip" class="link-btn sm" download>Project ZIP</a>
+              </div>
+            </div>
+            <button type="button" id="btnS4OpenSlicer" class="emerald" data-testid="s4-open-slicer-btn" style="width:100%;">🖨 Open in Bambu Studio / Slicer</button>
+          </div>
+
+          <!-- Card 3: Independent Reviewer & Full Model Switcher -->
+          <div class="stage4-card" data-testid="s4-card-reviewer">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-title">
+                <span>3. Independent Reviewer &amp; Model</span>
+                <span id="s4ReviewerBadge" class="badge b-muted">Ready</span>
+              </div>
+              <div id="s4ReviewerSummary" style="font-size:12px;color:var(--muted);line-height:1.45;">Switch provider or model below for a second pass or discuss findings in Agent Chat.</div>
+              <div class="field" style="gap:5px;">
+                <select id="s4SwitcherProvider" aria-label="Reviewer switcher AI provider"></select>
+                <input id="s4SwitcherModel" placeholder="Alternate model ID…" aria-label="Reviewer switcher model ID" />
+              </div>
+            </div>
+            <div class="row-auto" style="gap:6px;">
+              <button type="button" id="btnS4SwitchModelRun" class="sm primary" style="flex:1;">Switch &amp; Re-Run</button>
+              <button type="button" id="btnS4DiscussChat" class="sm ghost">💬 Agent Chat</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Header Ribbon -->
       <div class="ext-ribbon">
         <div>
@@ -3745,7 +4582,12 @@
             </div>
             <div class="row-auto" style="gap:8px;align-items:center;flex-wrap:wrap;">
               <button type="button" id="btnToggleActiveVisionArm" class="sm ghost" disabled>Arm AI Rig Control</button>
-              <label for="avMaxShotsSelect" style="font-size:11px;color:var(--muted);margin:0;">Budget</label>
+              <label for="avShotBudgetInput" style="font-size:11px;color:var(--muted);margin:0;">Budget</label>
+              <div class="shot-budget-stepper" data-testid="s3-shot-budget">
+                <button type="button" id="avShotBudgetDec" data-testid="s3-budget-dec" aria-label="Decrease Active Vision shot budget">−</button>
+                <input type="number" id="avShotBudgetInput" data-testid="s3-budget-input" min="0" max="100" step="1" value="12" aria-label="Active Vision shot budget exact number" />
+                <button type="button" id="avShotBudgetInc" data-testid="s3-budget-inc" aria-label="Increase Active Vision shot budget">+</button>
+              </div>
               <select id="avMaxShotsSelect" aria-label="Active Vision shot budget" style="width:90px;">
                 <option value="6">6 shots</option>
                 <option value="12" selected>12 shots</option>
@@ -4013,6 +4855,15 @@
   <!-- =================================================================== -->
   <section id="viewExtensions" class="view-pane" role="tabpanel" aria-labelledby="tabBtnExtensions">
     <div class="ext-wrap">
+      <!-- Stage 5 Option D2 Connected Extensions Chip Bar + Discuss in Agent Chat -->
+      <div id="s5ExtHeaderCard" class="s5-ext-header-card" data-testid="s5-ext-chips">
+        <div id="s5ExtChipsRow" class="s5-ext-chips-row"></div>
+        <div class="row-auto" style="gap:7px;">
+          <button type="button" id="btnS5OpenStore" class="sm ghost">+ Extension Store</button>
+          <button type="button" id="btnS5DiscussChat" class="sm primary" data-testid="s5-discuss-chat-btn">💬 Discuss in Agent Chat</button>
+        </div>
+      </div>
+
       <!-- Header Ribbon -->
       <div class="ext-ribbon">
         <div>
@@ -4238,6 +5089,43 @@
       </div>
     </div>
   </section>
+    </div> <!-- /#studioMainCol -->
+
+    <!-- DEDICATED AGENT CHAT SIDE PANEL (STRICTLY SEPARATED FROM STUDIO WORKSPACE CONTROLS) -->
+    <aside id="agentChatPanel" class="agent-chat-panel" aria-label="Agent Chat" hidden></aside>
+  </div> <!-- /#studioAppShell -->
+
+  <!-- SLIDE-OVER DRAWER SCRIM + PROJECTS LIBRARY (LEFT) + RIG & DEFAULTS (RIGHT) -->
+  <div id="studioDrawerScrim" class="studio-drawer-scrim"></div>
+
+  <aside id="studioProjectsDrawer" class="studio-slide-drawer left" data-testid="projects-drawer" role="dialog" aria-label="Projects Library" hidden>
+    <div class="studio-drawer-head">
+      <h3>Projects Library</h3>
+      <div class="row-auto" style="gap:6px;">
+        <button type="button" id="btnDrawerNewProject" class="sm primary">+ New Project</button>
+        <button type="button" id="btnCloseStudioProjects" class="studio-icon-x" aria-label="Close Projects Library">×</button>
+      </div>
+    </div>
+    <div style="padding:10px 14px 8px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--border);">
+      <input id="studioProjSearch" data-testid="projects-drawer-search" type="search" placeholder="Search projects…" aria-label="Search projects" />
+      <div id="studioProjFilterGroup" class="seg-group" role="group" aria-label="Filter projects">
+        <button type="button" data-pfilter="all" class="active" aria-pressed="true">All</button>
+        <button type="button" data-pfilter="cad" aria-pressed="false">CAD</button>
+        <button type="button" data-pfilter="mesh" aria-pressed="false">Mesh</button>
+        <button type="button" data-pfilter="drafts" aria-pressed="false">Drafts</button>
+      </div>
+    </div>
+    <div id="studioProjectsList" class="studio-drawer-scroll"></div>
+  </aside>
+
+  <aside id="studioRigDrawer" class="studio-slide-drawer right" data-testid="rig-defaults-drawer" role="dialog" aria-label="Rig and Defaults" hidden>
+    <div class="studio-drawer-head">
+      <h3>Rig &amp; Defaults</h3>
+      <button type="button" id="btnCloseStudioRigDrawer" class="studio-icon-x" aria-label="Close Rig and Defaults">×</button>
+    </div>
+    <div id="studioRigDrawerTabs" class="studio-drawer-tabs" role="tablist" aria-label="Rig and Defaults Sections"></div>
+    <div id="studioRigDrawerBody" class="studio-drawer-scroll"></div>
+  </aside>
 
   <!-- Toast Notification Stack -->
   <div id="toastStack" class="toast-stack" role="status" aria-live="polite"></div>
