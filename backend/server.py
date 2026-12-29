@@ -1020,6 +1020,7 @@ class HubState:
                             scan_st["error"] = None
                             if scan_st.get("status") == "stop_failed":
                                 scan_st["status"] = "stopped"
+                                _attach_autoscan_resume_context(scan_st)
                                 scan_st["message"] = "Rig emergency stop confirmed — halted safely."
                 if had_failure:
                     await self._broadcast_stop_recovered(session_id)
@@ -1136,6 +1137,7 @@ class HubState:
                     state["next_suggested_deg"] = None
                     if was_waiting:
                         state["status"] = "stopped"
+                        _attach_autoscan_resume_context(state)
                         state["message"] = "Physical abort button pressed — Manual Arm scan stopped."
                     else:
                         state["message"] = "Physical abort button pressed — stopping Auto-Scan immediately..."
@@ -3937,12 +3939,16 @@ def _sanitize_preflight_confirmed_at(raw: Any) -> Optional[str]:
     return cleaned[:40]
 
 
+_MANUAL_ARM_SHOTS = (12, 18, 24)
+
+
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
     scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
     if scan_recipe not in _AUTOPILOT_SCAN_RECIPES:
         scan_recipe = "high"
+    manual_shots = _clamp_int(raw.get("manual_shots_per_ring"), 18, 1, 72)
     recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
     if recon_detail not in _AUTOPILOT_RECON_DETAILS:
         recon_detail = "full"
@@ -3984,6 +3990,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "preflight_confirmed_at": _sanitize_preflight_confirmed_at(raw.get("preflight_confirmed_at")),
         "quiet_until_final": raw.get("quiet_until_final") is True,
         "scan_recipe": scan_recipe,
+        "manual_shots_per_ring": manual_shots if manual_shots in _MANUAL_ARM_SHOTS else 18,
         "recon_detail": recon_detail,
     }
 
@@ -4125,6 +4132,9 @@ async def create_session(payload: Dict) -> Dict:
     return data
 
 
+_MAX_PROJECT_NOTES = 4000
+
+
 def _blank_session(session_id: str, payload: Dict) -> Dict:
     name = str(payload.get("name") or f"Plastic Part {datetime.now().strftime('%H:%M')}").strip()
     prefs = _load_workflow_prefs()
@@ -4143,7 +4153,13 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
     if not (0.8 <= printer_scale_factor <= 1.2):
         printer_scale_factor = 1.0
 
-    raw_ap = payload.get("auto_pipeline") if isinstance(payload.get("auto_pipeline"), dict) else {}
+    raw_ap = dict(payload["auto_pipeline"]) if isinstance(payload.get("auto_pipeline"), dict) else {}
+    # The project's notes and CAD brief may also be sent next to its name. Both live in auto_pipeline, where the
+    # autopilot and the CAD run read them; a value inside auto_pipeline wins.
+    if isinstance(payload.get("notes"), str):
+        raw_ap.setdefault("notes", payload["notes"][:_MAX_PROJECT_NOTES])
+    if isinstance(payload.get("cad_context"), dict):
+        raw_ap.setdefault("cad_context", payload["cad_context"])
     has_ext_or_pipe = bool(
         str(raw_ap.get("pipeline_id") or "").strip()
         or str(raw_ap.get("extension_id") or "").strip()
@@ -5736,15 +5752,9 @@ def _unlink_paths_and_dirs(files_to_unlink: List[Path], dirs_to_rmtree: List[Pat
             pass
 
 
-@app.delete("/api/sessions/{session_id}/frames")
-async def clear_session_frames(session_id: str) -> Dict:
-    """Atomically remove all captured frames from the active scan pass and reset coverage radar."""
+async def _clear_session_frames_atomic(session_id: str) -> tuple[int, int, Dict]:
+    """Atomically delete captured frames in the active scan pass under `session_lock`."""
     sdir = _session_dir(session_id)
-    if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
-        raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before clearing frames.")
-    if (hub.active_jobs.get(session_id) or {}).get("status") in ("queued", "running"):
-        raise HTTPException(status_code=409, detail="Cancel the running 3D build before clearing frames.")
-
     files_to_unlink: List[Path] = []
     dirs_to_rmtree: List[Path] = []
     deleted_count = 0
@@ -5791,6 +5801,19 @@ async def clear_session_frames(session_id: str) -> Dict:
         await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
     if active_pass == 2:
         await asyncio.to_thread(_unlink_pass2_artifacts, sdir / "output")
+    return deleted_count, remaining_count, data
+
+
+@app.delete("/api/sessions/{session_id}/frames")
+async def clear_session_frames(session_id: str) -> Dict:
+    """Atomically remove all captured frames from the active scan pass and reset coverage radar."""
+    _session_dir(session_id)
+    if (hub.auto_scans.get(session_id) or {}).get("status") == "running":
+        raise HTTPException(status_code=409, detail="Stop the running Auto-Scan before clearing frames.")
+    if (hub.active_jobs.get(session_id) or {}).get("status") in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="Cancel the running 3D build before clearing frames.")
+
+    deleted_count, remaining_count, data = await _clear_session_frames_atomic(session_id)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"deleted": deleted_count, "remaining": remaining_count}
 
@@ -8465,6 +8488,128 @@ def _manual_arm_paused_message(ring_index: int, captured_photos: int, next_sugge
     return f"Ring {ring_index} Complete — Move Arm ({summary}). {guidance}"
 
 
+def _attach_autoscan_resume_context(state: Dict[str, Any]) -> None:
+    """Attach structured `resume_context` and `can_resume` when a motorized or manual-arm Auto-Scan stops."""
+    if not isinstance(state, dict):
+        return
+    if state.get("is_cleanup"):
+        state["can_resume"] = False
+        state.pop("resume_context", None)
+        return
+
+    manual_arm = bool(state.get("manual_arm", False))
+    elevation_angles = [float(a) for a in (state.get("elevation_angles") or [])]
+    shots_per_ring = max(1, int(state.get("shots_per_ring") or 18))
+    capture_mode = str(state.get("capture_mode") or "stop_and_go")
+    capture_profile = str(state.get("capture_profile") or "standard_rear_1x")
+    shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if capture_profile == "photometric_4led" else 1
+    completed_shots = max(0, int(state.get("completed_shots") or 0))
+    ring_completed_shots = max(0, int(state.get("ring_completed_shots") or 0))
+    ring_index = max(1, int(state.get("ring_index") or 1))
+    captured_photos = max(0, int(state.get("captured_photos") or 0))
+
+    advance_ring_on_resume = False
+    if manual_arm:
+        if ring_completed_shots >= shots_per_ring:
+            last_ring_idx = ring_index - 1
+            last_shot_idx = shots_per_ring - 1
+            next_ring_idx = ring_index
+            next_shot_idx = 0
+            advance_ring_on_resume = True
+        else:
+            last_ring_idx = ring_index - 1
+            last_shot_idx = ring_completed_shots - 1
+            next_ring_idx = ring_index - 1
+            next_shot_idx = ring_completed_shots
+        can_resume = True
+    elif capture_mode == "continuous_sweep":
+        raw_next_ring = state.get("_next_ring_idx")
+        if isinstance(raw_next_ring, int) and not isinstance(raw_next_ring, bool) and raw_next_ring >= 0:
+            next_ring_idx = raw_next_ring
+        else:
+            next_ring_idx = completed_shots // shots_per_ring
+        last_ring_idx = max(0, next_ring_idx - 1) if next_ring_idx > 0 else 0
+        last_shot_idx = (shots_per_ring - 1) if next_ring_idx > 0 else -1
+        next_shot_idx = 0
+        can_resume = bool(elevation_angles) and next_ring_idx < len(elevation_angles)
+    else:
+        raw_next_ring = state.get("_next_ring_idx")
+        raw_next_shot = state.get("_next_shot_idx")
+        if (
+            isinstance(raw_next_ring, int)
+            and not isinstance(raw_next_ring, bool)
+            and raw_next_ring >= 0
+            and isinstance(raw_next_shot, int)
+            and not isinstance(raw_next_shot, bool)
+            and raw_next_shot >= 0
+        ):
+            next_ring_idx = raw_next_ring
+            next_shot_idx = raw_next_shot
+        else:
+            done_positions = completed_shots // shots_multiplier
+            next_ring_idx = done_positions // shots_per_ring
+            next_shot_idx = done_positions % shots_per_ring
+
+        raw_last_ring = state.get("_last_completed_ring_idx")
+        raw_last_shot = state.get("_last_completed_shot_idx")
+        if (
+            isinstance(raw_last_ring, int)
+            and not isinstance(raw_last_ring, bool)
+            and isinstance(raw_last_shot, int)
+            and not isinstance(raw_last_shot, bool)
+        ):
+            last_ring_idx = raw_last_ring
+            last_shot_idx = raw_last_shot
+        elif next_ring_idx == 0 and next_shot_idx == 0:
+            last_ring_idx = 0
+            last_shot_idx = -1
+        else:
+            prev_pos = max(0, next_ring_idx * shots_per_ring + next_shot_idx - 1)
+            last_ring_idx = prev_pos // shots_per_ring
+            last_shot_idx = prev_pos % shots_per_ring
+        can_resume = bool(elevation_angles) and next_ring_idx < len(elevation_angles) and next_shot_idx < shots_per_ring
+
+    state["can_resume"] = can_resume
+    if can_resume:
+        state["resume_context"] = {
+            "elevation_angles": elevation_angles,
+            "shots_per_ring": shots_per_ring,
+            "settle_ms": int(state.get("settle_ms") if state.get("settle_ms") is not None else 200),
+            "upload_timeout_s": float(state.get("upload_timeout_s") or 12.0),
+            "auto_reconstruct": bool(state.get("auto_reconstruct", True)),
+            "dry_run": bool(state.get("dry_run", False)),
+            "detail": str(state.get("detail") or "full"),
+            "preset": state.get("preset"),
+            "cpu_mode": state.get("cpu_mode"),
+            "manual_arm": manual_arm,
+            "capture_mode": capture_mode,
+            "capture_profile": capture_profile,
+            "surface_mode": str(state.get("surface_mode") or "standard"),
+            "auto_torch": bool(state.get("auto_torch", False)),
+            "auto_torch_below_deg": float(
+                state.get("auto_torch_below_deg") if state.get("auto_torch_below_deg") is not None else 50.0
+            ),
+            "auto_focus_platter": bool(state.get("auto_focus_platter", True)),
+            "sweep_speed_deg_s": float(state.get("sweep_speed_deg_s") or 30.0),
+            "scan_pass": 2 if state.get("scan_pass") == 2 else 1,
+            "completed_shots": completed_shots,
+            "ring_completed_shots": ring_completed_shots,
+            "ring_index": ring_index,
+            "last_ring_idx": last_ring_idx,
+            "last_shot_idx": last_shot_idx,
+            "next_ring_idx": next_ring_idx,
+            "next_shot_idx": next_shot_idx,
+            "captured_photos": captured_photos,
+            "scan_start_deg": state.get("_scan_start_deg"),
+            "scan_sign": state.get("_scan_sign"),
+            "ring_start_deg": state.get("_ring_start_deg"),
+            "advance_ring_on_resume": advance_ring_on_resume,
+            "can_resume": True,
+        }
+    else:
+        state.pop("resume_context", None)
+
+
 async def _start_manual_arm_ring(
     session_id: str,
     *,
@@ -8509,6 +8654,8 @@ async def _start_manual_arm_ring(
     state["total_shots"] = next_ring * shots_per_ring
     state["status"] = "running"
     state["stop_requested"] = False
+    state["can_resume"] = False
+    state.pop("resume_context", None)
     state["error"] = None
     state["next_suggested_deg"] = None
     state["message"] = f"Ring {next_ring} · Spinning 360°"
@@ -8709,6 +8856,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         state = {
             "status": "running",
             "stop_requested": False,
+            "can_resume": False,
             "manual_arm": True,
             "scan_pass": active_scan_pass,
             "capture_mode": "stop_and_go",
@@ -8761,6 +8909,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     state = {
         "status": "running",
         "stop_requested": False,
+        "can_resume": False,
         "manual_arm": False,
         "scan_pass": active_scan_pass,
         "capture_mode": effective_capture_mode,
@@ -8897,6 +9046,8 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     photos = int(state.get("captured_photos") or 0)
     state["status"] = "completed"
     state["stop_requested"] = False
+    state["can_resume"] = False
+    state.pop("resume_context", None)
     state["next_suggested_deg"] = None
     state["arm_deg"] = hub.rig.arm_deg
     state["turntable_deg"] = hub.rig.turntable_deg
@@ -8984,10 +9135,300 @@ async def stop_auto_scan(session_id: str) -> Dict:
             state["message"] = (
                 f"Auto-Scan stopped after {state.get('completed_shots', 0)} positions. Rig halted safely."
             )
+            _attach_autoscan_resume_context(state)
+        elif state.get("status") == "stopped" and "resume_context" not in state:
+            _attach_autoscan_resume_context(state)
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     if state and state.get("status") == "stopped":
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
     return state or {"status": "idle"}
+
+
+@app.post("/api/sessions/{session_id}/auto-scan/resume")
+async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Resume a stopped motorized or manual-arm Auto-Scan from its saved ring/shot position without wiping frames."""
+    payload = payload or {}
+    _load_session(session_id)
+
+    # Enforce rig-wide lock (returns 409 if this or another session is running or waiting_for_arm)
+    for other_sid, other_task in list(hub.auto_scan_tasks.items()):
+        if other_task and not other_task.done():
+            if other_sid == session_id:
+                raise HTTPException(status_code=409, detail="An Auto-Scan is already running for this session.")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
+            )
+    for other_sid, other_st in list(hub.auto_scans.items()):
+        if isinstance(other_st, dict) and other_st.get("status") in ("running", "waiting_for_arm"):
+            is_waiting = other_st.get("status") == "waiting_for_arm"
+            if other_sid == session_id:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "A Manual Arm scan is paused waiting for the next ring on this session. "
+                        "Start the next ring, finish, or stop it first."
+                        if is_waiting
+                        else "An Auto-Scan is already running for this session."
+                    ),
+                )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Motorized rig is busy with a turntable scan waiting for the next ring on session '{other_sid}'. "
+                    "Finish or stop it first."
+                    if is_waiting
+                    else f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first."
+                ),
+            )
+
+    state = hub.auto_scans.get(session_id)
+    if (
+        not isinstance(state, dict)
+        or state.get("status") != "stopped"
+        or state.get("can_resume") is not True
+        or not isinstance(state.get("resume_context"), dict)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="No stopped Auto-Scan with resume context exists for this session.",
+        )
+
+    ctx = dict(state["resume_context"])
+    manual_arm = bool(ctx.get("manual_arm", False))
+    elevation_angles = [float(a) for a in (ctx.get("elevation_angles") or [])]
+    shots_per_ring = max(1, int(ctx.get("shots_per_ring") or 18))
+    capture_mode = str(ctx.get("capture_mode") or "stop_and_go")
+    capture_profile = str(ctx.get("capture_profile") or "standard_rear_1x")
+    shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if capture_profile == "photometric_4led" else 1
+    next_ring_idx = max(0, int(ctx.get("next_ring_idx") or 0))
+    next_shot_idx = max(0, int(ctx.get("next_shot_idx") or 0))
+
+    if not manual_arm:
+        if not elevation_angles or next_ring_idx >= len(elevation_angles) or next_shot_idx >= shots_per_ring:
+            raise HTTPException(
+                status_code=400,
+                detail="Stopped Auto-Scan has no remaining positions to resume.",
+            )
+
+    if not hub.rig.connected and payload.get("auto_connect_rig", True):
+        try:
+            st = await asyncio.wait_for(
+                hub.rig.connect("http://orbitscan-rig.local", studio_callback_url=_rig_callback_url()),
+                timeout=2.5,
+            )
+            await _broadcast_rig_updated(st)
+        except Exception:
+            pass
+    if not hub.rig.connected:
+        raise HTTPException(
+            status_code=400,
+            detail="ESP32 motorized rig is offline. Power on orbitscan-rig.local or tap Simulate Rig.",
+        )
+
+    # Preserve hardware safety interlocks before clearing _stop_requested or commanding any motion
+    if not manual_arm and hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+        raise HTTPException(
+            status_code=409,
+            detail="Elevation arm must be homed (arm_homed=true) before resuming a Full Auto scan.",
+        )
+    if capture_profile == "photometric_4led":
+        if not hub.rig.led_sequence_supported:
+            raise HTTPException(
+                status_code=400,
+                detail="4-LED photometric stereo requires an ESP32 rig with led_sequence_supported=true.",
+            )
+        if not hub.rig.arm_homed:
+            raise HTTPException(
+                status_code=409,
+                detail="Elevation arm must be homed (arm_homed=true) before resuming a 4-LED photometric scan.",
+            )
+        host_res = get_host_resources()
+        total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
+        avail_ram_mb = float(host_res.get("ram_available_mb") or 0.0)
+        if total_ram_mb > 0.0 and avail_ram_mb < _PHOTOMETRIC_MIN_FREE_RAM_MB:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Insufficient free RAM ({avail_ram_mb / 1024.0:.2f} GB < 3.00 GB required) "
+                    "to safely resume 4-LED photometric Auto-Scan on this host."
+                ),
+            )
+
+    hub.rig._stop_requested = False
+
+    state["status"] = "running"
+    state["stop_requested"] = False
+    state["stop_failed"] = False
+    state["stop_error"] = None
+    state["error"] = None
+    state["can_resume"] = False
+    state["resumed"] = True
+    state["next_suggested_deg"] = None
+    state["arm_deg"] = hub.rig.arm_deg
+    state["turntable_deg"] = hub.rig.turntable_deg
+    state.pop("resume_context", None)
+
+    settle_ms = int(ctx.get("settle_ms") if ctx.get("settle_ms") is not None else 200)
+    upload_timeout_s = float(ctx.get("upload_timeout_s") or 12.0)
+    auto_reconstruct = bool(ctx.get("auto_reconstruct", True))
+    recon_detail = str(ctx.get("detail") or "full")
+    dry_run = bool(ctx.get("dry_run", False))
+    auto_torch = bool(ctx.get("auto_torch", False))
+    auto_torch_below_deg = float(
+        ctx.get("auto_torch_below_deg") if ctx.get("auto_torch_below_deg") is not None else 50.0
+    )
+    auto_focus_platter = bool(ctx.get("auto_focus_platter", True))
+    sweep_speed_deg_s = float(ctx.get("sweep_speed_deg_s") or 30.0)
+
+    state["elevation_angles"] = elevation_angles
+    state["shots_per_ring"] = shots_per_ring
+    state["settle_ms"] = settle_ms
+    state["upload_timeout_s"] = upload_timeout_s
+    state["auto_reconstruct"] = auto_reconstruct
+    state["detail"] = recon_detail
+    state["preset"] = ctx.get("preset")
+    state["cpu_mode"] = ctx.get("cpu_mode")
+    state["dry_run"] = dry_run
+    state["manual_arm"] = manual_arm
+    state["capture_mode"] = capture_mode
+    state["capture_profile"] = capture_profile
+    state["surface_mode"] = str(ctx.get("surface_mode") or "standard")
+    state["auto_torch"] = auto_torch
+    state["auto_torch_below_deg"] = auto_torch_below_deg
+    state["auto_focus_platter"] = auto_focus_platter
+    state["sweep_speed_deg_s"] = sweep_speed_deg_s
+    state["scan_pass"] = 2 if ctx.get("scan_pass") == 2 else 1
+    state.setdefault("completed_shots", int(ctx.get("completed_shots") or 0))
+    state.setdefault("captured_photos", int(ctx.get("captured_photos") or 0))
+
+    if manual_arm:
+        advance_ring = bool(ctx.get("advance_ring_on_resume", False))
+        if advance_ring:
+            next_ring_num = max(1, int(ctx.get("ring_index") or 1)) + 1
+            state["ring_index"] = next_ring_num
+            state["ring_completed_shots"] = 0
+            state["total_shots"] = next_ring_num * shots_per_ring
+            state["message"] = f"Resuming Manual Arm · Ring {next_ring_num} spinning 360°"
+            task = asyncio.create_task(_run_manual_arm_ring_loop(session_id, start_shot_idx=0))
+        else:
+            cur_ring_num = max(1, int(ctx.get("ring_index") or 1))
+            start_shot = max(0, min(shots_per_ring - 1, next_shot_idx))
+            state["ring_index"] = cur_ring_num
+            state["ring_completed_shots"] = start_shot
+            state["total_shots"] = max(int(state.get("total_shots") or 0), cur_ring_num * shots_per_ring)
+            state["message"] = f"Resuming Ring {cur_ring_num} from shot {start_shot + 1}/{shots_per_ring}..."
+            task = asyncio.create_task(
+                _run_manual_arm_ring_loop(
+                    session_id,
+                    start_shot_idx=start_shot,
+                    ring_start_deg=ctx.get("ring_start_deg"),
+                    scan_sign=ctx.get("scan_sign"),
+                )
+            )
+    elif capture_mode == "continuous_sweep":
+        state["ring_index"] = next_ring_idx + 1
+        state["ring_completed_shots"] = 0
+        state["message"] = f"Resuming Continuous Sweep at Ring {next_ring_idx + 1}/{len(elevation_angles)}..."
+        task = asyncio.create_task(
+            _run_continuous_sweep_loop(
+                session_id=session_id,
+                elevation_angles=elevation_angles,
+                shots_per_ring=shots_per_ring,
+                sweep_speed_deg_s=sweep_speed_deg_s,
+                settle_ms=settle_ms,
+                auto_reconstruct=auto_reconstruct,
+                recon_detail=recon_detail,
+                dry_run=dry_run,
+                auto_focus_platter=auto_focus_platter,
+                start_ring_idx=next_ring_idx,
+            )
+        )
+    else:
+        state["ring_index"] = next_ring_idx + 1
+        state["ring_completed_shots"] = next_shot_idx * shots_multiplier
+        state["message"] = (
+            f"Resuming Auto-Scan at Ring {next_ring_idx + 1}/{len(elevation_angles)}, "
+            f"shot {next_shot_idx + 1}/{shots_per_ring}..."
+        )
+        task = asyncio.create_task(
+            _run_auto_scan_loop(
+                session_id=session_id,
+                elevation_angles=elevation_angles,
+                shots_per_ring=shots_per_ring,
+                settle_ms=settle_ms,
+                upload_timeout_s=upload_timeout_s,
+                auto_reconstruct=auto_reconstruct,
+                recon_detail=recon_detail,
+                dry_run=dry_run,
+                capture_profile=capture_profile,
+                auto_torch=auto_torch,
+                auto_torch_below_deg=auto_torch_below_deg,
+                auto_focus_platter=auto_focus_platter,
+                start_ring_idx=next_ring_idx,
+                start_shot_idx=next_shot_idx,
+                scan_start_deg=ctx.get("scan_start_deg"),
+                scan_sign=ctx.get("scan_sign"),
+            )
+        )
+
+    hub.auto_scan_tasks[session_id] = task
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "autoscan_update",
+            "auto_scan": state,
+            "rig": hub.rig.status_dict(),
+        },
+    )
+    return state
+
+
+@app.post("/api/sessions/{session_id}/auto-scan/discard")
+async def discard_auto_scan(session_id: str) -> Dict:
+    """Discard a stopped (or non-running) Auto-Scan by clearing captured frames and resetting scan state to idle."""
+    _session_dir(session_id)
+    active_task = hub.auto_scan_tasks.get(session_id)
+    if active_task and not active_task.done():
+        raise HTTPException(
+            status_code=409,
+            detail="Stop the running Auto-Scan before discarding captured frames.",
+        )
+    cur_scan = hub.auto_scans.get(session_id)
+    if isinstance(cur_scan, dict) and cur_scan.get("status") == "running":
+        raise HTTPException(
+            status_code=409,
+            detail="Stop the running Auto-Scan before discarding captured frames.",
+        )
+    if (hub.active_jobs.get(session_id) or {}).get("status") in ("queued", "running"):
+        raise HTTPException(
+            status_code=409,
+            detail="Cancel the running 3D build before discarding captured frames.",
+        )
+
+    deleted_count, remaining_count, data = await _clear_session_frames_atomic(session_id)
+    idle_state: Dict[str, Any] = {"status": "idle", "can_resume": False}
+    hub.auto_scans[session_id] = idle_state
+    hub.auto_scan_tasks.pop(session_id, None)
+
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "autoscan_update",
+            "auto_scan": idle_state,
+            "rig": hub.rig.status_dict(),
+        },
+    )
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "status": "idle",
+        "can_resume": False,
+        "deleted": deleted_count,
+        "remaining": remaining_count,
+        "auto_scan": idle_state,
+    }
 
 
 async def _wait_for_phone_reconnect(
@@ -9376,7 +9817,13 @@ async def _focus_phone_on_platter(
     return locked_pos
 
 
-async def _run_manual_arm_ring_loop(session_id: str) -> None:
+async def _run_manual_arm_ring_loop(
+    session_id: str,
+    *,
+    start_shot_idx: int = 0,
+    ring_start_deg: Optional[float] = None,
+    scan_sign: Optional[float] = None,
+) -> None:
     """Spin turntable 360° for one Manual Arm ring (NEVER homes or moves elevation arm)."""
     state = hub.auto_scans[session_id]
     shots_per_ring = int(state.get("shots_per_ring") or 18)
@@ -9387,6 +9834,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
     ring_num = max(1, int(state.get("ring_index") or 1))
     guidance_angles = state.get("elevation_angles") or []
     pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
+    start_step = max(0, min(shots_per_ring, int(start_shot_idx)))
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -9403,6 +9851,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
     try:
         if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["next_suggested_deg"] = None
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
@@ -9410,20 +9860,28 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             return
 
         step_deg = 360.0 / float(shots_per_ring)
-        ring_start_deg = float(hub.rig.turntable_deg)
-        sign = -1.0 if (ring_start_deg + 360.0 > 35500.0) else 1.0
+        cur_ring_start_deg = float(ring_start_deg) if ring_start_deg is not None else float(hub.rig.turntable_deg)
+        sign = float(scan_sign) if scan_sign in (-1.0, 1.0) else (-1.0 if (cur_ring_start_deg + 360.0 > 35500.0) else 1.0)
+        state["_ring_start_deg"] = cur_ring_start_deg
+        state["_scan_sign"] = sign
 
-        if ring_num == 1 and auto_focus_platter:
+        if ring_num == 1 and start_step == 0 and auto_focus_platter:
             await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
+                state["status"] = "stopped"
+                state["next_suggested_deg"] = None
+                _attach_autoscan_resume_context(state)
+                state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
+                _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+                await push()
                 return
 
-        for step_idx in range(shots_per_ring):
+        for step_idx in range(start_step, shots_per_ring):
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
                 break
-            target_angle = round(ring_start_deg + sign * step_idx * step_deg, 2)
+            target_angle = round(cur_ring_start_deg + sign * step_idx * step_deg, 2)
             state["message"] = f"Ring {ring_num} · Spinning 360°"
             await push()
             # CRITICAL SAFETY: NEVER pass arm_deg or call hub.rig.home() in manual-arm mode!
@@ -9456,6 +9914,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
 
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9464,13 +9924,14 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
+            _attach_autoscan_resume_context(state)
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
             return
 
         # Complete the final step_deg move while the last shot uploads in parallel
-        final_angle = round(ring_start_deg + sign * 360.0, 2)
+        final_angle = round(cur_ring_start_deg + sign * 360.0, 2)
         await hub.rig.move(turntable_deg=final_angle)
         await _drain_pending_uploads(
             session_id=session_id,
@@ -9482,6 +9943,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
 
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9490,6 +9953,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
+            _attach_autoscan_resume_context(state)
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9497,6 +9961,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
 
         if int(state.get("captured_photos") or 0) == 0 and not dry_run:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["next_suggested_deg"] = None
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
@@ -9505,6 +9971,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
 
         next_deg = _manual_arm_next_suggested_deg(ring_num, guidance_angles)
         state["status"] = "waiting_for_arm"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         state["next_suggested_deg"] = next_deg
         state["message"] = _manual_arm_paused_message(ring_num, int(state.get("captured_photos") or 0), next_deg)
         _push_rig_lcd(
@@ -9512,9 +9980,18 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
             f"Tap Btn: Ring {ring_num + 1}",
         )
         await push()
+    except asyncio.CancelledError:
+        state["stop_requested"] = True
+        state["status"] = "stopped"
+        state["next_suggested_deg"] = None
+        _attach_autoscan_resume_context(state)
+        state["message"] = "Auto-Scan cancelled — halting rig safely."
+        raise
     except Exception as exc:
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9522,6 +9999,7 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         if state.get("stop_requested") or hub.rig._stop_requested:
             state["status"] = "stopped"
             state["next_suggested_deg"] = None
+            _attach_autoscan_resume_context(state)
             state["message"] = f"Auto-Scan stopped after {state.get('completed_shots', 0)} positions. Rig halted in place."
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9529,6 +10007,8 @@ async def _run_manual_arm_ring_loop(session_id: str) -> None:
         err_text = _format_autoscan_exc(exc)
         logger.exception("Manual-arm Auto-Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         state["next_suggested_deg"] = None
         state["error"] = err_text
         state["message"] = f"Auto-Scan error: {err_text}"
@@ -9559,6 +10039,7 @@ async def _run_continuous_sweep_loop(
     recon_detail: str,
     dry_run: bool = False,
     auto_focus_platter: bool = True,
+    start_ring_idx: int = 0,
 ) -> None:
     """Continuous fast sweep orchestrator: 100 Hz UDP beacon + iOS WS burst + ESP32 POST /sweep."""
     state = hub.auto_scans[session_id]
@@ -9567,6 +10048,9 @@ async def _run_continuous_sweep_loop(
     state.setdefault("ring_index", 1)
     state.setdefault("total_rings", len(elevation_angles))
     state.setdefault("shots_per_ring", shots_per_ring)
+    first_ring_idx = max(0, int(start_ring_idx))
+    state["_next_ring_idx"] = first_ring_idx
+    state["_next_shot_idx"] = 0
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -9588,6 +10072,8 @@ async def _run_continuous_sweep_loop(
     try:
         if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["error"] = "No photos were captured — connect an iPhone before starting Continuous Sweep."
             state["message"] = "Continuous Sweep failed: no iPhone connected."
             await push()
@@ -9606,11 +10092,13 @@ async def _run_continuous_sweep_loop(
         hub.sweep_beacons[session_id] = beacon
         state["udp_port"] = udp_port
 
-        for ring_idx, arm_deg in enumerate(elevation_angles):
+        for ring_idx in range(first_ring_idx, len(elevation_angles)):
+            arm_deg = elevation_angles[ring_idx]
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
                 break
 
+            state["_next_ring_idx"] = ring_idx
             state["ring_index"] = ring_idx + 1
             state["ring_completed_shots"] = 0
             state["message"] = f"Moving arm to {arm_deg:.0f}° for Continuous Sweep Ring {ring_idx + 1}/{len(elevation_angles)}..."
@@ -9622,7 +10110,7 @@ async def _run_continuous_sweep_loop(
                 state["stop_requested"] = True
                 break
 
-            if ring_idx == 0 and auto_focus_platter:
+            if ring_idx == 0 and first_ring_idx == 0 and auto_focus_platter:
                 await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
                 if state["stop_requested"] or hub.rig._stop_requested:
                     state["stop_requested"] = True
@@ -9673,12 +10161,16 @@ async def _run_continuous_sweep_loop(
 
             state["ring_completed_shots"] = shots_per_ring
             state["completed_shots"] = int(state.get("completed_shots") or 0) + shots_per_ring
+            state["_last_completed_ring_idx"] = ring_idx
+            state["_last_completed_shot_idx"] = shots_per_ring - 1
+            state["_next_ring_idx"] = ring_idx + 1
             await push()
             if not (state["stop_requested"] or hub.rig._stop_requested):
                 await asyncio.sleep(0.25)
 
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
+            _attach_autoscan_resume_context(state)
             state["message"] = f"Continuous Sweep stopped after Ring {state['ring_index']}. Rig halted safely."
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9686,6 +10178,8 @@ async def _run_continuous_sweep_loop(
 
         if int(state.get("captured_photos") or 0) == 0 and not dry_run:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["error"] = "No photos were captured during Continuous Sweep."
             state["message"] = "Continuous Sweep failed: 0 photos received."
             await push()
@@ -9694,6 +10188,8 @@ async def _run_continuous_sweep_loop(
         await hub.rig.home()
         completed_cleanly = True
         state["status"] = "completed"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         state["message"] = (
             f"Continuous Fast Sweep Complete ({state.get('captured_photos', 0)} photos across {len(elevation_angles)} rings)!"
         )
@@ -9714,12 +10210,15 @@ async def _run_continuous_sweep_loop(
     except asyncio.CancelledError:
         state["stop_requested"] = True
         state["status"] = "stopped"
+        _attach_autoscan_resume_context(state)
         state["message"] = "Continuous Sweep cancelled — halting rig safely."
         raise
     except Exception as exc:
         err_text = _format_autoscan_exc(exc)
         logger.exception("Continuous Sweep failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         state["error"] = err_text
         state["message"] = f"Continuous Sweep error: {err_text}"
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
@@ -9770,6 +10269,10 @@ async def _run_auto_scan_loop(
     auto_torch: bool = False,
     auto_torch_below_deg: float = 50.0,
     auto_focus_platter: bool = True,
+    start_ring_idx: int = 0,
+    start_shot_idx: int = 0,
+    scan_start_deg: Optional[float] = None,
+    scan_sign: Optional[float] = None,
 ) -> None:
     state = hub.auto_scans[session_id]
     state.setdefault("manual_arm", False)
@@ -9786,6 +10289,11 @@ async def _run_auto_scan_loop(
     emergency_stopped = False
     torch_is_on = False
     torch_touched = False
+    first_ring_idx = max(0, int(start_ring_idx))
+    first_shot_idx = max(0, int(start_shot_idx))
+    is_resuming = bool(first_ring_idx > 0 or first_shot_idx > 0 or scan_start_deg is not None)
+    state["_next_ring_idx"] = first_ring_idx
+    state["_next_shot_idx"] = first_shot_idx
 
     async def push() -> None:
         state["arm_deg"] = hub.rig.arm_deg
@@ -9800,6 +10308,8 @@ async def _run_auto_scan_loop(
     try:
         if not dry_run and len(hub.connected_devices(session_id)) == 0 and int(state.get("captured_photos") or 0) == 0:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = (
                 "Auto-Scan failed: no iPhone connected. "
@@ -9829,14 +10339,21 @@ async def _run_auto_scan_loop(
                 roles={"single", "studio"},
             )
 
-        scan_start_deg = float(hub.rig.turntable_deg)
+        cur_scan_start_deg = float(scan_start_deg) if scan_start_deg is not None else float(hub.rig.turntable_deg)
         total_sweep_deg = float(len(elevation_angles)) * 360.0
-        sign = -1.0 if (scan_start_deg + total_sweep_deg + 20.0 > 35500.0) else 1.0
-        # Forward backlash preload before Ring 1 Shot 0 so gears engage consistently from the first frame.
-        if not dry_run and hub.rig.connected and elevation_angles:
-            scan_start_deg = round(scan_start_deg + sign * 15.0, 2)
-            await hub.rig.move(turntable_deg=scan_start_deg, arm_deg=elevation_angles[0])
+        sign = (
+            float(scan_sign)
+            if scan_sign in (-1.0, 1.0)
+            else (-1.0 if (cur_scan_start_deg + total_sweep_deg + 20.0 > 35500.0) else 1.0)
+        )
+        # Forward backlash preload before Ring 1 Shot 0 on fresh runs so gears engage consistently from the first frame.
+        if not is_resuming and not dry_run and hub.rig.connected and elevation_angles:
+            cur_scan_start_deg = round(cur_scan_start_deg + sign * 15.0, 2)
+            await hub.rig.move(turntable_deg=cur_scan_start_deg, arm_deg=elevation_angles[0])
             await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+
+        state["_scan_start_deg"] = cur_scan_start_deg
+        state["_scan_sign"] = sign
 
         shots_multiplier = len(_PHOTOMETRIC_LED_QUADRANTS) if is_photometric else 1
         total_shots = len(elevation_angles) * shots_per_ring * shots_multiplier
@@ -9847,13 +10364,17 @@ async def _run_auto_scan_loop(
             profile_depth_source = "lidar"
         # photometric_4led and standard_rear_1x keep None so iOS reports "lidar" if depth was captured.
 
-        for ring_idx, arm_deg in enumerate(elevation_angles):
+        for ring_idx in range(first_ring_idx, len(elevation_angles)):
+            arm_deg = elevation_angles[ring_idx]
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
                 break
-            ring_start_deg = scan_start_deg + sign * float(ring_idx) * 360.0
+            ring_start_deg = cur_scan_start_deg + sign * float(ring_idx) * 360.0
+            ring_first_step = first_shot_idx if ring_idx == first_ring_idx else 0
             state["ring_index"] = ring_idx + 1
-            state["ring_completed_shots"] = 0
+            state["ring_completed_shots"] = ring_first_step * shots_multiplier
+            state["_next_ring_idx"] = ring_idx
+            state["_next_shot_idx"] = ring_first_step
             state["message"] = f"Moving iPhone elevation arm to {arm_deg:.0f}° (Ring {ring_idx + 1}/{len(elevation_angles)})..."
             await push()
             await hub.rig.move(arm_deg=arm_deg)
@@ -9877,16 +10398,18 @@ async def _run_auto_scan_loop(
                 if settle_ms > 0:
                     await asyncio.sleep(min(0.25, max(0.10, settle_ms / 1000.0)))
 
-            if ring_idx == 0 and auto_focus_platter:
+            if ring_idx == 0 and ring_first_step == 0 and auto_focus_platter:
                 await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
                 if state["stop_requested"] or hub.rig._stop_requested:
                     state["stop_requested"] = True
                     break
 
-            for step_idx in range(shots_per_ring):
+            for step_idx in range(ring_first_step, shots_per_ring):
                 if state["stop_requested"] or hub.rig._stop_requested:
                     state["stop_requested"] = True
                     break
+                state["_next_ring_idx"] = ring_idx
+                state["_next_shot_idx"] = step_idx
                 target_angle = round(ring_start_deg + sign * step_idx * step_deg, 2)
                 display_angle = int(round(target_angle)) % 360
                 state["message"] = f"Ring {ring_idx + 1}/{len(elevation_angles)} ({arm_deg:.0f}°) · Turntable {display_angle}°..."
@@ -9942,6 +10465,10 @@ async def _run_auto_scan_loop(
                     if state["stop_requested"] or hub.rig._stop_requested:
                         state["stop_requested"] = True
                         break
+                    state["_last_completed_ring_idx"] = ring_idx
+                    state["_last_completed_shot_idx"] = step_idx
+                    state["_next_ring_idx"] = ring_idx + 1 if (step_idx + 1 >= shots_per_ring) else ring_idx
+                    state["_next_shot_idx"] = 0 if (step_idx + 1 >= shots_per_ring) else (step_idx + 1)
                 else:
                     _push_rig_lcd(
                         f"Ring {ring_idx + 1}/{len(elevation_angles)}  {int(state.get('completed_shots') or 0)}/{total_shots}",
@@ -9969,6 +10496,10 @@ async def _run_auto_scan_loop(
                         break
                     state["ring_completed_shots"] = int(state.get("ring_completed_shots") or 0) + 1
                     state["completed_shots"] += 1
+                    state["_last_completed_ring_idx"] = ring_idx
+                    state["_last_completed_shot_idx"] = step_idx
+                    state["_next_ring_idx"] = ring_idx + 1 if (step_idx + 1 >= shots_per_ring) else ring_idx
+                    state["_next_shot_idx"] = 0 if (step_idx + 1 >= shots_per_ring) else (step_idx + 1)
                     await push()
 
             await _drain_pending_uploads(
@@ -9981,6 +10512,8 @@ async def _run_auto_scan_loop(
 
         if state.get("stop_failed"):
             state["status"] = "stop_failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["message"] = "STOP FAILED: CUT POWER TO RIG IMMEDIATELY!"
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9988,6 +10521,7 @@ async def _run_auto_scan_loop(
 
         if state["stop_requested"] or hub.rig._stop_requested:
             state["status"] = "stopped"
+            _attach_autoscan_resume_context(state)
             state["message"] = f"Auto-Scan stopped after {state['completed_shots']} positions. Rig halted in place."
             _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
             await push()
@@ -9995,6 +10529,8 @@ async def _run_auto_scan_loop(
 
         if int(state.get("captured_photos") or 0) == 0 and not dry_run:
             state["status"] = "failed"
+            state["can_resume"] = False
+            state.pop("resume_context", None)
             state["error"] = "No photos were captured — connect an iPhone before starting Auto-Scan."
             state["message"] = (
                 f"Auto-Scan failed: 0 photos captured across {state['completed_shots']} positions. "
@@ -10007,6 +10543,8 @@ async def _run_auto_scan_loop(
         await hub.rig.home()
         completed_cleanly = True
         state["status"] = "completed"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         if dry_run and int(state.get("captured_photos") or 0) == 0:
             state["message"] = f"360° Motion Dry-Run Complete ({state['completed_shots']} positions across {len(elevation_angles)} rings)."
         else:
@@ -10032,12 +10570,15 @@ async def _run_auto_scan_loop(
     except asyncio.CancelledError:
         state["stop_requested"] = True
         state["status"] = "stopped"
+        _attach_autoscan_resume_context(state)
         state["message"] = "Auto-Scan cancelled — halting rig safely."
         raise
     except Exception as exc:
         err_text = _format_autoscan_exc(exc)
         logger.exception("Auto-Scan failed for session %s: %s", session_id, err_text)
         state["status"] = "failed"
+        state["can_resume"] = False
+        state.pop("resume_context", None)
         state["error"] = err_text
         state["message"] = f"Auto-Scan error: {err_text}"
         emergency_stopped = True

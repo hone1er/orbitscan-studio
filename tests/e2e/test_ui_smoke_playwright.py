@@ -232,15 +232,14 @@ def test_flow_2_project_switch_and_tabs_keep_viewport_healthy(live_server: Dict[
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
         page.get_by_test_id("viewport-canvas").locator("canvas").wait_for(state="attached", timeout=10000)
 
-        # Create & open a named project via the Projects modal
-        page.locator("#btnProjects").click()
-        modal = page.get_by_test_id("modal-stack")
-        modal.wait_for(state="visible", timeout=5000)
-        page.locator("#newProjectName").fill("Playwright Bracket")
-        page.locator("#btnCreateProject").click()
-        modal.wait_for(state="hidden", timeout=5000)
+        # Create & open a named project via Stage 1 New & Pre-Flight
+        page.get_by_test_id("top-new-project-btn").click()
+        page.locator("#s1PartName").wait_for(state="visible", timeout=5000)
+        page.locator("#s1PartName").fill("Playwright Bracket")
+        page.locator("#btnS1CreateAndScan").click()
         page.wait_for_function(
-            "() => (document.getElementById('navProjectName')?.textContent || '').includes('Playwright Bracket')",
+            "() => (document.getElementById('studioTopProjectName')?.textContent || '').includes('Playwright Bracket')"
+            " && (document.getElementById('navProjectName')?.textContent || '').includes('Playwright Bracket')",
             timeout=5000,
         )
 
@@ -272,12 +271,23 @@ def test_flow_3_modal_open_and_escape_dismissal(live_server: Dict[str, Any], bro
     ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
-        page.locator("#btnProjects").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id("top-projects-btn").wait_for(state="visible", timeout=10000)
 
-        modal = page.get_by_test_id("modal-stack")
+        # 1. Slide-over Projects drawer opens and dismisses cleanly on Escape
+        projects_drawer = page.locator("#studioProjectsDrawer")
+        assert not projects_drawer.is_visible()
+        page.get_by_test_id("top-projects-btn").click()
+        projects_drawer.wait_for(state="visible", timeout=5000)
+        assert "open" in (projects_drawer.get_attribute("class") or "")
+        page.keyboard.press("Escape")
+        projects_drawer.wait_for(state="hidden", timeout=5000)
+
+        # 2. Modal dialog opened from Rig & Defaults drawer dismisses cleanly on Escape
+        modal = page.locator("#connectionsModal")
         assert not modal.is_visible()
-
-        page.locator("#btnProjects").click()
+        page.get_by_test_id("open-rig-defaults-btn").click()
+        page.get_by_test_id("rig-drawer-tab-hardware").click()
+        page.get_by_test_id("drawer-open-connections-btn").click()
         modal.wait_for(state="visible", timeout=5000)
         assert "show" in (modal.get_attribute("class") or "")
 
@@ -445,10 +455,16 @@ def test_flow_5_phone_pair_status_displays_and_responds_to_api(live_server: Dict
 
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
         pair_status = page.get_by_test_id("phone-pair-status")
-        pair_status.wait_for(state="visible", timeout=10000)
 
-        # Sign in via Connections modal to activate live 1-scan pair=1 QR flow
-        page.locator("#btnConnectionsModal").click()
+        # Live iPhone pairing lives only in Rig & Defaults -> Hardware & Rig; the top-bar iPhone chip jumps there
+        page.get_by_test_id("top-phone-chip").wait_for(state="visible", timeout=10000)
+        assert not pair_status.is_visible()
+        page.get_by_test_id("top-phone-chip").click()
+        pair_status.wait_for(state="visible", timeout=10000)
+        assert page.get_by_test_id("rig-drawer-tab-hardware").get_attribute("aria-selected") == "true"
+
+        # Sign in via Connections modal (opened from Rig & Defaults drawer) to activate live 1-scan pair=1 QR flow
+        page.get_by_test_id("drawer-open-connections-btn").click()
         token_input = page.locator("#connApiTokenInput")
         if not token_input.is_visible():
             page.locator("#connAuthDrawer > summary").click()
@@ -465,6 +481,7 @@ def test_flow_5_phone_pair_status_displays_and_responds_to_api(live_server: Dict
 
         # Simulate expired/unauthorized pairing QR response -> status updates cleanly
         qr_should_fail["flag"] = True
+        page.get_by_test_id("top-phone-chip").click()
         page.locator("#btnRefreshPairCode").click()
         page.wait_for_function(
             "() => (document.querySelector('[data-testid=\"phone-pair-status\"]')?.textContent || '').includes('Sign in to enable 1-scan QR pairing')",
@@ -563,9 +580,11 @@ def test_flow_7_guides_hub_modal_safe_markdown_and_sandboxed_iframe(
     ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
-        page.get_by_test_id("open-guides-btn").wait_for(state="visible", timeout=10000)
+        page.get_by_test_id("open-rig-defaults-btn").wait_for(state="visible", timeout=10000)
 
-        page.get_by_test_id("open-guides-btn").click()
+        page.get_by_test_id("open-rig-defaults-btn").click()
+        page.get_by_test_id("rig-drawer-tab-guides").click()
+        page.get_by_test_id("drawer-open-guides-btn").click()
         modal = page.locator("#guidesModal")
         modal.wait_for(state="visible", timeout=5000)
         assert "show" in (modal.get_attribute("class") or "")
@@ -617,8 +636,11 @@ def test_flow_8_bench_wizard_mandatory_step0_safety_gate_and_buck_check(
     ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        # Rig controls live only in Rig & Defaults -> Hardware & Rig; the top-bar Rig chip jumps there
+        page.get_by_test_id("top-rig-chip").wait_for(state="visible", timeout=10000)
+        assert not page.locator("#esp32Drawer").is_visible()
+        page.get_by_test_id("top-rig-chip").click()
         page.locator("#esp32Drawer > summary").wait_for(state="visible", timeout=10000)
-        page.locator("#esp32Drawer > summary").click()
 
         open_btn = page.locator('#esp32Drawer [data-testid="open-bench-wizard-btn"]')
         open_btn.wait_for(state="visible", timeout=5000)

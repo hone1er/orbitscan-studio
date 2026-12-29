@@ -473,12 +473,20 @@ def _resolve_session_scan_mesh(session_id: str) -> Tuple[Path, str]:
     return safe_mesh, model.source
 
 
+def _read_stored_max_shots(session_data: Dict[str, Any]) -> int:
+    """Read stored per-session AI shot allowance, preserving explicit 0 cleanly."""
+    raw_max = session_data.get("active_vision_max_shots")
+    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 0:
+        return min(MAX_SHOTS_USER_CAP, raw_max)
+    return DEFAULT_MAX_SHOTS
+
+
 def _effective_shot_limit(session_data: Dict[str, Any], purpose: str) -> int:
-    """Return the effective shot cap for `purpose`, honoring explicit user overrides up to MAX_SHOTS_USER_CAP."""
+    """Return the effective shot cap for `purpose`, honoring explicit user overrides in 0..MAX_SHOTS_USER_CAP."""
     hard_max = MAX_SHOTS_MESH_NBV if purpose == "mesh_nbv" else MAX_SHOTS_CAD_INSPECT
     raw_max = session_data.get("active_vision_max_shots")
     explicit = bool(session_data.get("active_vision_max_shots_explicit", False))
-    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:
+    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 0:
         if explicit:
             return min(MAX_SHOTS_USER_CAP, raw_max)
         if raw_max != DEFAULT_MAX_SHOTS:
@@ -1591,7 +1599,7 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
     control_enabled = control_source in ("env_enabled", "ui_consent")
     split_counts = _shot_counter_fields(data)
     shots_used = split_counts["total_shots_used"]
-    max_shots = int(data.get("active_vision_max_shots") or DEFAULT_MAX_SHOTS)
+    max_shots = _read_stored_max_shots(data)
     return {
         "ok": True,
         "session_id": session_id,
@@ -1648,8 +1656,8 @@ async def arm_active_vision(
     clamped_max: Optional[int] = None
     if max_shots_explicit:
         parsed_max = _parse_strict_int(raw_max_shots, "max_shots")
-        if parsed_max < 1:
-            raise HTTPException(status_code=400, detail="max_shots must be >= 1.")
+        if parsed_max < 0:
+            raise HTTPException(status_code=400, detail="max_shots must be >= 0.")
         clamped_max = min(MAX_SHOTS_USER_CAP, parsed_max)
 
     hub = _require_ctx("get_hub")()
@@ -1664,7 +1672,7 @@ async def arm_active_vision(
             data["active_vision_max_shots_explicit"] = True
         else:
             existing_max = data.get("active_vision_max_shots")
-            if isinstance(existing_max, int) and not isinstance(existing_max, bool) and existing_max >= 1:
+            if isinstance(existing_max, int) and not isinstance(existing_max, bool) and existing_max >= 0:
                 clamped_max = min(MAX_SHOTS_USER_CAP, existing_max)
             else:
                 clamped_max = DEFAULT_MAX_SHOTS
@@ -1693,6 +1701,7 @@ async def arm_active_vision(
                     "armed": armed,
                     "shots_used": shots_used,
                     "max_shots": clamped_max,
+                    "shots_remaining": max(0, clamped_max - shots_used),
                     **split_counts,
                 },
             )
@@ -1719,28 +1728,32 @@ async def update_active_vision_budget(
     session_id: str,
     payload: Optional[Dict[str, Any]] = Body(default=None),
 ) -> Dict[str, Any]:
-    """Update or raise per-session AI photo allowance at any time (even mid-job or after 429)."""
+    """Update, increase, or decrease per-session AI photo allowance at any time (even mid-job or after 429)."""
     _require_ai_rig_control_env()
     body = payload if isinstance(payload, dict) else {}
 
     has_max = "max_shots" in body and body.get("max_shots") is not None
     has_add = "add_shots" in body and body.get("add_shots") is not None
-    if has_max == has_add:
+    has_delta = "delta_shots" in body and body.get("delta_shots") is not None
+    if int(has_max) + int(has_add) + int(has_delta) != 1:
         raise HTTPException(
             status_code=400,
-            detail="Provide exactly one of max_shots or add_shots (positive integer).",
+            detail="Provide exactly one of max_shots (int >= 0), add_shots (int >= 1), or delta_shots (signed int).",
         )
 
     parsed_max: Optional[int] = None
     parsed_add: Optional[int] = None
+    parsed_delta: Optional[int] = None
     if has_max:
         parsed_max = _parse_strict_int(body.get("max_shots"), "max_shots")
-        if parsed_max < 1:
-            raise HTTPException(status_code=400, detail="max_shots must be >= 1.")
-    else:
+        if parsed_max < 0:
+            raise HTTPException(status_code=400, detail="max_shots must be >= 0.")
+    elif has_add:
         parsed_add = _parse_strict_int(body.get("add_shots"), "add_shots")
         if parsed_add < 1:
             raise HTTPException(status_code=400, detail="add_shots must be >= 1.")
+    else:
+        parsed_delta = _parse_strict_int(body.get("delta_shots"), "delta_shots")
 
     raw_reset = body.get("reset_counter", False)
     reset_counter = _parse_strict_bool(raw_reset, "reset_counter")
@@ -1754,17 +1767,18 @@ async def update_active_vision_budget(
         cur_max = data.get("active_vision_max_shots")
         base_max = (
             cur_max
-            if isinstance(cur_max, int) and not isinstance(cur_max, bool) and cur_max >= 1
+            if isinstance(cur_max, int) and not isinstance(cur_max, bool) and cur_max >= 0
             else DEFAULT_MAX_SHOTS
         )
         _, _, total_used_now = _read_shot_counters(data)
         cur_used = 0 if reset_counter else total_used_now
-        effective_base = max(base_max, cur_used)
-        new_max = (
-            min(MAX_SHOTS_USER_CAP, parsed_max)
-            if parsed_max is not None
-            else min(MAX_SHOTS_USER_CAP, effective_base + int(parsed_add or 0))
-        )
+        if parsed_max is not None:
+            new_max = max(0, min(MAX_SHOTS_USER_CAP, parsed_max))
+        elif parsed_add is not None:
+            effective_base = max(base_max, cur_used)
+            new_max = min(MAX_SHOTS_USER_CAP, effective_base + parsed_add)
+        else:
+            new_max = max(0, min(MAX_SHOTS_USER_CAP, base_max + int(parsed_delta or 0)))
         data["active_vision_max_shots"] = new_max
         data["active_vision_max_shots_explicit"] = True
         if reset_counter:
@@ -1778,6 +1792,7 @@ async def update_active_vision_budget(
         split_counts = _shot_counter_fields(data)
         shots_used = split_counts["total_shots_used"]
 
+    shots_remaining = max(0, new_max - shots_used)
     try:
         clients = getattr(hub, "clients", None)
         targets = set(clients.keys()) if isinstance(clients, dict) else set()
@@ -1791,6 +1806,7 @@ async def update_active_vision_budget(
                     "armed": armed,
                     "shots_used": shots_used,
                     "max_shots": new_max,
+                    "shots_remaining": shots_remaining,
                     **split_counts,
                 },
             )
@@ -1804,7 +1820,7 @@ async def update_active_vision_budget(
         "active_vision_armed": armed,
         "shots_used": shots_used,
         "max_shots": new_max,
-        "shots_remaining": max(0, new_max - shots_used),
+        "shots_remaining": shots_remaining,
         **split_counts,
         "max_shots_cad_inspect": MAX_SHOTS_CAD_INSPECT,
         "max_shots_mesh_nbv": MAX_SHOTS_MESH_NBV,

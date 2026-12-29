@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * Project & Pre-Flight Setup for Stage 1 of OrbitScan Studio.
+ *
+ * This panel is the one visible home of the project's settings. The original controls stay in the page, out of
+ * sight, because the scan, mesh and CAD code reads them. The panel works in one of two modes:
+ * - Project: shows and changes the open project. Each change goes to the original control and is saved.
+ * - New project: the open project already holds work, so nothing here touches it until "Create & Scan".
+ *
+ * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
+ */
+
+const SAVE_DELAY_MS = 500;
+
+/** Scan Quality choices: whole-scan recipes with a motorized arm, photos per ring when the arm is moved by hand. */
+export const SCAN_RECIPES = Object.freeze([
+  { value: "fast", label: "Fast 2-Ring · 36 shots", short: "Fast · 36 shots", hint: "2 rings of 18 photos. A quick look at the part." },
+  { value: "high", label: "High-Detail 4-Ring · 72 shots", short: "High-Detail · 72 shots", hint: "4 rings of 18 photos. The best start for CAD." },
+  { value: "ultra", label: "Ultra CAD 4-Ring · 96 shots", short: "Ultra CAD · 96 shots", hint: "4 rings of 24 photos. The finest detail and the longest scan." },
+]);
+export const MANUAL_ARM_SHOTS = Object.freeze(["12", "18", "24"].map((n) => ({
+  value: n,
+  label: `${n} shots/ring · Manual Arm`,
+  short: `${n} shots/ring`,
+  hint: `${n} photos per ring. You move the arm to the next angle between rings.`,
+})));
+
+const GOAL_LABELS = { exact_replica: "Exact Replica", functional_replacement: "Functional", fit_dummy: "Fit Dummy" };
+const MAT_PRESETS = ["standard", "xl_450", "macro"];
+const AP_STEPS = { infill: "chkAutopilotNbv", clean: "chkAutopilotClean", cad: "chkAutopilotCad" };
+
+export function scanQualityOptions(manualArm) {
+  return manualArm ? MANUAL_ARM_SHOTS : SCAN_RECIPES;
+}
+
+/** True while nothing was captured, imported or built, so the project can still be set up in place. */
+export function isProjectEmpty(session) {
+  if (!session?.id) return true;
+  return !(
+    session.frames?.length
+    || session.frame_count
+    || session.metrology
+    || session.has_model
+    || session.reference_photos?.length
+    || session.cad_rebuild
+    || session.cad_cleanup
+    || session.dual_pass_stitch
+    || ["running", "queued", "completed"].includes(session.reconstruction?.status)
+  );
+}
+
+/** The one-line summary shown while the setup is collapsed. */
+export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false } = {}) {
+  const chips = [
+    { key: "name", text: name },
+    { key: "quality", text: quality },
+    dualPass && { key: "dual", text: "Dual-pass flip" },
+    surface === "smooth_plastic" && { key: "surface", text: "Smooth plastic" },
+    { key: "filament", text: filament },
+    { key: "goal", text: GOAL_LABELS[goal] || "" },
+    { key: "autopilot", text: autopilot ? "Autopilot on" : "" },
+    needsArm && { key: "arm", text: "AI rig not armed", warn: true },
+    { key: "notes", text: String(notes).trim() ? `Notes: ${String(notes).trim().replace(/\s+/g, " ")}` : "" },
+  ];
+  return chips.filter((c) => c && c.text);
+}
+
+export function createSetupPanel({
+  doc = typeof document !== "undefined" ? document : null,
+  getState = () => ({}),
+  callbacks = {},
+  onDraftChange = () => {},
+} = {}) {
+  let draft = null; // { ap: {enabled, infill, clean, cad}, budget } while a new project is being set up
+  let lastSessionId = null;
+  let openChoice = { id: null, open: null }; // the user's own expand/collapse choice, per project
+  let saveTimer = null;
+  let creating = false;
+
+  const $ = (id) => doc?.getElementById(id) || null;
+  const session = () => getState().session || null;
+  const focused = (el) => doc?.activeElement === el;
+
+  function setValue(el, value) {
+    if (!el || focused(el) || el.value === value) return;
+    if (el.tagName === "SELECT" && !Array.from(el.options).some((o) => o.value === value)) return;
+    el.value = value;
+  }
+
+  function pressGoal(goal) {
+    doc.querySelectorAll("#s1GoalGroup button[data-goal]").forEach((b) => {
+      const on = b.dataset.goal === goal;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList.toggle("active", on);
+    });
+  }
+  const pressedGoal = () => doc.querySelector('#s1GoalGroup button[aria-pressed="true"]')?.dataset.goal || "exact_replica";
+
+  /** Change the original control the way a user would, so its own handlers run. */
+  function drive(id, value) {
+    const el = $(id);
+    if (!el || el.value === value) return;
+    el.value = value;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  /** Save a moment after the last change, and only into the project the change was made in. */
+  function saveSoon(patch = {}) {
+    const id = session()?.id;
+    if (!id || draft) return;
+    const merged = { ...(saveTimer?.id === id ? saveTimer.patch : {}), ...patch };
+    clearTimeout(saveTimer?.handle);
+    saveTimer = {
+      id,
+      patch: merged,
+      handle: setTimeout(() => {
+        saveTimer = null;
+        if (session()?.id === id) callbacks.saveProjectSetup?.(merged);
+      }, SAVE_DELAY_MS),
+    };
+  }
+
+  function dropPendingSave() {
+    clearTimeout(saveTimer?.handle);
+    saveTimer = null;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Showing the values
+  // ---------------------------------------------------------------------------------------------
+  function fillQualityOptions() {
+    const sel = $("s1ScanQuality");
+    if (!sel) return;
+    const kind = callbacks.isManualArm?.() ? "manual" : "auto";
+    if (sel.dataset.kind === kind) return;
+    sel.dataset.kind = kind;
+    sel.replaceChildren(...scanQualityOptions(kind === "manual").map((o) => {
+      const opt = doc.createElement("option");
+      opt.value = o.value;
+      opt.textContent = o.label;
+      return opt;
+    }));
+    sel.value = $(kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "";
+    if (!sel.value) sel.value = kind === "manual" ? "18" : "high";
+  }
+
+  function currentQuality() {
+    const sel = $("s1ScanQuality");
+    return scanQualityOptions(sel?.dataset.kind === "manual").find((o) => o.value === sel?.value) || null;
+  }
+
+  function readOriginals() {
+    const s = session();
+    const sid = s?.id || null;
+    const switched = sid !== lastSessionId;
+    lastSessionId = sid;
+    if (switched) {
+      setValue($("s1PartName"), s?.name || "");
+      setValue($("s1ScaleSelect"), s?.mat_preset || "standard");
+    } else {
+      setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : s?.name || "");
+      const scale = $("s1ScaleSelect");
+      if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
+    }
+    setValue($("s1SurfaceSelect"), $("surfaceModeSelect")?.value || "standard");
+    setValue($("s1FilamentSelect"), $("cadMaterial")?.value || "PETG");
+    setValue($("s1ScanQuality"), $($("s1ScanQuality")?.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "high");
+    pressGoal(callbacks.getGoal?.() || "exact_replica");
+    if ($("s1DualPass")) $("s1DualPass").checked = Boolean(callbacks.isDualPass?.());
+    setValue($("s1AgentNotes"), callbacks.getProjectNotes?.() || "");
+  }
+
+  function autopilotState() {
+    if (draft) return draft.ap;
+    const ap = session()?.auto_pipeline || {};
+    return { enabled: Boolean(ap.enabled), infill: Boolean(ap.ai_nbv_infill), clean: ap.clean_mesh !== false, cad: Boolean(ap.auto_cad) };
+  }
+
+  function isOpen() {
+    if (draft) return true;
+    const s = session();
+    if (openChoice.id === s?.id && openChoice.open !== null) return openChoice.open;
+    return isProjectEmpty(s);
+  }
+
+  function sync() {
+    if (!doc || !$("stage1Panel")) return;
+    fillQualityOptions();
+    if (!draft) readOriginals();
+    const state = getState();
+    const s = session();
+    const ap = autopilotState();
+    const empty = isProjectEmpty(s);
+    const open = isOpen();
+
+    $("s1SetupTitle").textContent = draft ? "New Project" : "Project & Pre-Flight Setup";
+    $("btnS1ToggleSetup").setAttribute("aria-expanded", String(open));
+    $("btnS1ToggleSetup").disabled = Boolean(draft);
+    $("s1SetupBody").hidden = !open;
+    $("btnS1CancelNew").hidden = !draft;
+    const create = $("btnS1CreateAndScan");
+    create.hidden = !(draft || empty);
+    create.disabled = creating;
+    $("s1PartName").placeholder = !draft && empty && s?.name ? s.name : "e.g. Clamp Bracket v2";
+
+    const armed = Boolean(state.activeVision?.session_armed || s?.active_vision_armed);
+    const chips = open ? [] : summarizeSetup({
+      name: s?.name,
+      quality: currentQuality()?.short,
+      dualPass: $("s1DualPass")?.checked,
+      surface: $("s1SurfaceSelect")?.value,
+      filament: $("s1FilamentSelect")?.value,
+      goal: pressedGoal(),
+      notes: $("s1AgentNotes")?.value,
+      autopilot: ap.enabled,
+      needsArm: ap.enabled && (ap.infill || ap.cad) && !armed,
+    });
+    $("s1SetupChips").replaceChildren(...chips.map((c) => {
+      const el = doc.createElement("span");
+      el.className = `s1-setup-chip${c.warn ? " is-warn" : ""}`;
+      el.dataset.chip = c.key;
+      el.textContent = c.text;
+      el.title = c.text;
+      return el;
+    }));
+
+    const quality = currentQuality();
+    if ($("s1ScanQualityHint")) $("s1ScanQualityHint").textContent = quality?.hint || "";
+
+    $("s1AutopilotToggle")?.setAttribute("aria-checked", String(ap.enabled));
+    $("s1AutopilotCard")?.classList.toggle("autopilot-on", ap.enabled);
+    const steps = { scan: true, infill: ap.infill, clean: ap.clean, cad: ap.cad };
+    doc.querySelectorAll("#s1AutopilotFlow button[data-ap-step]").forEach((btn) => {
+      const on = Boolean(steps[btn.dataset.apStep]);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.classList.toggle("on", ap.enabled && on);
+      btn.classList.toggle("skip", !on);
+    });
+
+    const arm = $("btnS1ArmAiRig");
+    if (arm) {
+      arm.disabled = Boolean(draft);
+      arm.title = draft ? "Create the project first, then arm its AI rig control" : "";
+    }
+    if ($("btnS1EditBrief")) $("btnS1EditBrief").hidden = Boolean(draft);
+    if ($("s1ReadinessHost")) $("s1ReadinessHost").hidden = Boolean(draft);
+    syncPrinter();
+  }
+
+  function syncPrinter() {
+    const src = $("printerSelect");
+    const mirror = $("s1PrinterSelect");
+    if (!src || !mirror) return;
+    const sig = Array.from(src.options).map((o) => `${o.value}:${o.textContent}`).join("|");
+    if (mirror.dataset.sig !== sig) {
+      mirror.dataset.sig = sig;
+      mirror.replaceChildren(...Array.from(src.options).map((o) => {
+        const opt = doc.createElement("option");
+        opt.value = o.value;
+        opt.textContent = o.textContent;
+        return opt;
+      }));
+    }
+    mirror.value = src.value;
+    const link = $("btnS1Printer");
+    const name = src.selectedOptions?.[0]?.textContent?.trim();
+    if (link) link.textContent = `🖨 ${name || "Printer…"}`;
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // New project
+  // ---------------------------------------------------------------------------------------------
+  function startNew() {
+    const s = session();
+    openChoice = { id: s?.id, open: true };
+    if (isProjectEmpty(s)) {
+      sync(); // creating reuses the empty project, so it is set up in place
+    } else {
+      const defs = getState().studioDefaults || {};
+      flushPendingSave();
+      draft = {
+        budget: 12,
+        ap: {
+          enabled: Boolean(defs.default_autopilot_enabled),
+          infill: Boolean(defs.default_autopilot_nbv_infill),
+          clean: true,
+          cad: defs.default_autopilot_auto_cad !== false,
+        },
+      };
+      $("s1PartName").value = "";
+      $("s1AgentNotes").value = "";
+      $("s1ScaleSelect").value = MAT_PRESETS.includes(defs.default_mat_preset) ? defs.default_mat_preset : "standard";
+      $("s1SurfaceSelect").value = defs.default_surface_mode === "smooth_plastic" ? "smooth_plastic" : "standard";
+      if (defs.default_material) $("s1FilamentSelect").value = defs.default_material;
+      if ($("s1ScanQuality").dataset.kind !== "manual") $("s1ScanQuality").value = "high";
+      $("s1DualPass").checked = false;
+      pressGoal(defs.default_cad_goal || "exact_replica");
+      onDraftChange(true);
+      sync();
+    }
+    setTimeout(() => $("s1PartName")?.focus?.(), 20);
+  }
+
+  /** A change to the open project that is still waiting to be saved is saved now, before the panel moves on. */
+  function flushPendingSave() {
+    const waiting = saveTimer;
+    dropPendingSave();
+    if (waiting && session()?.id === waiting.id) callbacks.saveProjectSetup?.(waiting.patch);
+  }
+
+  function endDraft() {
+    if (!draft) return;
+    draft = null;
+    doc.activeElement?.blur?.();
+    onDraftChange(false);
+    sync();
+  }
+
+  async function create() {
+    if (creating) return false;
+    creating = true;
+    dropPendingSave();
+    const ap = { ...autopilotState() };
+    const budget = draft?.budget ?? null;
+    const name = $("s1PartName").value.trim()
+      || `Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    const scale = $("s1ScaleSelect").value;
+    const dualPass = $("s1DualPass").checked;
+    const manual = $("s1ScanQuality").dataset.kind === "manual";
+    const values = {
+      name,
+      matPreset: MAT_PRESETS.includes(scale) ? scale : "standard",
+      surfaceMode: $("s1SurfaceSelect").value || "standard",
+      filament: $("s1FilamentSelect").value || "PETG",
+      goal: pressedGoal(),
+      notes: $("s1AgentNotes").value.trim(),
+      scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",
+      manualShots: manual ? $("s1ScanQuality").value : null,
+      dualPass,
+      autopilot: ap,
+      budget,
+      fresh: Boolean(draft),
+    };
+    sync();
+    try {
+      const ok = await callbacks.createProject?.(values);
+      if (ok === false) return false;
+      draft = null;
+      onDraftChange(false);
+      $("s1PartName").value = "";
+      openChoice = { id: session()?.id, open: false }; // the setup is done, the capture controls are next
+      return true;
+    } finally {
+      creating = false;
+      sync();
+    }
+  }
+
+  /** Photos and meshes go into the new project, so create it first and then ask for the file. */
+  async function importInto(buttonId) {
+    if (draft && !(await create())) return;
+    $(buttonId)?.click();
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Wiring
+  // ---------------------------------------------------------------------------------------------
+  function mount() {
+    const move = (id, hostId, before = false) => {
+      const el = $(id);
+      const host = $(hostId);
+      if (el && host) host.insertBefore(el, before ? host.firstChild : null);
+    };
+    move("autopilotReadinessWarn", "s1ReadinessHost");
+    move("btnAvResetShots", "s1BudgetResetHost");
+    move("autopilotNbvViews", "s1InfillViewsRow");
+    for (const id of ["autoReconRow", "continuousSweepRow", "autopilotQuietRow"]) move(id, "s1MoreOptionsBody");
+    const recovery = $("stoppedScanRecoveryCard");
+    const panel = $("stage1Panel");
+    if (recovery && panel) panel.parentElement.insertBefore(recovery, panel);
+  }
+
+  function bind() {
+    const on = (id, type, fn) => $(id)?.addEventListener(type, fn);
+
+    on("btnS1ToggleSetup", "click", () => {
+      openChoice = { id: session()?.id, open: !isOpen() };
+      sync();
+    });
+    on("btnS1CancelNew", "click", endDraft);
+    on("btnS1CreateAndScan", "click", async () => {
+      if (await create()) callbacks.onCreated?.();
+    });
+    on("btnS1Import48", "click", () => importInto("btnImportA"));
+    on("btnS1ImportMesh", "click", () => importInto("btnImportMeshScan"));
+    on("btnS1EditBrief", "click", () => $("btnAutopilotEditBrief")?.click());
+    on("btnS1Printer", "click", () => callbacks.openPrinters?.());
+    on("btnS1CalibrateRig", "click", () => $("btnOpenRigCalWizard")?.click());
+    on("btnS1ArmAiRig", "click", (e) => callbacks.toggleArmAiRig?.(e.currentTarget));
+
+    on("s1PartName", "change", (e) => {
+      const name = e.target.value.trim();
+      if (!draft && name && name !== session()?.name) saveSoon({ name });
+    });
+    on("s1ScaleSelect", "change", (e) => {
+      if (e.target.value === "rig_cal" && !draft) $("btnOpenRigCalWizard")?.click();
+      if (MAT_PRESETS.includes(e.target.value)) saveSoon({ mat_preset: e.target.value });
+    });
+    on("s1SurfaceSelect", "change", (e) => { if (!draft) { drive("surfaceModeSelect", e.target.value); saveSoon(); } });
+    on("s1FilamentSelect", "change", (e) => { if (!draft) { drive("cadMaterial", e.target.value); saveSoon(); } });
+    on("s1PrinterSelect", "change", (e) => drive("printerSelect", e.target.value));
+    on("s1ScanQuality", "change", (e) => {
+      if (!draft) {
+        drive(e.target.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe", e.target.value);
+        saveSoon();
+      } else if (e.target.value !== "high") {
+        $("s1DualPass").checked = false; // dual-pass uses the 4-ring recipe
+      }
+      sync();
+    });
+    on("s1DualPass", "change", (e) => {
+      if (draft) {
+        if (e.target.checked && $("s1ScanQuality").dataset.kind !== "manual") $("s1ScanQuality").value = "high";
+      } else {
+        callbacks.setDualPass?.(e.target.checked);
+        saveSoon();
+      }
+      sync();
+    });
+    on("s1AgentNotes", "input", (e) => {
+      if (draft) return;
+      callbacks.setProjectNotes?.(e.target.value);
+      saveSoon();
+    });
+    doc.querySelectorAll("#s1GoalGroup button[data-goal]").forEach((btn) => btn.addEventListener("click", () => {
+      pressGoal(btn.dataset.goal);
+      if (draft) return;
+      doc.querySelector(`#cadGoalGroup button[data-goal="${btn.dataset.goal}"]`)?.click();
+      saveSoon();
+    }));
+
+    on("s1AutopilotToggle", "click", () => {
+      if (draft) { draft.ap.enabled = !draft.ap.enabled; sync(); return; }
+      const chk = $("chkAutopilotEnabled");
+      if (chk) { chk.checked = !chk.checked; chk.dispatchEvent(new Event("change")); }
+    });
+    doc.querySelectorAll("#s1AutopilotFlow button[data-ap-step]").forEach((btn) => btn.addEventListener("click", () => {
+      const step = btn.dataset.apStep;
+      if (!AP_STEPS[step]) return; // the scan itself is always on
+      if (draft) { draft.ap[step] = !draft.ap[step]; sync(); return; }
+      const chk = $(AP_STEPS[step]);
+      if (chk) { chk.checked = !chk.checked; chk.dispatchEvent(new Event("change")); }
+    }));
+
+    // The originals can also change on their own: a rig button, the brief dialog or another window
+    for (const id of ["autoScanRecipe", "manualArmShotsSelect", "surfaceModeSelect", "cadMaterial"]) on(id, "change", sync);
+    on("cadNotes", "input", () => {
+      sync();
+      if (callbacks.notesAreProjectNotes?.() !== false) saveSoon();
+    });
+  }
+
+  function focusNotes() {
+    openChoice = { id: session()?.id, open: true };
+    sync();
+    const el = $("s1AgentNotes");
+    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    el?.focus?.();
+  }
+
+  return {
+    mount,
+    bind,
+    sync,
+    startNew,
+    endDraft,
+    focusNotes,
+    isDrafting: () => Boolean(draft),
+    getDraftBudget: () => (draft ? draft.budget : null),
+    setDraftBudget: (n) => { if (draft) draft.budget = n; },
+  };
+}

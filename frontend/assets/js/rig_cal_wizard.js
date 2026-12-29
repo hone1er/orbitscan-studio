@@ -5,8 +5,8 @@
  */
 
 export const RIG_CAL_STEP_TITLES = [
-  "1. Place Target",
-  "2. Auto Capture & Solve",
+  "1. Prepare & Center Platter",
+  "2. Running Calibration",
   "3. Measured Result & Save",
 ];
 
@@ -265,9 +265,16 @@ export function createRigCalWizardController({
   fetchFn,
   showToast,
   onSaved,
+  getLiveState = null,
+  onTorch = null,
+  onFocusPlatter = null,
+  onConnectPhone = null,
+  onOpen = null,
+  onClose = null,
 } = {}) {
   let state = createInitialState();
   let activeRunId = 0;
+  let live = null; // the live view's elements: made once, so a picture survives every redraw of the wizard
 
   function notify(title, body, tone = "info") {
     if (typeof showToast === "function") {
@@ -553,6 +560,89 @@ export function createRigCalWizardController({
     );
   }
 
+  function buildLiveView() {
+    const canvas = makeEl("canvas", {
+      id: "rigCalLiveCanvas",
+      attrs: { "data-testid": "rig-cal-live-view", role: "img", "aria-label": "Live view from your iPhone camera" },
+    });
+    const reticle = makeEl(
+      "div",
+      { id: "rigCalReticle", className: "platter-reticle", attrs: { "data-testid": "rig-cal-reticle", "aria-hidden": "true" } },
+      ["ring r1", "ring r2", "ring r3", "line h", "line v"].map((cls) => makeEl("i", { className: cls }))
+    );
+    const hint = makeEl("div", { id: "rigCalReticleHint", className: "rig-cal-live-hint", text: "Center platter in reticle" });
+    const emptyText = makeEl("div", {});
+    const connect = makeEl("button", {
+      id: "btnRigCalConnectPhone",
+      type: "button",
+      className: "sm primary",
+      text: "Connect iPhone in Rig & Defaults",
+      attrs: { "data-testid": "rig-cal-connect-phone-btn" },
+      on: { click: () => onConnectPhone?.() },
+    });
+    const empty = makeEl("div", { className: "rig-cal-live-empty", attrs: { "data-testid": "rig-cal-live-empty" } }, emptyText, connect);
+    const torch = makeEl("button", {
+      id: "btnRigCalTorch",
+      type: "button",
+      className: "sm ghost",
+      text: "🔦 Torch",
+      attrs: { "data-testid": "rig-cal-torch-btn", "aria-pressed": "false" },
+      on: { click: () => { onTorch?.(); syncLive(); } },
+    });
+    const focus = makeEl("button", {
+      id: "btnRigCalFocus",
+      type: "button",
+      className: "sm ghost",
+      text: "🎯 Focus Platter",
+      attrs: { "data-testid": "rig-cal-focus-btn", "aria-pressed": "false" },
+      on: { click: () => { onFocusPlatter?.(); syncLive(); } },
+    });
+    const root = makeEl(
+      "div",
+      { className: "rig-cal-live" },
+      makeEl("div", { className: "rig-cal-live-stage" }, canvas, reticle, hint, empty),
+      makeEl("div", { className: "rig-cal-live-actions" }, torch, focus)
+    );
+    return { root, canvas, hint, empty, emptyText, connect, torch, focus };
+  }
+
+  function renderLiveView() {
+    if (!live) live = buildLiveView();
+    syncLive();
+    return live.root;
+  }
+
+  /** Show whether the camera is on, and what the phone can do. */
+  function syncLive() {
+    if (!live) return;
+    const st = (typeof getLiveState === "function" && getLiveState()) || {};
+    const streaming = Boolean(st.streaming);
+    live.empty.hidden = streaming;
+    live.hint.hidden = !streaming;
+    live.canvas.style.opacity = streaming ? "1" : "0";
+    live.emptyText.textContent = !st.phoneConnected
+      ? "No live view yet. Connect your iPhone to see the platter here and center it."
+      : st.liveViewSupported ? "Waiting for the camera…" : "This iPhone app has no live view. Update it to see the platter here.";
+    live.connect.hidden = Boolean(st.phoneConnected);
+    live.torch.disabled = !st.torchAvailable;
+    live.torch.textContent = st.torchOn ? "🔦 Torch On" : "🔦 Torch";
+    live.torch.setAttribute("aria-pressed", String(Boolean(st.torchOn)));
+    live.focus.disabled = !st.focusSupported || Boolean(st.focusBusy);
+    live.focus.textContent = st.focusBusy ? "🎯 Focusing…" : st.focusLocked ? "🎯 Focus Locked" : "🎯 Focus Platter";
+    live.focus.setAttribute("aria-pressed", String(Boolean(st.focusLocked)));
+  }
+
+  /** Mirror one camera frame while the wizard is open. */
+  function drawLiveFrame(bitmap) {
+    if (!live || !state.open || !bitmap || typeof live.canvas.getContext !== "function") return false;
+    if (live.canvas.width !== bitmap.width || live.canvas.height !== bitmap.height) {
+      live.canvas.width = bitmap.width;
+      live.canvas.height = bitmap.height;
+    }
+    live.canvas.getContext("2d").drawImage(bitmap, 0, 0);
+    return true;
+  }
+
   function renderHeader() {
     const closeBtn = makeEl("button", {
       type: "button",
@@ -581,7 +671,7 @@ export function createRigCalWizardController({
   function renderStepper() {
     const pills = RIG_CAL_STEP_TITLES.map((title, idx) => {
       const active = idx === state.step;
-      const cls = active ? "primary" : idx < state.step ? "b-pass" : "ghost";
+      const cls = active ? "b-a" : idx < state.step ? "b-pass" : "b-muted";
       return makeEl("span", {
         className: `badge ${cls}`,
         text: title,
@@ -610,9 +700,10 @@ export function createRigCalWizardController({
       "div",
       { css: "display:flex;flex-direction:column;gap:12px;" },
       makeEl("p", {
-        text: "Place the calibration mat flat and centered on the turntable platter, then securely mount the iPhone on the AutoRig arm before starting. Calibration runs in its own isolated workspace — no photos are saved to any scan project.",
+        text: "Lay the calibration mat flat on the turntable platter, center it in the reticle, then securely mount the iPhone on the AutoRig arm before starting. Calibration runs in its own isolated workspace — no photos are saved to any scan project.",
         css: "margin:0;font-size:13px;line-height:1.5;color:var(--text);",
       }),
+      renderLiveView(),
       makeEl(
         "div",
         { css: "display:flex;gap:8px;flex-wrap:wrap;" },
@@ -646,6 +737,7 @@ export function createRigCalWizardController({
         text: "Keep hands and cables clear of the turntable and elevation arm while poses are captured and solved.",
         css: "margin:0;font-size:12.5px;color:var(--muted);",
       }),
+      renderLiveView(),
       makeEl(
         "div",
         {
@@ -891,10 +983,12 @@ export function createRigCalWizardController({
     if (typeof openModalFn === "function") {
       openModalFn(modalEl, () => close());
     }
+    onOpen?.();
     return cloneState(state);
   }
 
   function close() {
+    if (state.open) onClose?.();
     activeRunId += 1;
     state.open = false;
     state.aborted = true;
@@ -908,6 +1002,8 @@ export function createRigCalWizardController({
     open,
     close,
     getState: () => cloneState(state),
+    drawLiveFrame,
+    syncLive,
     startCalibration,
     applyLiveUpdate,
     triggerEmergencyStop,

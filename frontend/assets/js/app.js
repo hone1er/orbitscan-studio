@@ -135,6 +135,36 @@ import {
   differsFromStudioDefaults,
   createPreflightModalController,
 } from "./preflight_modal.js";
+import { createPinManager } from "./pin_manager.js";
+import { createAgentChatPanel } from "./agent_chat_panel.js";
+import { createStudioShell } from "./studio_shell.js";
+
+    let pinManagerRef = null;
+    let agentChatRef = null;
+    let studioShellRef = null;
+    let lastRigCalBadgeState = null;
+    let lastPipelineRunObj = null;
+
+    function syncStudioShellState() {
+      if (!studioShellRef) return;
+      studioShellRef.updateState({
+        session: currentSession,
+        projects: allProjects,
+        rig: lastRigSnapshot,
+        autoScan: lastAutoScanState,
+        reconStatus: reconJobState?.status || currentSession?.reconstruction?.status || "",
+        activeVision: activeVisionStatus,
+        cadAgentStatus,
+        cadJob: activeCadJobObj || lastDisplayedCadJob,
+        extensions: extensionsList,
+        selectedExtId,
+        pipelineRun: lastPipelineRunObj,
+        devices: currentSession?.connected_devices || [],
+        activePrinterId,
+        studioDefaults,
+        rigCalBadge: lastRigCalBadgeState || { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
+      });
+    }
 
     let THREE = null, OrbitControls = null, STLLoader = null;
 
@@ -147,7 +177,8 @@ import {
         applyViewerGridVisibility();
         (function animate() {
           requestAnimationFrame(animate);
-          VIEWPORT_BY_TAB[activeTab]?.render(); // hidden tabs are never drawn
+          // Only the viewport on the stage is drawn. Scan & Mesh can show the CAD, and AI → CAD the raw scan.
+          (studioShellRef?.getActiveViewport?.() || VIEWPORT_BY_TAB[activeTab])?.render();
         })();
       } catch (e) {
         console.warn("three.js could not load; 3D preview disabled:", e);
@@ -181,6 +212,7 @@ import {
     let rigCalWizardRef = null;
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
+    let lastLiveMeshSid = null; // sequence numbers start again in every project
     let livePillStartedAtMs = 0;
     let activeScanPresetId = "cad_precision";
     const DEFAULT_SCAN_PRESETS = [
@@ -1004,7 +1036,7 @@ import {
     // -----------------------------------------------------------------------
     // Top-Level Tab Switcher (1. Scan · 2. Mesh -> CAD · 3. Extensions)
     // -----------------------------------------------------------------------
-    function switchTab(tab) {
+    function switchTab(tab, opts = {}) {
       activeTab = tab;
       const isScan = tab === "scan";
       const isCad = tab === "cad-agent";
@@ -1030,11 +1062,23 @@ import {
         fetchExtensions().then(() => fetchPipelines());
         renderProjectSummaries();
       }
+      if (!opts?.fromShell) {
+        studioShellRef?.onExternalTabSwitch?.(tab);
+      }
       if (isScan || isCad) requestAnimationFrame(() => resizeStudioViewer());
     }
-    document.getElementById("tabBtnScan").addEventListener("click", () => switchTab("scan"));
-    document.getElementById("tabBtnCadAgent").addEventListener("click", () => switchTab("cad-agent"));
-    document.getElementById("tabBtnExtensions").addEventListener("click", () => switchTab("extensions"));
+    document.getElementById("tabBtnScan").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(1);
+      else switchTab("scan");
+    });
+    document.getElementById("tabBtnCadAgent").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(2);
+      else switchTab("cad-agent");
+    });
+    document.getElementById("tabBtnExtensions").addEventListener("click", () => {
+      if (studioShellRef) studioShellRef.setStage(4);
+      else switchTab("extensions");
+    });
 
     const cadSummaryPlaceholder = document.getElementById("cadAnalysisSummary").innerHTML;
 
@@ -1076,6 +1120,8 @@ import {
       if (perFaceInsight) { perFaceInsight.hidden = true; perFaceInsight.replaceChildren(); }
       const perFaceActions = document.getElementById("cadPerFaceActions");
       if (perFaceActions) perFaceActions.hidden = true;
+      const refineBtn = document.getElementById("btnRefineMissedAreas");
+      if (refineBtn) refineBtn.hidden = true;
       const inspectHmBtn = document.getElementById("btnInspectHeatmapFromFaces");
       if (inspectHmBtn) inspectHmBtn.hidden = true;
       const overrideQaBtn = document.getElementById("btnOverrideQaGate");
@@ -1282,12 +1328,15 @@ import {
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
       onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
-      onMeshLoaded: () => paintFitHuds(),
+      onMeshLoaded: () => {
+        paintFitHuds();
+        applyScanBlend(); // the overlay was placed over the previous model
+      },
     });
     const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
 
     function resizeStudioViewer() {
-      VIEWPORT_BY_TAB[activeTab]?.resize();
+      Object.values(VIEWPORT_BY_TAB).forEach(vp => vp.resize()); // a hidden one ignores it
     }
 
     let viewerGridVisible = localStorage.getItem("orbitscan_viewer_grid_visible") !== "0";
@@ -1556,6 +1605,7 @@ import {
         }
         if (desc) hintEl.textContent = desc;
       }
+      if (typeof studioShellRef !== "undefined") studioShellRef?.syncStage1Panel?.();
     }
 
     function selectScanPreset(presetId, { syncRecipe = true } = {}) {
@@ -1661,6 +1711,8 @@ import {
       btn.title = badge.mismatchReasons?.length
         ? `AutoRig calibration mismatch: ${badge.mismatchReasons.join(", ")}`
         : "AutoRig Kinematic Calibration";
+      lastRigCalBadgeState = badge;
+      syncStudioShellState();
     }
 
     function clearCadMesh() {
@@ -2600,6 +2652,8 @@ import {
       note.hidden = fresh;
       document.getElementById("liveViewCanvas").style.opacity = fresh ? "1" : "0.25";
       if (!fresh) note.textContent = phoneSupportsLiveView ? "Waiting for the camera…" : "Waiting for your iPhone to reconnect…";
+      document.getElementById("studioLiveFrame")?.classList.toggle("has-stream", fresh);
+      if (rigCalWizardRef) rigCalWizardRef.syncLive();
     }
 
     function renderLiveView() {
@@ -2610,7 +2664,16 @@ import {
       btn.textContent = `Live View: ${liveViewOn ? "On" : "Off"}`;
       panel.hidden = !liveViewOn;
       if (liveViewOn) renderLiveViewNote();
-      else lastLiveFrameAtMs = 0;
+      else {
+        lastLiveFrameAtMs = 0;
+        document.getElementById("studioLiveFrame")?.classList.remove("has-stream");
+        const note = document.getElementById("liveViewNote");
+        note.hidden = false;
+        note.textContent = lastPhoneConnected
+          ? (phoneSupportsLiveView ? "Live view is off." : "This iPhone app has no live view. Update it to see the camera here.")
+          : "Pair your iPhone to see its camera here.";
+        if (rigCalWizardRef) rigCalWizardRef.syncLive();
+      }
     }
     setInterval(() => { if (liveViewOn) renderLiveViewNote(); }, 1000);
 
@@ -2626,6 +2689,7 @@ import {
             canvas.height = bmp.height;
           }
           canvas.getContext("2d").drawImage(bmp, 0, 0);
+          if (rigCalWizardRef) rigCalWizardRef.drawLiveFrame(bmp);
           lastLiveFrameAtMs = Date.now();
           renderLiveViewNote();
         }
@@ -3043,6 +3107,9 @@ import {
         resetReconMonitor();
       }
       currentSession = s;
+      pinManagerRef?.setSession(s.id);
+      agentChatRef?.setSession(s.id);
+      if (s.id !== lastLiveMeshSid) { lastLiveMeshSid = s.id; lastLiveMeshSeq = 0; }
 
       document.getElementById("activeSessionTitle").textContent = s.name;
       document.getElementById("navProjectName").textContent = s.name;
@@ -3147,6 +3214,7 @@ import {
       btnClean.textContent = `Clean ${rejected} Blurry`;
       syncClearAllFrames();
       renderCleanupScanControls(s, lastRigSnapshot, lastAutoScanState);
+      syncStudioShellState();
 
       if (!filmstrip.dataset.delWired) {
         filmstrip.dataset.delWired = "1";
@@ -3396,8 +3464,12 @@ import {
         if (revEl) revEl.checked = reqRev;
 
         if (switchedSession && typeof ap.notes === "string") {
-          const notesEl = document.getElementById("cadNotes");
-          if (notesEl) notesEl.value = ap.notes;
+          setProjectNotes(ap.notes);
+        }
+        if (switchedSession) {
+          selectScanPreset(ap.scan_recipe === "fast" ? "draft_15s" : ap.scan_recipe === "ultra" ? "extreme_multi" : "cad_precision");
+          const shotsEl = document.getElementById("manualArmShotsSelect");
+          if (shotsEl && [12, 18, 24].includes(ap.manual_shots_per_ring)) shotsEl.value = String(ap.manual_shots_per_ring);
         }
 
         if (s.surface_mode === "standard" || s.surface_mode === "smooth_plastic") {
@@ -3547,7 +3619,7 @@ import {
         material: document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
-        notes: (document.getElementById("cadNotes")?.value || "").trim(),
+        notes: projectNotesValue().trim(),
         featureFlags: Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f)),
         includeScanPhotos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
         scanPhotoCount: Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8),
@@ -3572,6 +3644,66 @@ import {
       syncSaveAsDefaultButton();
       if (currentSession) renderAutopilotUI(currentSession);
       if (preflightModalRef) preflightModalRef.refresh();
+      studioShellRef?.syncStage1Panel?.();
+    }
+
+    // The project's notes for the agent. "Continue Current CAD" borrows #cadNotes for one change request, so the
+    // notes are kept here meanwhile and come back when the box belongs to the project again.
+    let projectNotesText = "";
+    let cadNotesHoldProject = true;
+
+    function projectNotesValue() {
+      return cadNotesHoldProject ? (document.getElementById("cadNotes")?.value || "") : projectNotesText;
+    }
+
+    function setProjectNotes(text) {
+      projectNotesText = String(text || "");
+      const el = document.getElementById("cadNotes");
+      if (el && cadNotesHoldProject) el.value = projectNotesText;
+    }
+
+    function handCadNotesOver() {
+      const el = document.getElementById("cadNotes");
+      const holdProject = cadContinuationMode !== "continue";
+      if (!el || holdProject === cadNotesHoldProject) return;
+      if (holdProject) {
+        el.value = projectNotesText;
+      } else {
+        projectNotesText = el.value;
+        el.value = "";
+      }
+      cadNotesHoldProject = holdProject;
+    }
+
+    /** Show the notes box where it lives now: next to the change request, or in Scan & Mesh. */
+    function focusCadNotes(prefill = "") {
+      if (!cadNotesHoldProject) {
+        const el = document.getElementById("cadNotes");
+        if (prefill && !el.value.trim()) el.value = prefill;
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus();
+        return;
+      }
+      if (prefill && !projectNotesValue().includes(prefill)) {
+        setProjectNotes([projectNotesValue().trim(), prefill].filter(Boolean).join("\n"));
+        persistAutopilotSettings();
+      }
+      studioShellRef?.focusProjectNotes?.();
+    }
+
+    /** One line with what the next AI run gets: material, goal and notes. */
+    function runBriefSettings() {
+      const goal = document.querySelector('#cadGoalGroup button[aria-checked="true"]')?.textContent?.trim();
+      return [
+        document.getElementById("cadMaterial")?.value,
+        goal,
+        activeSurfaceMode === "smooth_plastic" ? "Smooth plastic" : "",
+      ].filter(Boolean);
+    }
+
+    /** Show in Agent Chat what a run was started with. Without notes there is nothing to announce. */
+    function announceRunBrief(label, { notes = projectNotesValue(), runKey = "" } = {}) {
+      return agentChatRef?.announceRunBrief({ label, runKey, notes, settings: runBriefSettings() }) || null;
     }
 
     function renderAutopilotUI(s) {
@@ -3721,6 +3853,8 @@ import {
               warnStripEl.hidden = true;
             }
           }
+        } else if (warnStripEl) {
+          warnStripEl.hidden = true;
         }
       }
 
@@ -3804,7 +3938,8 @@ import {
           scan_recipe: document.getElementById("autoScanRecipe")?.value || "high",
           recon_detail: document.getElementById("reconDetail")?.value || "full",
           material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
-          notes: patch.notes !== undefined ? String(patch.notes) : (document.getElementById("cadNotes")?.value || ""),
+          notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
+          manual_shots_per_ring: Number(document.getElementById("manualArmShotsSelect")?.value) || 18,
           cad_goal: patch.cad_goal || cadContextGoal || studioDefaults.default_cad_goal,
           cad_include_scan_photos: patch.cad_include_scan_photos !== undefined
             ? Boolean(patch.cad_include_scan_photos)
@@ -3830,6 +3965,7 @@ import {
       if (typeof patch.name === "string" && patch.name.trim() && patch.name.trim() !== currentSession.name) {
         payload.name = patch.name.trim();
       }
+      if (typeof patch.mat_preset === "string" && patch.mat_preset) payload.mat_preset = patch.mat_preset;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
           method: "POST",
@@ -3846,8 +3982,10 @@ import {
         if (updated.name) {
           document.getElementById("activeSessionTitle").textContent = updated.name;
           document.getElementById("navProjectName").textContent = updated.name;
+          if (payload.name) document.getElementById("cadPartName").value = updated.name;
         }
         renderAutopilotUI(updated);
+        syncStudioShellState();
         syncSaveAsDefaultButton();
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
           fetchActiveVisionStatus(currentSession.id);
@@ -4226,6 +4364,7 @@ import {
       if (prevStatus === "running" && status === "failed") {
         notifyReconOutcome("failed", job, null, sid);
       }
+      syncStudioShellState();
     }
 
     /** Rebuilding or rescaling a scan makes Studio drop everything derived from the old mesh. */
@@ -4388,6 +4527,7 @@ import {
       if (recipeEl) recipeEl.style.display = manual ? "none" : "block";
       const shotsEl = document.getElementById("manualArmShotsSelect");
       if (shotsEl) shotsEl.style.display = manual ? "block" : "none";
+      studioShellRef?.syncStage1Panel?.();
     }
 
     function setRigArmMode(mode) {
@@ -4635,6 +4775,7 @@ import {
           showToast("Auto-Scan Failed", autoScan.error || autoScan.message || "Auto-Scan did not complete.", "error", 8000);
         }
       }
+      syncStudioShellState();
 
       if (isWaiting) {
         const ringIdx = Number(st.ring_index) || 1;
@@ -4961,6 +5102,7 @@ import {
           const targetSid = msg.session_id || sid;
           const seq = Number(msg.seq) || 0;
           if (currentSession?.id === targetSid && seq > lastLiveMeshSeq) {
+            const opened = projectOpenCount;
             lastLiveMeshSeq = seq;
             updateViewerLivePill({
               stage: msg.stage || "hull",
@@ -4973,7 +5115,7 @@ import {
               .then(async (res) => {
                 if (!res.ok || seq !== lastLiveMeshSeq) return;
                 const buf = await res.arrayBuffer();
-                if (seq !== lastLiveMeshSeq) return;
+                if (seq !== lastLiveMeshSeq || opened !== projectOpenCount) return; // another project is open now
                 scanViewport.updateLiveMesh(buf, { stage: msg.stage || "hull" });
               })
               .catch(() => {});
@@ -5037,6 +5179,9 @@ import {
           if (currentSession?.id === sid) {
             currentSession.autopilot_state = msg.autopilot_state;
             renderAutopilotUI(currentSession);
+            if (msg.autopilot_state.stage === "cad_running") {
+              if (typeof announceRunBrief === "function") announceRunBrief("Autopilot CAD", { notes: currentSession.auto_pipeline?.notes || "", runKey: msg.autopilot_state.cad_job_id || "" });
+            }
           }
         } else if (msg.type === "autopilot_dispatched") {
           if (currentSession?.id === sid) {
@@ -5133,9 +5278,13 @@ import {
       autoScanRunning = false;
       clearFramesAsking = false;
       lastLiveMeshSeq = 0;
-      hideViewerLivePill();
-      scanViewport.clearLiveMesh();
-      scanViewport.clearCameraFrustums();
+      clearStudioMesh();
+      clearCadMesh();
+      if (typeof studioShellRef !== "undefined") {
+        pinManagerRef?.setSession(null, { force: true });
+        agentChatRef?.setSession(null, { force: true });
+        studioShellRef?.resetForProject();
+      }
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
       renderRigState(lastRigSnapshot, null);
@@ -5151,6 +5300,7 @@ import {
       // Mesh → CAD
       resetCadJobPanel();
       ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
+      if (typeof setProjectNotes === "function") setProjectNotes("");
       document.getElementById("cadConfirmScale1to1").checked = false;
       document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
       syncScanPhotoCount();
@@ -5208,6 +5358,7 @@ import {
           clearProjectScreen({ preserveCadContext });
           meshEditState = edits;
           renderSession(s, { switchedSession: true });
+          studioShellRef?.showDefaultLayer?.();
           if (edits?.pending) openMeshEdit();
           renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
@@ -5263,7 +5414,18 @@ import {
       const extra = extraPayload && typeof extraPayload === "object" ? extraPayload : {};
       const payload = { name, mat_preset: matPreset, ...extra };
       const created = await projectRequest("/api/projects/new", payload);
-      return created ? showProject(created.id) : false;
+      if (!created) return false;
+      // The old part leaves the screen now, not when the new project has finished loading. Its connection closes
+      // too, so a late frame or live mesh of the old project cannot come back.
+      const sameProject = created.id === currentSession?.id;
+      disconnectStudioWS();
+      clearProjectScreen({ preserveCadContext: sameProject && cadContextDirty });
+      if (!sameProject) currentSession = null;
+      studioShellRef?.setStage?.(1);
+      const shown = await showProject(created.id);
+      if (typeof fetchProjects === "function") void fetchProjects();
+      if (!shown && !currentSession) await openCurrentOrLatestProject();
+      return shown;
     }
 
     async function fetchProjects() {
@@ -5275,6 +5437,7 @@ import {
       } catch (_) {
         projectsLoadState = "failed"; // the dialog says so, and keeps any list it already has
       }
+      syncStudioShellState();
       return allProjects;
     }
 
@@ -5976,6 +6139,7 @@ import {
           return;
         }
         renderRigState(null, await res.json());
+        if (typeof announceRunBrief === "function") announceRunBrief("360° scan");
         if (!fromPhysicalButton) {
           showToast(
             manualMode
@@ -6147,8 +6311,8 @@ import {
       const apEnabled = Boolean(
         document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
       );
-      if (apEnabled) {
-        await persistAutopilotSettings();
+      if (apEnabled || (typeof projectNotesValue === "function" && projectNotesValue().trim())) {
+        await persistAutopilotSettings(); // the scan can go straight into a CAD run, which reads the saved notes
       }
       startMotorizedAutoScan(false);
     }
@@ -6199,6 +6363,12 @@ import {
         document.getElementById("buildCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
       try {
+        const apEnabled = Boolean(
+          document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
+        );
+        if (apEnabled || (typeof projectNotesValue === "function" && projectNotesValue().trim())) {
+          await persistAutopilotSettings();
+        }
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/reconstruct`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -6218,6 +6388,7 @@ import {
           return;
         }
         renderJob(await res.json());
+        if (typeof announceRunBrief === "function") announceRunBrief("3D mesh build");
         showToast("3D Reconstruction started", `Building calibrated millimeter mesh (${detail}, CPU: ${cpuMode})…`, "info");
       } catch (err) {
         showToast("Reconstruction failed to start", err.message || "Network error", "error");
@@ -6692,6 +6863,7 @@ import {
         });
 
         renderExtensionsList();
+        syncStudioShellState();
         if (extensionsList.length > 0) {
           if (!selectedExtId || !extensionsList.some(e => e.id === selectedExtId)) {
             const firstLive = extensionsList.find(e => e.connected) || extensionsList[0];
@@ -6812,6 +6984,7 @@ import {
       selectedExtId = extId;
       if (userClicked) selectedExtJobId = null;
       renderExtensionsList();
+      syncStudioShellState();
       const ext = extensionsList.find(e => e.id === extId);
       if (!ext) return;
 
@@ -8112,6 +8285,9 @@ import {
 
       card.style.display = "flex";
       activePipelineRunId = run.run_id;
+      lastPipelineRunObj = run;
+      agentChatRef?.syncFromPipelineRun?.(run);
+      syncStudioShellState();
       badge.className = "badge " + extStatusBadgeClass(run.status);
       badge.textContent = String(run.status || "running").toUpperCase();
 
@@ -10531,6 +10707,12 @@ import {
         status: "onboardModelDiscoveryStatus", key: "onboardAiApiKey", baseUrl: "", refresh: "btnOnboardRefreshModels",
         menu: "onboardAiModelMenu", toggle: "btnOnboardModelMenu",
       },
+      // The Stage 2 field shows the same provider and draft as the settings form
+      stage: {
+        provider: "cadAiProvider", input: "s3AiModelInput", list: "", chips: "", status: "",
+        key: "cadAiApiKey", baseUrl: "cadAiBaseUrl", refresh: "btnS3RefreshModels",
+        menu: "s3AiModelMenu", toggle: "btnS3ModelMenu",
+      },
     };
     // Keyed by provider for the saved config, or "provider::baseUrl" for unsaved drafts:
     // { items, live, cached, fetchedAt, note, warning, needsApiKey }
@@ -10801,6 +10983,7 @@ import {
         ? `Fetching models from ${providerSourceName(provId)}…`
         : describeModelDiscovery(provId, modelEntryFor(provId, cacheKey), apiKey));
       if (modelMenuState[surface]?.open) renderModelMenu(surface);
+      if (surface === "cad" && modelMenuState.stage?.open) renderModelMenu("stage");
     }
 
     /** Ask the server for this picker's live model list without blocking the form. */
@@ -10842,7 +11025,7 @@ import {
     // MODEL COMBOBOX: the full list on open (a native <datalist> hides everything
     // that doesn't match what is already typed), filtering as you type
     // -----------------------------------------------------------------------
-    const modelMenuState = { cad: { open: false, filter: "", active: -1, items: [] }, onboard: { open: false, filter: "", active: -1, items: [] } };
+    const modelMenuState = { cad: { open: false, filter: "", active: -1, items: [] }, onboard: { open: false, filter: "", active: -1, items: [] }, stage: { open: false, filter: "", active: -1, items: [] } };
 
     function modelMenuEls(surface) {
       const s = MODEL_SURFACES[surface];
@@ -10968,8 +11151,9 @@ import {
       const { input } = modelMenuEls(surface);
       cadConnectorFormDirty = true;
       if (input) input.value = id;
+      if (surface === "stage") document.getElementById("cadAiModel").value = id;
       closeModelMenu(surface);
-      markActiveModelChip(surface);
+      markActiveModelChip(surface === "stage" ? "cad" : surface);
     }
 
     function handleModelMenuKey(surface, e) {
@@ -11395,6 +11579,7 @@ import {
       if (avStatus.stop_requested) readiness.push("E-Stop active");
       else if (avStatus.busy) readiness.push("Busy");
       if (noteEl) noteEl.textContent = readiness.join(" · ");
+      syncStudioShellState();
     }
 
     async function fetchActiveVisionStatus(sessionIdArg) {
@@ -11471,12 +11656,14 @@ import {
       });
     }
 
-    async function updateActiveVisionBudget({ maxShots = null, addShots = null } = {}, btnEl = null) {
+    async function updateActiveVisionBudget({ maxShots = null, addShots = null, deltaShots = null } = {}, btnEl = null) {
       const sid = currentSession?.id;
       if (!sid) return false;
-      const body = addShots !== null
-        ? { add_shots: Math.round(Number(addShots)) }
-        : { max_shots: Math.round(Number(maxShots)) };
+      const body = deltaShots !== null
+        ? { delta_shots: Math.round(Number(deltaShots)) }
+        : addShots !== null
+          ? { add_shots: Math.round(Number(addShots)) }
+          : { max_shots: Math.round(Number(maxShots)) };
       const run = async () => {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/budget`, {
           method: "POST",
@@ -11490,10 +11677,15 @@ import {
           return false;
         }
         const out = await res.json();
+        const outMax = out.max_shots !== undefined && out.max_shots !== null ? Number(out.max_shots) : 12;
+        const outUsed = Number(out.shots_used ?? 0);
+        const outRem = out.shots_remaining !== undefined && out.shots_remaining !== null
+          ? Number(out.shots_remaining)
+          : Math.max(0, outMax - outUsed);
         if (currentSession?.id === sid && activeVisionStatus) {
-          activeVisionStatus.shots_used = Number(out.shots_used ?? activeVisionStatus.shots_used ?? 0);
-          activeVisionStatus.max_shots = Number(out.max_shots ?? activeVisionStatus.max_shots ?? 12);
-          activeVisionStatus.shots_remaining = Number(out.shots_remaining ?? Math.max(0, activeVisionStatus.max_shots - activeVisionStatus.shots_used));
+          activeVisionStatus.shots_used = outUsed;
+          activeVisionStatus.max_shots = outMax;
+          activeVisionStatus.shots_remaining = outRem;
           if (Number.isFinite(Number(out.max_shots_user_cap))) {
             activeVisionStatus.max_shots_user_cap = Number(out.max_shots_user_cap);
           }
@@ -11502,13 +11694,10 @@ import {
           renderAiRigLiveUI();
         }
         await fetchActiveVisionStatus(sid);
-        const used = Number(out.shots_used || 0);
-        const newMax = Number(out.max_shots || 12);
-        const rem = Number(out.shots_remaining ?? Math.max(0, newMax - used));
-        showToast("AI photo allowance updated", `Now ${used} / ${newMax} shots (${rem} remaining).`, "ok", 4000);
+        showToast("AI photo allowance updated", `Now ${outUsed} / ${outMax} shots (${outRem} remaining).`, "ok", 4000);
         return true;
       };
-      return btnEl ? withButtonBusy(btnEl, "Adding…", run) : run();
+      return btnEl ? withButtonBusy(btnEl, "Updating…", run) : run();
     }
 
     async function resetActiveVisionShots(btnEl) {
@@ -12176,6 +12365,7 @@ import {
       document.getElementById(id)?.addEventListener("input", () => { cadConnectorFormDirty = true; });
     });
     initModelCombobox("cad");
+    initModelCombobox("stage");
     ["input", "change"].forEach(type => {
       document.getElementById("cadAiModel")?.addEventListener(type, () => markActiveModelChip("cad"));
       document.getElementById("cadAiApiKey")?.addEventListener(type, noteKeyOrigin);
@@ -12611,6 +12801,10 @@ import {
       }
       const drawer = document.getElementById("cadContextDrawer");
       if (drawer) drawer.open = true;
+      if (typeof cadNotesHoldProject !== "undefined" && cadNotesHoldProject) {
+        focusCadNotes(guidance?.prefill_note || "");
+        return;
+      }
       const notesEl = document.getElementById("cadNotes");
       if (notesEl) {
         if (!notesEl.value.trim() && guidance?.prefill_note) {
@@ -12815,6 +13009,8 @@ import {
         ? parts.join(" &nbsp;·&nbsp; ")
         : `Job <b>${escHtml(job.part_name || job.scan_id || job.id)}</b> (${escHtml(job.ai_provider || "")} → ${escHtml(job.cad_adapter || "")}) · Stage: <b>${escHtml(job.stage || job.status || "running")}</b>`;
       if (typeof renderCadPerFaceAccuracy === "function") renderCadPerFaceAccuracy(job);
+      agentChatRef?.syncFromCadJob?.(job);
+      syncStudioShellState();
 
       const replyBox = document.getElementById("cadReplyBox");
       if (replyBox) {
@@ -13231,7 +13427,8 @@ import {
         }
         const connDrawer = document.getElementById("cadConnectorsDrawer");
         if (connDrawer && !connDrawer.dataset.userToggled) {
-          connDrawer.open = !data.configured;
+          // The unified studio shows a "Set up" button instead of opening the whole form by itself
+          connDrawer.open = !data.configured && !document.body?.dataset?.studioStage;
         }
 
         syncCadProviderFields(true);
@@ -13251,9 +13448,11 @@ import {
           refreshModelSurface("onboard");
         }
         // Show this project's running job, or its newest one
-        if (!activeCadJobId && Array.isArray(data.recent_jobs) && data.recent_jobs.length) {
-          const liveJob = data.recent_jobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
-          const targetJob = liveJob || data.recent_jobs[0];
+        const ownJobs = (Array.isArray(data.recent_jobs) ? data.recent_jobs : [])
+          .filter(j => currentSession?.id && j.scan_id === currentSession.id);
+        if (!activeCadJobId && ownJobs.length) {
+          const liveJob = ownJobs.find(j => ["running", "waiting_input"].includes(String(j.status || "").toLowerCase()));
+          const targetJob = liveJob || ownJobs[0];
           if (targetJob && targetJob.id) selectCadAgentJob(targetJob.id);
         }
         if (typeof syncCadContinuationBar === "function") syncCadContinuationBar();
@@ -13522,7 +13721,7 @@ import {
         circular_features: holes,
         printability_grade: qa.grade || (qa.watertight ? "pass" : "warn"),
       }, null, 2);
-      showToast("Scan inspection complete", "Size, holes, printability and the 4-view preview are in the Pipeline Progress panel.", "ok");
+      showToast("Scan inspection complete", "Size, holes, printability and the 4-view preview are in the Agent Work panel.", "ok");
     }));
 
     let cadContextGoal = "exact_replica";
@@ -13769,6 +13968,10 @@ import {
       }
       const drawer = document.getElementById("cadContextDrawer");
       if (drawer) drawer.open = true;
+      if (typeof cadNotesHoldProject !== "undefined" && cadNotesHoldProject) {
+        focusCadNotes(promptText);
+        return;
+      }
       const notesEl = document.getElementById("cadNotes");
       if (notesEl) {
         const cur = notesEl.value.trim();
@@ -13836,6 +14039,7 @@ import {
         if (legend) legend.textContent = "";
         if (insight) { insight.hidden = true; insight.replaceChildren(); }
         if (actions) actions.hidden = true;
+        if (refineBtn) refineBtn.hidden = true;
         if (inspectHmBtn) { inspectHmBtn.hidden = true; inspectHmBtn.onclick = null; }
         if (overrideQaBtn) { overrideQaBtn.hidden = true; overrideQaBtn.onclick = null; }
         return;
@@ -14149,6 +14353,7 @@ import {
         if (runBtn && !runBtn.disabled) runBtn.textContent = "✨ AI Mesh → CAD";
         if (notesLabel) notesLabel.textContent = CAD_DEFAULT_NOTES_LABEL;
         if (notesEl) notesEl.placeholder = CAD_DEFAULT_NOTES_PLACEHOLDER;
+        if (typeof handCadNotesOver === "function") handCadNotesOver();
         clearCadContinueError();
         return null;
       }
@@ -14191,6 +14396,7 @@ import {
       if (notesEl) {
         notesEl.placeholder = isContinue ? CAD_CONTINUE_NOTES_PLACEHOLDER : CAD_DEFAULT_NOTES_PLACEHOLDER;
       }
+      if (typeof handCadNotesOver === "function") handCadNotesOver();
       return target;
     }
 
@@ -14309,6 +14515,7 @@ import {
           return;
         }
         const out = await res.json();
+        if (typeof announceRunBrief === "function") announceRunBrief("CAD refinement", { notes: instructions, runKey: `${continueTarget.jobId}:${out.revision || ""}` });
         if (notesEl) notesEl.value = "";
         if (out.job) renderCadJobDetail(out.job);
         await fetchCadAgentStatus();
@@ -14331,7 +14538,7 @@ import {
         scan_id: sid,
         part_name: document.getElementById("cadPartName").value.trim() || undefined,
         material: document.getElementById("cadMaterial").value || "PETG",
-        notes: document.getElementById("cadNotes").value.trim() || undefined,
+        notes: (typeof projectNotesValue === "function" ? projectNotesValue() : document.getElementById("cadNotes").value).trim() || undefined,
         real_measurement_mm: measRaw ? Number(measRaw) : undefined,
         scale_confirmed: confirmScale || Boolean(measRaw),
         output_scale: runScaleFactor,
@@ -14360,6 +14567,7 @@ import {
       const out = await res.json();
       if (out.job) renderCadJobDetail(out.job);
       const jid = out.job_id || out.job?.id;
+      if (typeof announceRunBrief === "function") announceRunBrief("AI Mesh → CAD", { runKey: jid || "" });
       await fetchCadAgentStatus();
       if (jid) await selectCadAgentJob(jid);
       if (typeof setTimeout === "function") setTimeout(() => syncCadContinuationBar(), 0);
@@ -15322,6 +15530,7 @@ import {
         strip.hidden = true;
         const fixChip = document.getElementById("cadHeatmapFixChip");
         if (fixChip) fixChip.hidden = true;
+        applyScanBlend();
         return;
       }
       if (!cadHeatmapMeta?.available || !currentSession?.id) {
@@ -15331,8 +15540,8 @@ import {
       try {
         if (!cadHeatmapDataCache || cadHeatmapDataCache.meshHash !== cadHeatmapMeta.mesh_hash) {
           const [gRes, vRes] = await Promise.all([
-            fetch(cadHeatmapMeta.mesh_url),
-            fetch(cadHeatmapMeta.deviations_url),
+            projectFetch(cadHeatmapMeta.mesh_url),
+            projectFetch(cadHeatmapMeta.deviations_url),
           ]);
           if (!gRes.ok || !vRes.ok) throw new Error("Failed to load binary deviation mesh");
           const geomHash = gRes.headers.get("X-OrbitScan-Mesh-Hash") || "";
@@ -15382,9 +15591,32 @@ import {
         strip.hidden = false;
         syncHeatmapTolLabels(cadHeatmapTolMm);
       } catch (err) {
+        if (err instanceof ProjectChanged) return;
         showToast("Could not load deviation heatmap", String(err?.message || err), "error");
         toggleCadHeatmap(false);
       }
+    }
+
+    function scanBlendPlan(pct) {
+      return resolveHeatmapGhostOverlay(currentCadModel(currentSession), scanModel(currentSession)?.url, pct / 100);
+    }
+
+    /** Lay the raw scan over the rebuilt CAD. On the heatmap this is the overlay the heatmap already has. */
+    function applyScanBlend(pct = studioShellRef?.getScanBlend?.() ?? 0) {
+      if (cadViewport.isHeatmapActive()) {
+        const slider = document.getElementById("cadScanOpacitySlider");
+        if (slider && arguments.length) {
+          slider.value = String(pct);
+          slider.dispatchEvent(new Event("input"));
+        }
+        return;
+      }
+      if (cadViewport.hasScanGhost()) {
+        cadViewport.setScanGhostOpacity(pct / 100);
+        return;
+      }
+      const plan = pct > 0 && currentSession && viewerModelMode !== "scan" ? scanBlendPlan(pct) : null;
+      if (plan?.enabled) cadViewport.setScanGhost(plan.url, { opacity: plan.opacity, preTransform: plan.preTransform });
     }
 
     document.getElementById("btnCadHeatmapToggle")?.addEventListener("click", () => toggleCadHeatmap());
@@ -15741,12 +15973,42 @@ import {
     });
 
     // Wave 1 AutoRig Kinematic Calibration Wizard Modal
+    let wizardStartedLiveView = false;
     const rigCalWizard = createRigCalWizardController({
       modalEl: document.getElementById("rigCalWizardModal"),
       openModalFn: openModal,
       closeModalFn: closeModal,
       fetchFn: (...args) => fetch(...args),
       showToast,
+      getLiveState: () => ({
+        streaming: liveViewOn && Date.now() - lastLiveFrameAtMs < 3000,
+        phoneConnected: lastPhoneConnected,
+        liveViewSupported: phoneSupportsLiveView,
+        torchAvailable: remoteTorchAvailable,
+        torchOn: remoteTorchOn,
+        focusSupported: remoteFocusSupported,
+        focusBusy: remoteFocusBusy,
+        focusLocked: remoteFocusLocked,
+      }),
+      onTorch: () => document.getElementById("btnRemoteTorch").click(),
+      onFocusPlatter: () => requestPlatterFocus(),
+      onConnectPhone: () => {
+        rigCalWizard.close();
+        studioShellRef?.setRigDrawerOpen(true, "hardware");
+      },
+      onOpen: () => {
+        // Borrow the live view for the wizard, and hand it back the way it was
+        if (liveViewOn || !phoneSupportsLiveView || studioWs?.readyState !== WebSocket.OPEN) return;
+        wizardStartedLiveView = true;
+        studioWs.send(JSON.stringify({ type: "set_live_view", enabled: true }));
+      },
+      onClose: () => {
+        if (!wizardStartedLiveView) return;
+        wizardStartedLiveView = false;
+        if (studioWs?.readyState === WebSocket.OPEN && !studioShellRef?.view.isPipOpen()) {
+          studioWs.send(JSON.stringify({ type: "set_live_view", enabled: false }));
+        }
+      },
       onSaved: (cal) => {
         if (cal) {
           lastRigCalibration = cal;
@@ -15872,6 +16134,7 @@ import {
         const ok = await createProject(brief.projectName, brief.matPreset, {
           surface_mode: brief.surfaceMode,
           capture_profile: brief.captureProfile,
+          notes: String(brief.notes || "").trim(),
           auto_pipeline: autoPipeline,
         });
         if (!ok) return false;
@@ -15946,9 +16209,11 @@ import {
         return;
       }
       const k = e.key.toLowerCase();
-      if ((k === "m" || k === "s") && activeTab === "scan") {
-        e.preventDefault();
-        if (!scanViewport.isMeasuring()) scanViewport.startMeasuring();
+      if (k === "m" || k === "s") {
+        if (activeTab === "scan") {
+          e.preventDefault();
+          if (!scanViewport.isMeasuring()) scanViewport.startMeasuring();
+        }
       } else if (k === "h" && activeTab === "cad-agent") {
         const btn = document.getElementById("btnCadHeatmapToggle");
         if (btn && !btn.disabled) {
@@ -15957,5 +16222,314 @@ import {
         }
       }
     });
+
+    // =========================================================================
+    // Unified 4-Stage Agentic Studio Shell + 3D Surface Pins + Dedicated Agent Chat
+    // =========================================================================
+    async function submitSurfacePinsRevision(extraNotes = "", btnEl = null) {
+      const payload = pinManagerRef ? pinManagerRef.buildRevisionPayload(extraNotes) : { instructions: extraNotes, pins: [] };
+      const instructions = String(payload.instructions || "").trim();
+      if (!instructions) {
+        showToast("Add a pin or note first", "Drop a 3D pin on the part or type a change instruction.", "warn");
+        return false;
+      }
+      const targetJob = activeCadJobObj || lastDisplayedCadJob;
+      if (!targetJob?.id) {
+        setProjectNotes([projectNotesValue().trim(), instructions].filter(Boolean).join("\n\n"));
+        persistAutopilotSettings();
+        studioShellRef?.setStage?.(2);
+        showToast("Pin notes added to the run brief", "Click ✨ AI Mesh → CAD to build with your pinned callouts.", "ok");
+        return true;
+      }
+      const run = async () => {
+        const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(targetJob.id)}/request-changes`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            instructions,
+            pins: payload.pins,
+          }),
+        });
+        if (handleCadAgentForbidden(res)) return false;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Revision request failed", err.detail || res.statusText, "error");
+          return false;
+        }
+        const out = await res.json().catch(() => ({}));
+        pinManagerRef?.clearAllPins({ silent: true });
+        if (out.job) renderCadJobDetail(out.job);
+        await fetchCadAgentStatus();
+        await selectCadAgentJob(targetJob.id);
+        showToast(
+          `Revision submitted${out.revision ? ` (Rev #${out.revision})` : ""}`,
+          `Sent ${payload.pins.length || 1} change callout(s) to the CAD agent.`,
+          "ok"
+        );
+        return true;
+      };
+      return btnEl ? withButtonBusy(btnEl, "Sending…", run) : run();
+    }
+
+    async function continueStoppedScanFlow(kind, btnEl = null) {
+      if (!currentSession?.id) return false;
+      const run = async () => {
+        if (kind === "recon_cancelled") {
+          document.getElementById("btnReconstruct")?.click();
+          return true;
+        }
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/resume`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_connect_rig: true }),
+        });
+        if (res.ok) {
+          const st = await res.json().catch(() => null);
+          if (st) renderRigState(null, st);
+          showToast("Scan resumed ✓", "Continuing from stopped angle with existing photos preserved.", "ok");
+          return true;
+        }
+        if (res.status === 404 || res.status === 400) {
+          await startMotorizedAutoScan(false);
+          return true;
+        }
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("Could not resume scan", err.detail || res.statusText, "error");
+        return false;
+      };
+      return btnEl ? withButtonBusy(btnEl, "Resuming…", run) : run();
+    }
+
+    async function discardStoppedScanFlow(btnEl = null) {
+      if (!currentSession?.id) return false;
+      const run = async () => {
+        let res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/discard`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        if (res.status === 404) {
+          res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/frames`, {
+            method: "DELETE",
+          });
+        }
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not discard scan", err.detail || res.statusText, "error");
+          return false;
+        }
+        const out = await res.json().catch(() => ({}));
+        lastAutoScanState = out.auto_scan || { status: "idle", can_resume: false };
+        resetReconMonitor();
+        await refreshProject();
+        syncStudioShellState();
+        showToast("Current scan discarded", "Captured frames cleared and scan state reset.", "ok");
+        return true;
+      };
+      return btnEl ? withButtonBusy(btnEl, "Discarding…", run) : run();
+    }
+
+    pinManagerRef = createPinManager({
+      stageEl: document.getElementById("studioStageViewportSlot"),
+      overlayEl: document.getElementById("studioPinLayer"),
+      popoverEl: document.getElementById("studioPinPopover"),
+      getActiveViewport: () => studioShellRef?.getActiveViewport?.() || cadViewport,
+      getActiveLayer: () => studioShellRef?.getStageLayer?.() || "cad",
+      onChange: () => {
+        studioShellRef?.syncPinsUi?.();
+      },
+      onSendPinToAgent: () => {
+        agentChatRef?.focusComposer?.();
+      },
+      showToastFn: showToast,
+    });
+
+    agentChatRef = createAgentChatPanel({
+      panelEl: document.getElementById("agentChatPanel"),
+      toggleBtnEl: document.getElementById("btnToggleAgentChat"),
+      liveDotEl: document.getElementById("agentChatLiveDot"),
+      unreadBadgeEl: document.getElementById("agentChatUnreadBadge"),
+      pinManager: pinManagerRef,
+      getContext: () => ({
+        cadJob: activeCadJobObj || lastDisplayedCadJob,
+        pipelineRun: lastPipelineRunObj,
+        activeStage: studioShellRef?.getStage?.() || 1,
+        hasScanMesh: Boolean(currentSession?.metrology || scanViewport?.hasMesh?.()),
+        meshEditOpen: Boolean(meshEditOpen),
+        projectName: currentSession?.name || "",
+        modelLabel: formatModelLabel(document.getElementById("cadAiModel")?.value || cadAgentStatus?.config?.model || ""),
+      }),
+      onOpenArtifact: (art) => {
+        if (!art?.url) return;
+        openFilePreviewModal({ url: art.url, name: art.name || art.label || "artifact" });
+      },
+      onQuickAction: (act) => {
+        if (act?.id === "pipe_approve") document.getElementById("btnPipeApproveGate")?.click();
+        else if (act?.id === "pipe_reject") document.getElementById("btnPipeRejectGate")?.click();
+      },
+      onSendMessage: async ({ text, instructions, pins, route }) => {
+        if (route.kind === "cad_reply" && route.jobId) {
+          const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(route.jobId)}/reply`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: text }),
+          });
+          if (res.ok) {
+            const out = await res.json().catch(() => ({}));
+            if (out.job) renderCadJobDetail(out.job);
+            agentChatRef?.addMessage({ role: "assistant", sender: "CAD Agent", tone: "ok", text: "Reply delivered — resuming CAD rebuild." });
+          } else {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Reply failed: ${err.detail || res.statusText}` });
+          }
+          return;
+        }
+        if (route.kind === "pipeline_gate" && route.runId) {
+          const inp = document.getElementById("pipeResumeReplyInput");
+          if (inp) inp.value = text;
+          document.getElementById("btnPipeResumeRun")?.click();
+          agentChatRef?.addMessage({ role: "assistant", sender: "Extensions Pipeline", tone: "ok", text: "Sent gate response to paused extension step." });
+          return;
+        }
+        if (route.kind === "cad_revision" && route.jobId) {
+          const ok = await submitSurfacePinsRevision(text);
+          if (ok) {
+            agentChatRef?.addMessage({
+              role: "assistant",
+              sender: "CAD Agent",
+              tone: "ok",
+              text: pins.length
+                ? `Revision queued with ${pins.length} pinned 3D callout${pins.length === 1 ? "" : "s"}.`
+                : "Revision queued — updating CAD solid & renders.",
+            });
+          }
+          return;
+        }
+        if (route.kind === "mesh_edit") {
+          const aiInp = document.getElementById("meshEditText");
+          const aiForm = document.getElementById("meshEditTextForm");
+          if (aiInp && aiForm && text) {
+            aiInp.value = text;
+            aiForm.requestSubmit();
+            agentChatRef?.addMessage({ role: "assistant", sender: "Mesh Edit AI", text: "Applying direct mesh edit preview on the 3D stage…" });
+            return;
+          }
+        }
+        // Default: attach cleanly to CAD brief notes
+        setProjectNotes([projectNotesValue().trim(), instructions || text].filter(Boolean).join("\n"));
+        persistAutopilotSettings();
+        agentChatRef?.addMessage({
+          role: "assistant",
+          sender: "CAD Agent",
+          text: route.kind === "extensions_note"
+            ? "Context noted. Select an extension or pipeline in Stage 4 to run, or open a paused gate to approve/reject."
+            : "Added to your run brief. Open AI → CAD and click ✨ AI Mesh → CAD when ready.",
+        });
+      },
+    });
+
+    studioShellRef = createStudioShell({
+      doc: document,
+      win: window,
+      pinManager: pinManagerRef,
+      agentChat: agentChatRef,
+      scanViewport,
+      cadViewport,
+      callbacks: {
+        switchTab: (tab, opts) => switchTab(tab, opts),
+        showToast,
+        setLiveViewEnabled: (enabled) => {
+          if (Boolean(enabled) !== Boolean(liveViewOn)) {
+            sendStudioCommand({ type: "set_live_view", enabled: Boolean(enabled) }, "Live View");
+          }
+        },
+        sendRemoteZoom: (zoom) => {
+          sendStudioCommand({ type: "set_zoom", zoom }, "Zoom");
+        },
+        emergencyStopRig: () => {
+          if (isAiRigHardwareActive()) {
+            document.getElementById("btnAiRigEstop")?.click();
+          } else {
+            stopMotorizedAutoScan();
+          }
+        },
+        updateShotBudget: async (maxShots, btnEl) => {
+          await updateActiveVisionBudget({ maxShots }, btnEl);
+        },
+        toggleArmAiRig: async (btnEl) => {
+          if (!activeVisionStatus?.control_enabled && !cadAgentStatus?.ai_rig_control_enabled) {
+            const enabled = await toggleAiRigControlConsent(btnEl);
+            if (!enabled) return;
+          }
+          await toggleActiveVisionArm(btnEl);
+        },
+        continueStoppedScan: (kind, btnEl) => continueStoppedScanFlow(kind, btnEl),
+        discardStoppedScan: (btnEl) => discardStoppedScanFlow(btnEl),
+        submitPinsRevision: (btnEl) => submitSurfacePinsRevision("", btnEl),
+        getSelectedCadAdapter: () => selectedCadAdapter,
+        selectCadAdapter: (adapterId) => {
+          selectedCadAdapter = adapterId;
+          cadConnectorFormDirty = true;
+          renderCadAdapters();
+          syncStudioShellState();
+        },
+        selectExtension: (extId) => selectExtension(extId, true),
+        refreshProjects: () => fetchProjects(),
+        openProject: (id) => openProject(id),
+        renameProjectInline: async (id, nextName) => {
+          const ok = await projectRequest(`/api/sessions/${encodeURIComponent(id)}/settings`, { name: nextName });
+          if (ok) {
+            await fetchProjects();
+            if (currentSession?.id === id) await refreshProject();
+            showToast("Project renamed", nextName, "ok");
+          }
+        },
+        deleteProject: (p) => deleteProjects([p], `Delete "${p.name}" with all its photos, 3D models and CAD files? This cannot be undone.`),
+        saveCurrentAsDefaults: () => document.getElementById("btnSaveCadAsDefault")?.click(),
+        createProjectFromStage1: async (v) => {
+          const ok = await createProject(v.name, v.matPreset, {
+            surface_mode: v.surfaceMode,
+            notes: v.notes,
+            auto_pipeline: {
+              enabled: v.autopilot.enabled,
+              ai_nbv_infill: v.autopilot.infill,
+              clean_mesh: v.autopilot.clean,
+              auto_cad: v.autopilot.cad,
+              material: v.filament,
+              cad_goal: v.goal,
+              scan_recipe: v.scanRecipe,
+              ...(v.manualShots ? { manual_shots_per_ring: Number(v.manualShots) } : {}),
+            },
+          });
+          if (ok && v.dualPass) selectScanPreset("dual_flip");
+          return ok;
+        },
+        saveProjectSetup: (patch) => persistAutopilotSettings(patch),
+        isManualArm: () => isManualArmMode(),
+        isDualPass: () => activeScanPresetId === "dual_flip",
+        setDualPass: (on) => selectScanPreset(on ? "dual_flip" : "cad_precision"),
+        getGoal: () => cadContextGoal,
+        getProjectNotes: () => projectNotesValue(),
+        setProjectNotes: (text) => setProjectNotes(text),
+        notesAreProjectNotes: () => cadNotesHoldProject,
+        getBriefSummary: () => [...runBriefSettings(), projectNotesValue().trim().replace(/\s+/g, " ") || "No notes for the agent"].join(" · "),
+        hasScanMesh: () => Boolean(currentSession && scanModel(currentSession)),
+        canBlendScan: () => Boolean(currentSession && scanBlendPlan(50).enabled),
+        setScanBlend: (pct) => applyScanBlend(pct),
+        openArtifact: (art) => openLightbox(art.url, art.label),
+        anyModalOpen: () => anyModalOpen(),
+      },
+    });
+    studioShellRef.init();
+    // Expose safe non-PII diagnostic handle for browser verification tests
+    window.__orbitscanStudio = {
+      shell: studioShellRef,
+      pins: pinManagerRef,
+      chat: agentChatRef,
+      scanViewport,
+      cadViewport,
+      rigCalWizard: rigCalWizardRef,
+      syncState: (patch) => studioShellRef.updateState(patch),
+    };
 
     boot();

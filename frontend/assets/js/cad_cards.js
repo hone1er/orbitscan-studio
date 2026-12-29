@@ -685,9 +685,14 @@ export function buildNextActionCardSpec(job, ctx = {}) {
   }
 }
 
+/** What each next-action card shows now: card element -> { key, head, job, spec, onAction }. */
+const renderedNextActionCards = new WeakMap();
+
 /**
  * Render the single mutually exclusive Calm Next-Action Card strictly with createElement + textContent.
  * Zero innerHTML. Preserves `resumeSlotEl` in-place when `showResumeSwitcher` is true.
+ * Status polls call this often. When nothing visible changed, the same elements stay in place, so a
+ * button is never swapped out under a finger and an opened "Technical Details" stays open.
  */
 export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAction = null, doc = document, ...ctx } = {}) {
   if (!cardEl) return null;
@@ -700,8 +705,19 @@ export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAc
   cardEl.style.borderLeftColor = spec.borderVar;
   cardEl.dataset.uiState = spec.uiState;
 
+  const key = JSON.stringify(spec);
+  const shown = renderedNextActionCards.get(cardEl);
+  const slotInPlace = !spec.showResumeSwitcher || !resumeSlotEl || resumeSlotEl.parentNode === cardEl;
+  if (shown && shown.key === key && slotInPlace && cardEl.firstElementChild === shown.head) {
+    Object.assign(shown, { job, spec, onAction });
+    if (resumeSlotEl) resumeSlotEl.hidden = !spec.showResumeSwitcher;
+    return spec;
+  }
+
   const head = doc.createElement("div");
   head.className = "cad-next-head";
+  // Buttons read the job from here, so a card that stays in place still acts on the newest one
+  const current = { key, head, job, spec, onAction };
 
   const headLeft = doc.createElement("div");
   headLeft.className = "cad-next-head-left";
@@ -756,7 +772,7 @@ export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAc
       btn.textContent = spec.primaryCta.label;
       if (spec.primaryCta.disabled) btn.disabled = true;
       btn.dataset.action = spec.primaryCta.id;
-      btn.addEventListener("click", () => onAction?.(spec.primaryCta.id, job, spec));
+      btn.addEventListener("click", () => current.onAction?.(current.spec.primaryCta.id, current.job, current.spec));
       actionsRow.appendChild(btn);
     }
     if (spec.secondaryCta) {
@@ -765,7 +781,7 @@ export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAc
       btn2.className = spec.secondaryCta.cls;
       btn2.textContent = spec.secondaryCta.label;
       btn2.dataset.action = spec.secondaryCta.id;
-      btn2.addEventListener("click", () => onAction?.(spec.secondaryCta.id, job, spec));
+      btn2.addEventListener("click", () => current.onAction?.(current.spec.secondaryCta.id, current.job, current.spec));
       actionsRow.appendChild(btn2);
     }
     children.push(actionsRow);
@@ -807,6 +823,7 @@ export function renderCadNextActionCard(cardEl, job, { resumeSlotEl = null, onAc
   children.push(details);
 
   cardEl.replaceChildren(...children);
+  renderedNextActionCards.set(cardEl, current);
   return spec;
 }
 

@@ -1073,6 +1073,10 @@ export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
   };
 }
 
+/** Camera and orbit target of a viewport that shows no model yet. */
+export const DEFAULT_CAMERA_POSITION = Object.freeze([140, 120, 140]);
+export const DEFAULT_CAMERA_TARGET = Object.freeze([0, 0, 0]);
+
 /** One orbitable STL viewport. Each instance owns its scene, mesh, caliper points, heatmap and GPU resources. */
 export function createOrbit3DViewport({
   containerId,
@@ -1151,6 +1155,7 @@ export function createOrbit3DViewport({
   let loadSeq = 0; // only the newest request may change the scene
   let unavailable = "";
   let pointerDownPos = null;
+  const frameListeners = new Set();
 
   const setStatus = (text) => {
     statusEl.textContent = unavailable || text;
@@ -1187,6 +1192,13 @@ export function createOrbit3DViewport({
     controls.update();
     onFrame?.();
     renderer.render(scene, camera);
+    for (const fn of frameListeners) {
+      try {
+        fn();
+      } catch {
+        // isolate frame subscribers from the render loop
+      }
+    }
   }
 
   function resize() {
@@ -1220,12 +1232,18 @@ export function createOrbit3DViewport({
     }
   }
 
-  function removeMesh() {
+  /** Take the model out of the scene without drawing: the caller adds the next model or renders itself. */
+  function detachMesh() {
     cancelCrossFade();
-    clearChanges();
+    detachChanges();
     if (activeMesh) removeFromScene(activeMesh);
     activeMesh = null;
     shownKey = null;
+  }
+
+  function removeMesh() {
+    detachMesh();
+    render();
   }
 
   function clearLiveMesh() {
@@ -1361,7 +1379,7 @@ export function createOrbit3DViewport({
     else updateSnapHint("Free surface", "b-muted");
   }
 
-  function clearChanges() {
+  function detachChanges() {
     changesSeq += 1;
     if (!changes) return;
     changes.group.removeFromParent();
@@ -1371,11 +1389,16 @@ export function createOrbit3DViewport({
     if (activeMesh && !heatmapMesh) activeMesh.visible = true;
   }
 
+  function clearChanges() {
+    detachChanges();
+    render();
+  }
+
   /**
    * Show an edited STL over the model it was made from: what was taken away in red, what was added in green.
    */
   async function showChanges(url) {
-    clearChanges();
+    detachChanges();
     const seq = changesSeq;
     const geom = await new STLLoader().loadAsync(cacheBustUrl(url));
     if (seq !== changesSeq || !activeMesh) {
@@ -1441,7 +1464,7 @@ export function createOrbit3DViewport({
     render();
   }
 
-  function clearScanGhost() {
+  function detachScanGhost() {
     scanGhostSeq += 1;
     if (scanGhostMesh) {
       removeFromScene(scanGhostMesh);
@@ -1449,18 +1472,29 @@ export function createOrbit3DViewport({
     }
   }
 
-  function clearHeatmap() {
-    clearScanGhost();
+  function clearScanGhost() {
+    detachScanGhost();
+    render();
+  }
+
+  function detachHeatmap() {
+    detachScanGhost();
     if (heatmapMesh) {
       removeFromScene(heatmapMesh);
       heatmapMesh = null;
     }
     heatmapData = null;
     sectionAxis = "off";
+    sectionFraction = 0.5;
+    sectionFlip = false;
     activeClipPlanes = [];
     if (renderer) renderer.localClippingEnabled = false;
     if (activeMesh && !changes) activeMesh.visible = true;
     onHeatmapHover?.(null);
+  }
+
+  function clearHeatmap() {
+    detachHeatmap();
     render();
   }
 
@@ -1522,13 +1556,13 @@ export function createOrbit3DViewport({
 
   async function setScanGhost(rawUrl, { opacity = 0.35, preTransform = null } = {}) {
     scanGhostOpacity = Math.max(0, Math.min(1, Number(opacity) || 0));
-    clearScanGhost();
+    detachScanGhost();
     if (!rawUrl || !scene || !THREE || !STLLoader) return false;
     const seq = ++scanGhostSeq;
     const path = new URL(rawUrl, location.origin).pathname;
     try {
       const { entry } = await fetchViewportMeshEntry(path, { force: false });
-      if (seq !== scanGhostSeq || !heatmapMesh) {
+      if (seq !== scanGhostSeq || !(heatmapMesh || activeMesh)) {
         return false;
       }
       const { geom } = buildGeometryFromCacheEntry(entry, THREE, STLLoader);
@@ -1757,7 +1791,7 @@ export function createOrbit3DViewport({
 
     scene = new THREE.Scene();
     camera = new THREE.PerspectiveCamera(42, 1, 0.5, 5000);
-    camera.position.set(140, 120, 140);
+    camera.position.set(...DEFAULT_CAMERA_POSITION);
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
 
@@ -1879,10 +1913,11 @@ export function createOrbit3DViewport({
           outgoingMesh = activeMesh;
           activeMesh = null;
           shownKey = null;
-          clearChanges();
+          detachChanges();
         } else {
-          removeMesh();
+          detachMesh();
         }
+        if (!heatmapMesh) detachScanGhost(); // it was placed over the previous model
         shownBox = box.clone();
         clearMeasurements();
         const size = [max.x - min.x, max.y - min.y, max.z - min.z];
@@ -1979,22 +2014,35 @@ export function createOrbit3DViewport({
       });
   }
 
+  function resetCamera() {
+    if (!camera || !controls) return;
+    camera.position.set(...DEFAULT_CAMERA_POSITION);
+    controls.target.set(...DEFAULT_CAMERA_TARGET);
+    controls.update();
+  }
+
+  /**
+   * Empty the viewport for another project: no model, preview, heatmap, ghost, live mesh or camera poses stay behind.
+   * Drawing comes last. A viewport on a hidden stage is not in the render loop, so an earlier frame would stay on it.
+   */
   function clear() {
-    loadSeq += 1;
+    loadSeq += 1; // answers that are still on their way are dropped
     cancelCrossFade();
     loadedKey = null;
     pendingLoad = null;
+    liveMeshLayer?.clear();
+    frustumLayer?.clear();
+    detachHeatmap();
+    detachMesh();
     shownBox = null;
     shownSize = null;
     stlToView = null;
-    clearLiveMesh();
-    clearCameraFrustums();
-    clearHeatmap();
-    removeMesh();
     clearMeasurements();
     setMeasureMode(false);
+    resetCamera();
     setStatus(emptyStatus);
     setEmpty(true);
+    render();
   }
 
   function startMeasuring() {
@@ -2023,19 +2071,86 @@ export function createOrbit3DViewport({
   });
   clearBtn.addEventListener("click", clearMeasurements);
 
+  function projectStlPoint(stlPt) {
+    if (!THREE || !camera || !renderer || !Array.isArray(stlPt) || stlPt.length < 3) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const v = new THREE.Vector3(Number(stlPt[0]) || 0, Number(stlPt[1]) || 0, Number(stlPt[2]) || 0);
+    if (Array.isArray(stlToView) && stlToView.length === 16) {
+      v.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
+    }
+    v.project(camera);
+    const visible = v.z >= -1 && v.z <= 1;
+    const x = (v.x * 0.5 + 0.5) * rect.width;
+    const y = (-v.y * 0.5 + 0.5) * rect.height;
+    return { x, y, z: v.z, visible, width: rect.width, height: rect.height };
+  }
+
+  function pickStlPoint(ev) {
+    const hit = pickAt(ev);
+    if (!hit) return null;
+    if (heatmapMesh && heatmapData) {
+      const sample = sampleHeatmapAtHit(hit);
+      if (sample) {
+        return {
+          stlPoint: sample.stlPoint,
+          viewPoint: [hit.point.x, hit.point.y, hit.point.z],
+          face: sample.face,
+          faceLabel: sample.faceLabel,
+          signedMm: sample.signedMm,
+        };
+      }
+    }
+    const stlPoint = viewToStlPoint(hit.point);
+    let stlNormal = [0, 0, 1];
+    if (hit.face?.normal) {
+      const nView = hit.face.normal.clone();
+      stlNormal = [nView.x, -nView.z, nView.y];
+      if (stlToView && THREE) {
+        const m = new THREE.Matrix4().fromArray(stlToView).invert();
+        const nm = new THREE.Matrix3().setFromMatrix4(m);
+        const nStl = nView.clone().applyMatrix3(nm).normalize();
+        stlNormal = [nStl.x, nStl.y, nStl.z];
+      }
+    }
+    const { face, label } = classifyFaceFromNormal(stlNormal);
+    return {
+      stlPoint,
+      viewPoint: [hit.point.x, hit.point.y, hit.point.z],
+      face,
+      faceLabel: label,
+      signedMm: null,
+    };
+  }
+
+  function addFrameListener(fn) {
+    if (typeof fn === "function") frameListeners.add(fn);
+    return () => frameListeners.delete(fn);
+  }
+
+  function removeFrameListener(fn) {
+    frameListeners.delete(fn);
+  }
+
   return {
     init,
     render,
     resize,
     load,
     clear,
+    removeMesh,
     setUnavailable,
     pickAt,
+    pickStlPoint,
+    projectStlPoint,
+    addFrameListener,
+    removeFrameListener,
     showChanges,
     clearChanges,
     setHeatmapData,
     setHeatmapTolerance,
     setScanGhost,
+    clearScanGhost,
     setScanGhostOpacity,
     setSectionPlane,
     clearHeatmap,
@@ -2053,6 +2168,8 @@ export function createOrbit3DViewport({
     addCameraFrustum,
     clearCameraFrustums,
     isHeatmapActive: () => Boolean(heatmapMesh),
+    hasScanGhost: () => Boolean(scanGhostMesh),
+    hasLiveMesh: () => Boolean(liveMeshLayer?.isVisible?.()),
     hasMesh: () => Boolean(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.()),
     canEdit: () => Boolean(renderer),
     shownKey: () => shownKey,

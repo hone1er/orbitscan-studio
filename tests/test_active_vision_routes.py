@@ -1406,13 +1406,16 @@ def test_active_vision_budget_increase_anytime_and_validation(
     for bad in (
         {},
         {"max_shots": 20, "add_shots": 6},
-        {"max_shots": 0},
+        {"max_shots": 20, "delta_shots": 4},
+        {"add_shots": 6, "delta_shots": -2},
         {"max_shots": -5},
         {"max_shots": True},
         {"add_shots": 0},
         {"add_shots": -2},
         {"add_shots": False},
         {"add_shots": "6"},
+        {"delta_shots": True},
+        {"delta_shots": "4"},
         {"max_shots": 20, "reset_counter": "yes"},
     ):
         r_bad = client.post(f"/api/sessions/{sid}/active-vision/budget", json=bad)
