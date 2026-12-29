@@ -3776,11 +3776,11 @@ def scan_part_frame(
     samples: int = 25000,
 ) -> Dict[str, Any]:
     """Recover canonical CAD part frame (+Z upright, X=0 bilateral symmetry) with optional confidence masking."""
-    _reject_symlink_and_ancestors(Path(mesh_path), field_name="mesh_path")
+    _reject_symlink_and_ancestors(Path(mesh_path).expanduser(), field_name="mesh_path")
     if out_path is not None:
-        _reject_symlink_and_ancestors(Path(out_path), field_name="out_path")
+        _reject_symlink_and_ancestors(Path(out_path).expanduser(), field_name="out_path")
     if confidence_json_path is not None:
-        _reject_symlink_and_ancestors(Path(confidence_json_path), field_name="confidence_json_path")
+        _reject_symlink_and_ancestors(Path(confidence_json_path).expanduser(), field_name="confidence_json_path")
     mod = _import_meshkit_module("meshkit.part_frame")
     return mod.find_part_frame(
         mesh_path,
@@ -3804,10 +3804,10 @@ def project_3d_grid(
     max_views: int = 4,
 ) -> Dict[str, Any]:
     """Render a labeled millimeter coordinate grid and optional named 3D probe points onto calibrated photos."""
-    _reject_symlink_and_ancestors(Path(mesh_path), field_name="mesh_path")
-    _reject_symlink_and_ancestors(Path(out_png), field_name="out_png")
+    _reject_symlink_and_ancestors(Path(mesh_path).expanduser(), field_name="mesh_path")
+    _reject_symlink_and_ancestors(Path(out_png).expanduser(), field_name="out_png")
     if session_dir is not None:
-        _reject_symlink_and_ancestors(Path(session_dir), field_name="session_dir")
+        _reject_symlink_and_ancestors(Path(session_dir).expanduser(), field_name="session_dir")
     mod = _import_meshkit_module("meshkit.photo_grid")
     return mod.project_3d_grid_on_photos(
         mesh_path,

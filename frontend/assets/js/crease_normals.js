@@ -192,6 +192,9 @@ export function buildCreasedGeometryData({
   const outPosList = [];
   const outNormList = [];
   const outColorList = hasColors ? [] : null;
+  const MAX_SMOOTH_VALENCE = 256;
+  const visited = new Uint8Array(MAX_SMOOTH_VALENCE);
+  const queue = new Int32Array(MAX_SMOOTH_VALENCE);
   let outVertCount = 0;
   let splitCount = 0;
 
@@ -209,16 +212,67 @@ export function buildCreasedGeometryData({
     const cg = hasColors ? srcColors[vo + 1] : 0;
     const cb = hasColors ? srcColors[vo + 2] : 0;
 
-    const visited = new Uint8Array(deg);
+    // Guard pathological high-valence fan vertices against O(deg^2) BFS stalls.
+    if (deg > MAX_SMOOTH_VALENCE) {
+      let ax = 0;
+      let ay = 0;
+      let az = 0;
+      let ux = 0;
+      let uy = 0;
+      let uz = 0;
+      for (let i = 0; i < deg; i += 1) {
+        const curFace = Math.floor(incidentCorners[start + i] / 3);
+        const cfo = curFace * 3;
+        ax += faceAreaNormals[cfo];
+        ay += faceAreaNormals[cfo + 1];
+        az += faceAreaNormals[cfo + 2];
+        ux += faceUnitNormals[cfo];
+        uy += faceUnitNormals[cfo + 1];
+        uz += faceUnitNormals[cfo + 2];
+      }
+      let nx = ax;
+      let ny = ay;
+      let nz = az;
+      let nLen = Math.hypot(nx, ny, nz);
+      if (nLen <= 1e-12) {
+        nx = ux;
+        ny = uy;
+        nz = uz;
+        nLen = Math.hypot(nx, ny, nz);
+      }
+      if (nLen > 1e-12) {
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+      } else {
+        nx = 0;
+        ny = 0;
+        nz = 1;
+      }
+      const outVid = outVertCount;
+      outVertCount += 1;
+      outPosList.push(px, py, pz);
+      outNormList.push(nx, ny, nz);
+      if (hasColors) {
+        outColorList.push(cr, cg, cb);
+      }
+      for (let i = 0; i < deg; i += 1) {
+        outIndices[incidentCorners[start + i]] = outVid;
+      }
+      continue;
+    }
+
+    visited.fill(0, 0, deg);
     let groupsForVertex = 0;
 
     for (let i = 0; i < deg; i += 1) {
       if (visited[i]) continue;
       groupsForVertex += 1;
 
-      const queue = [i];
+      queue[0] = i;
       visited[i] = 1;
       let qHead = 0;
+      let qTail = 1;
       let ax = 0;
       let ay = 0;
       let az = 0;
@@ -226,7 +280,7 @@ export function buildCreasedGeometryData({
       let uy = 0;
       let uz = 0;
 
-      while (qHead < queue.length) {
+      while (qHead < qTail) {
         const curLocal = queue[qHead++];
         const curCorner = incidentCorners[start + curLocal];
         const curFace = Math.floor(curCorner / 3);
@@ -253,7 +307,7 @@ export function buildCreasedGeometryData({
             fnz * faceUnitNormals[nfo + 2];
           if (dot >= cosThresh) {
             visited[j] = 1;
-            queue.push(j);
+            queue[qTail++] = j;
           }
         }
       }
@@ -286,7 +340,7 @@ export function buildCreasedGeometryData({
         outColorList.push(cr, cg, cb);
       }
 
-      for (let q = 0; q < queue.length; q += 1) {
+      for (let q = 0; q < qTail; q += 1) {
         const corner = incidentCorners[start + queue[q]];
         outIndices[corner] = outVid;
       }

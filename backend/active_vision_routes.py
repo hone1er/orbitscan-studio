@@ -589,7 +589,7 @@ def _convert_heif_to_sibling_jpg(src_path: Path, closeups_dir: Path, stem: str) 
         with Image.open(safe_src) as im:
             rgb = ImageOps.exif_transpose(im).convert("RGB")
             rgb.save(tmp_pil, format="JPEG", quality=92)
-        if tmp_pil.is_file() and tmp_pil.stat().st_size > 0:
+        if tmp_pil.is_file() and not tmp_pil.is_symlink() and tmp_pil.stat().st_size > 0:
             os.replace(tmp_pil, jpg_target)
             return jpg_target
     except Exception as exc:
@@ -619,7 +619,7 @@ def _convert_heif_to_sibling_jpg(src_path: Path, closeups_dir: Path, stem: str) 
                 check=False,
                 start_new_session=True,
             )
-            if proc.returncode == 0 and tmp_sips.is_file() and tmp_sips.stat().st_size > 0:
+            if proc.returncode == 0 and tmp_sips.is_file() and not tmp_sips.is_symlink() and tmp_sips.stat().st_size > 0:
                 os.replace(tmp_sips, jpg_target)
                 return jpg_target
         except Exception as exc:

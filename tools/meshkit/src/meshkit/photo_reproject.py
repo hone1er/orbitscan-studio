@@ -31,6 +31,7 @@ _SHEET_HEADER_H = 44
 _PANEL_PAD = 10
 _SCORE_MAX_DIM = 1600
 _MAX_SESSION_JSON_BYTES = 16 * 1024 * 1024
+_MAX_VIEWS_LIMIT = 24
 _GRABCUT_MAX_DIM = 480
 _PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".bmp"})
 _HEIF_EXTS = frozenset({".heic", ".heif"})
@@ -118,6 +119,17 @@ def _reject_symlink(path: Path, label: str) -> None:
         raise ValueError(f"Refusing symlink for {label}: {path}")
 
 
+def _reject_symlink_ancestors(path: Path, label: str) -> None:
+    """Reject symlinked parent and non-root ancestor directories prior to mkdir/resolve."""
+    for anc in path.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        # Allow macOS top-level OS symlinks (/var -> private/var, /tmp -> private/tmp)
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        _reject_symlink(anc, f"{label} ancestor")
+
+
 def _validate_child_path(root_dir: Path, raw_rel: str, label: str) -> Path:
     """Validate a relative path under `root_dir`, rejecting traversal and symlinks along the chain."""
     rel_str = str(raw_rel).strip()
@@ -142,7 +154,7 @@ def _validate_child_path(root_dir: Path, raw_rel: str, label: str) -> Path:
 def _atomic_write_bytes(target: Path, data: bytes, label: str) -> Path:
     """Atomically write bytes to `target` using a same-directory temp file and `os.replace`."""
     _reject_symlink(target, label)
-    _reject_symlink(target.parent, f"{label}.parent")
+    _reject_symlink_ancestors(target, label)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -167,7 +179,7 @@ def _atomic_write_bytes(target: Path, data: bytes, label: str) -> Path:
 def _atomic_save_png(img: Image.Image, target: Path) -> Path:
     """Atomically save a PIL image as PNG to `target`."""
     _reject_symlink(target, "out_png")
-    _reject_symlink(target.parent, "out_png.parent")
+    _reject_symlink_ancestors(target, "out_png")
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -389,8 +401,9 @@ def _resolve_photo_entries_explicit(
         raw_path = raw.get("photo_path") or raw.get("path") or raw.get("image_path")
         if not raw_path:
             raise ValueError(f"photo_entries[{idx}] is missing 'photo_path'.")
-        p = Path(str(raw_path))
+        p = Path(str(raw_path)).expanduser()
         _reject_symlink(p, f"photo_entries[{idx}].photo_path")
+        _reject_symlink_ancestors(p, f"photo_entries[{idx}].photo_path")
         if not p.is_file():
             raise FileNotFoundError(f"Photo not found: {p}")
         if p.suffix.lower() in _HEIF_EXTS and not _ensure_heif_opener():
@@ -415,8 +428,9 @@ def _resolve_photo_entries_explicit(
 
         mask_path: Path | None = None
         if raw.get("mask_path"):
-            mp = Path(str(raw["mask_path"]))
+            mp = Path(str(raw["mask_path"])).expanduser()
             _reject_symlink(mp, f"photo_entries[{idx}].mask_path")
+            _reject_symlink_ancestors(mp, f"photo_entries[{idx}].mask_path")
             if mp.is_file():
                 mask_path = mp
 
@@ -1055,23 +1069,19 @@ def _select_roi_components(fg_roi: np.ndarray, cad_roi: np.ndarray) -> np.ndarra
     labeled, n_comp = ndimage.label(cleaned)
     if n_comp == 0:
         return None
-    keep = np.zeros_like(cleaned)
+    counts = np.bincount(labeled.ravel())
+    counts[0] = 0
     overlap_zone = ndimage.binary_dilation(cad_roi, iterations=max(6, min(roi_h, roi_w) // 12))
-    largest_comp: np.ndarray | None = None
-    largest_area = 0
-    for comp_id in range(1, n_comp + 1):
-        comp = labeled == comp_id
-        area = int(np.count_nonzero(comp))
-        if area < 25:
-            continue
-        if area > largest_area:
-            largest_area = area
-            largest_comp = comp
-        if np.any(comp & overlap_zone):
-            keep |= comp
-
-    if int(np.count_nonzero(keep)) < 25 and largest_comp is not None:
-        keep = largest_comp
+    overlap_ids = np.unique(labeled[overlap_zone])
+    valid_overlap_ids = overlap_ids[(overlap_ids > 0) & (counts[overlap_ids] >= 25)]
+    if valid_overlap_ids.size > 0:
+        keep = np.isin(labeled, valid_overlap_ids)
+    else:
+        largest_id = int(np.argmax(counts))
+        if largest_id > 0 and int(counts[largest_id]) >= 25:
+            keep = labeled == largest_id
+        else:
+            return None
     if int(np.count_nonzero(keep)) < 25:
         return None
     return keep
@@ -1463,23 +1473,25 @@ def reproject_cad_on_photos(
     out_json:
         Optional path to atomically write the structured JSON report.
     """
-    if int(max_views) < 1:
-        raise ValueError(f"max_views must be >= 1, got {max_views}")
+    if int(max_views) < 1 or int(max_views) > _MAX_VIEWS_LIMIT:
+        raise ValueError(f"max_views must be between 1 and {_MAX_VIEWS_LIMIT}, got {max_views}")
 
-    cad_path = Path(cad_mesh_path)
-    out_png_path = Path(out_png)
-    out_json_path = Path(out_json) if out_json is not None else None
-    sess_path = Path(session_dir) if session_dir is not None else None
+    cad_path = Path(cad_mesh_path).expanduser()
+    out_png_path = Path(out_png).expanduser()
+    out_json_path = Path(out_json).expanduser() if out_json is not None else None
+    sess_path = Path(session_dir).expanduser() if session_dir is not None else None
 
-    # Pre-resolve symlink checks on all caller-supplied paths (and output parent dirs before mkdir)
+    # Pre-resolve symlink checks on all caller-supplied paths and non-root ancestors before mkdir/open
     _reject_symlink(cad_path, "cad_mesh_path")
+    _reject_symlink_ancestors(cad_path, "cad_mesh_path")
     _reject_symlink(out_png_path, "out_png")
-    _reject_symlink(out_png_path.parent, "out_png.parent")
+    _reject_symlink_ancestors(out_png_path, "out_png")
     if out_json_path is not None:
         _reject_symlink(out_json_path, "out_json")
-        _reject_symlink(out_json_path.parent, "out_json.parent")
+        _reject_symlink_ancestors(out_json_path, "out_json")
     if sess_path is not None:
         _reject_symlink(sess_path, "session_dir")
+        _reject_symlink_ancestors(sess_path, "session_dir")
 
     if not cad_path.is_file():
         raise FileNotFoundError(f"CAD mesh not found: {cad_path}")

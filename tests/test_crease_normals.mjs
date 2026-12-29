@@ -239,4 +239,38 @@ describe("crease_normals.js", () => {
     assert.equal(attrs.color.count, 24);
     assert.equal(fakeGeom.index.count, 36);
   });
+
+  it("handles high-valence fan vertices (> 256 incident faces) in O(deg) without stalling", () => {
+    const fanCount = 300;
+    const positions = new Float32Array((fanCount + 1) * 3);
+    // Apex at (0, 0, 1)
+    positions[0] = 0;
+    positions[1] = 0;
+    positions[2] = 1;
+    for (let i = 0; i < fanCount; i += 1) {
+      const a = (i / fanCount) * Math.PI * 2;
+      const o = (i + 1) * 3;
+      positions[o] = Math.cos(a);
+      positions[o + 1] = Math.sin(a);
+      positions[o + 2] = 0;
+    }
+    const indices = new Uint32Array(fanCount * 3);
+    for (let i = 0; i < fanCount; i += 1) {
+      const o = i * 3;
+      indices[o] = 0;
+      indices[o + 1] = 1 + i;
+      indices[o + 2] = 1 + ((i + 1) % fanCount);
+    }
+
+    const t0 = Date.now();
+    const out = buildCreasedGeometryData({ positions, indices, creaseAngleDeg: 35 });
+    const dtMs = Date.now() - t0;
+    assert.ok(dtMs < 1000, `Expected fast O(deg) fallback, took ${dtMs} ms`);
+    assert.equal(out.faceCount, fanCount);
+    // Apex normal points cleanly along +Z (0, 0, 1)
+    const apexIdx = out.indices[0];
+    assert.ok(Math.abs(out.normals[apexIdx * 3 + 0]) < 1e-4);
+    assert.ok(Math.abs(out.normals[apexIdx * 3 + 1]) < 1e-4);
+    assert.ok(Math.abs(out.normals[apexIdx * 3 + 2] - 1.0) < 1e-4);
+  });
 });

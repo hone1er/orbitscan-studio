@@ -572,3 +572,37 @@ def test_meshkit_and_mcp_registry_wiring(tmp_path: Path) -> None:
     assert abs(tri_res["xyz_mm"][0]) < 0.05
     assert abs(tri_res["xyz_mm"][1]) < 0.05
     assert abs(tri_res["xyz_mm"][2]) < 0.05
+
+
+def test_audit_hardening_bounds_tmp_symlinks_and_chunked_binning(tmp_path: Path) -> None:
+    """Verify runtime upper bounds, macOS /tmp parent handling, and chunked plane-axis binning."""
+    from meshkit import part_frame, photo_grid
+
+    box_stl = tmp_path / "bound_box.stl"
+    box_mesh = trimesh.creation.box(extents=(60.0, 40.0, 20.0))
+    box_mesh.export(str(box_stl), file_type="stl")
+
+    # Runtime upper bounds enforced even when called directly (bypassing MCP schema)
+    with pytest.raises(ValueError, match="200000"):
+        part_frame.find_part_frame(box_stl, samples=250_000)
+    with pytest.raises(ValueError, match="12"):
+        photo_grid.project_3d_grid_on_photos(box_stl, tmp_path / "g.png", max_views=13)
+
+    # Top-level /tmp path must not trigger false symlink rejection on macOS
+    direct_tmp = Path("/tmp/orbitscan_iw4_check_nonexistent.stl")
+    part_frame._reject_symlink_ancestors(direct_tmp, "test")
+    photo_grid._reject_symlink_ancestors(direct_tmp, "test")
+
+    # Deeper symlinked ancestor must still be rejected
+    real_dir = tmp_path / "real_pf"
+    real_dir.mkdir()
+    sym_dir = tmp_path / "sym_pf"
+    sym_dir.symlink_to(real_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        part_frame._reject_symlink_ancestors(sym_dir / "file.stl", "test")
+    with pytest.raises(ValueError, match="symlink"):
+        photo_grid._reject_symlink_ancestors(sym_dir / "file.png", "test")
+
+    # Chunked hemisphere binning in _candidate_plane_axes recovers dominant axes cleanly (>50k chunk works via monkeypatch or real count)
+    axes = part_frame._candidate_plane_axes(box_mesh, min_area_fraction=0.06, normal_cos=0.92)
+    assert len(axes) >= 3

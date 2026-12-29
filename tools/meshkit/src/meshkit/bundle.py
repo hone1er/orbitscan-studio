@@ -110,11 +110,23 @@ def _discover_verification_mcp_context(output_dir: Path) -> dict[str, Any]:
                 if _SAFE_SESSION_ID_RE.fullmatch(raw_sid):
                     session_id = raw_sid
                 active_vision_armed = sess_data.get("active_vision_armed") is True
-                raw_used = sess_data.get("active_vision_cad_shots_used")
-                if not (isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used >= 0):
-                    raw_used = sess_data.get("active_vision_shots_used")
-                if isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used >= 0:
-                    shots_used = raw_used
+                raw_cad = sess_data.get("active_vision_cad_shots_used")
+                raw_nbv = sess_data.get("active_vision_nbv_shots_used")
+                raw_legacy = sess_data.get("active_vision_shots_used")
+                cad_ok = raw_cad if isinstance(raw_cad, int) and not isinstance(raw_cad, bool) and raw_cad >= 0 else None
+                nbv_ok = raw_nbv if isinstance(raw_nbv, int) and not isinstance(raw_nbv, bool) and raw_nbv >= 0 else None
+                leg_ok = (
+                    raw_legacy
+                    if isinstance(raw_legacy, int) and not isinstance(raw_legacy, bool) and raw_legacy >= 0
+                    else None
+                )
+                if cad_ok is not None or nbv_ok is not None:
+                    cad_base = cad_ok or 0
+                    nbv_base = nbv_ok or 0
+                    legacy_extra = max(0, (leg_ok or 0) - (cad_base + nbv_base))
+                    shots_used = cad_base + legacy_extra
+                elif leg_ok is not None:
+                    shots_used = leg_ok
                 raw_max = sess_data.get("active_vision_max_shots")
                 explicit = bool(sess_data.get("active_vision_max_shots_explicit", False))
                 if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1:

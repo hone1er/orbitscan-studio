@@ -824,3 +824,54 @@ def test_active_vision_cad_inspect_jpg_conversion_and_camera_pose_metadata(
     assert meta_heic["jpg_filename"] == b_heic["jpg_filename"]
     assert meta_heic["jpg_saved_path"] == b_heic["jpg_saved_path"]
     assert meta_heic["camera_pose"] == cp
+
+
+def test_audit_hardening_ancestors_max_views_and_legacy_delta(tmp_path: Path) -> None:
+    """Verify ancestor symlink rejection, max_views upper bound, and legacy-delta review packet shots."""
+    from meshkit import bundle, photo_reproject, tools as mk_tools
+
+    # 1. tools._load_json_arg rejects deeper symlinked ancestor directories
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    real_json = real_dir / "data.json"
+    real_json.write_text("{}", encoding="utf-8")
+    sym_parent = tmp_path / "sym_parent"
+    sym_parent.symlink_to(real_dir)
+    with pytest.raises(ValueError, match="symlink ancestor"):
+        mk_tools._load_json_arg(str(sym_parent / "data.json"), "photos_json")
+
+    # 2. photo_reproject enforces max_views <= 24 and rejects deeper symlinked ancestors
+    cad_stl = tmp_path / "cad.stl"
+    trimesh.creation.box(extents=(20.0, 20.0, 20.0)).export(str(cad_stl), file_type="stl")
+    photo_p = real_dir / "view.png"
+    Image.new("RGB", (64, 64), (120, 120, 120)).save(photo_p)
+    entry = {"photo_path": str(photo_p), "K": [[60, 0, 32], [0, 60, 32], [0, 0, 1]], "R": np.eye(3).tolist(), "t": [0, 0, 80]}
+
+    with pytest.raises(ValueError, match="24"):
+        photo_reproject.reproject_cad_on_photos(cad_stl, tmp_path / "out.png", photo_entries=[entry], max_views=25)
+
+    with pytest.raises(ValueError, match="ancestor"):
+        photo_reproject.reproject_cad_on_photos(cad_stl, sym_parent / "nested" / "out.png", photo_entries=[entry])
+
+    bad_entry = {**entry, "photo_path": str(sym_parent / "view.png")}
+    with pytest.raises(ValueError, match="ancestor"):
+        photo_reproject.reproject_cad_on_photos(cad_stl, tmp_path / "ok_out.png", photo_entries=[bad_entry])
+
+    # 3. bundle._discover_verification_mcp_context includes unattributed legacy delta
+    sess_dir = tmp_path / "session_partial"
+    job_dir = sess_dir / "cad_job" / "job_1"
+    job_dir.mkdir(parents=True)
+    (sess_dir / "session.json").write_text(
+        json.dumps(
+            {
+                "id": "session_partial",
+                "active_vision_armed": True,
+                "active_vision_cad_shots_used": 2,
+                "active_vision_nbv_shots_used": 1,
+                "active_vision_shots_used": 5,
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx = bundle._discover_verification_mcp_context(job_dir)
+    assert ctx["shots_used"] == 4

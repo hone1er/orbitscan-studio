@@ -41,6 +41,9 @@ _ALLOWED_MESH_EXPORT_EXTS = frozenset({".stl", ".3mf", ".obj", ".ply"})
 # ---------------------------------------------------------------------------
 
 
+_MAX_SAMPLES_LIMIT = 200_000
+
+
 def _reject_symlink(path: Path, label: str = "path") -> None:
     if path.is_symlink():
         raise ValueError(f"Refusing symlink for {label}: {path.name}")
@@ -48,9 +51,6 @@ def _reject_symlink(path: Path, label: str = "path") -> None:
 
 def _reject_symlink_ancestors(path: Path, label: str = "path") -> None:
     """Reject symlinked parent and non-root ancestor directories prior to mkdir/resolve."""
-    parent = path.parent
-    if parent != path and parent != Path("."):
-        _reject_symlink(parent, label=f"{label} parent")
     for anc in path.parents:
         if anc == Path(".") or anc == anc.parent:
             continue
@@ -262,11 +262,16 @@ def _candidate_plane_axes(
 
     raw_candidates: list[tuple[float, np.ndarray]] = []
 
-    # 1) Hemisphere normal binning (handles arbitrary orientations uniformly)
+    # 1) Hemisphere normal binning (chunked to bound peak memory on large meshes)
     hemi = _fibonacci_hemisphere(160)
-    dots = np.abs(fn @ hemi.T)  # (F, 160)
-    best_bin = np.argmax(dots, axis=1)
-    bin_areas = np.bincount(best_bin, weights=fa, minlength=len(hemi))
+    hemi_t = hemi.T
+    bin_areas = np.zeros(len(hemi), dtype=np.float64)
+    chunk_size = 50_000
+    for start in range(0, len(fn), chunk_size):
+        end = min(start + chunk_size, len(fn))
+        dots_chunk = np.abs(fn[start:end] @ hemi_t)
+        best_chunk = np.argmax(dots_chunk, axis=1)
+        bin_areas += np.bincount(best_chunk, weights=fa[start:end], minlength=len(hemi))
     top_bins = np.argsort(-bin_areas)[:16]
     for b in top_bins:
         if bin_areas[b] < max(0.015, min_area_fraction * 0.25) * total_area:
@@ -1058,8 +1063,8 @@ def find_part_frame(
     if not math.isfinite(frac) or not (0.05 <= frac <= 1.0):
         raise ValueError(f"upper_z_fraction must be in [0.05, 1.0], got {upper_z_fraction}")
     n_samples = int(samples)
-    if n_samples < 100:
-        raise ValueError(f"samples must be >= 100, got {samples}")
+    if n_samples < 100 or n_samples > _MAX_SAMPLES_LIMIT:
+        raise ValueError(f"samples must be between 100 and {_MAX_SAMPLES_LIMIT}, got {samples}")
 
     mesh = _load_mesh_safe(path_or_mesh, label="path_or_mesh")
     if out_path is not None:

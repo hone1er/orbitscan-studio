@@ -19,6 +19,7 @@ from meshkit.io_utils import load_trimesh, to_json_safe
 from meshkit.photo_reproject import (
     _camera_angles_deg,
     _clip_line_2d_liang_barsky,
+    _ensure_heif_opener,
     _extract_k_and_dist_from_mapping,
     _extract_rt_from_mapping,
     _project_cam_points_2d,
@@ -33,6 +34,7 @@ __all__ = [
 ]
 
 _MAX_JSON_BYTES = 16 * 1024 * 1024
+_MAX_VIEWS_LIMIT = 12
 _NEAR_PLANE_MM = 1.0
 _PANEL_W = 960
 _PANEL_H = 720
@@ -66,9 +68,6 @@ def _reject_symlink(path: Path, label: str = "path") -> None:
 
 def _reject_symlink_ancestors(path: Path, label: str = "path") -> None:
     """Reject symlinked parent and non-root ancestor directories prior to mkdir/resolve."""
-    parent = path.parent
-    if parent != path and parent != Path("."):
-        _reject_symlink(parent, label=f"{label} parent")
     for anc in path.parents:
         if anc == Path(".") or anc == anc.parent:
             continue
@@ -857,8 +856,8 @@ def project_3d_grid_on_photos(
     offset_mm = float(plane_offset_mm)
     if not math.isfinite(offset_mm):
         raise ValueError(f"plane_offset_mm must be finite, got {plane_offset_mm}")
-    if int(max_views) < 1:
-        raise ValueError(f"max_views must be >= 1, got {max_views}")
+    if int(max_views) < 1 or int(max_views) > _MAX_VIEWS_LIMIT:
+        raise ValueError(f"max_views must be between 1 and {_MAX_VIEWS_LIMIT}, got {max_views}")
 
     m_path = Path(mesh_path).expanduser()
     out_png_path = Path(out_png).expanduser()
@@ -926,6 +925,8 @@ def project_3d_grid_on_photos(
     for idx, cfg in enumerate(views_cfg):
         photo_p: Path = cfg["photo_path"]
         _reject_symlink(photo_p, label=f"view[{idx}].photo_path")
+        if photo_p.suffix.lower() in _HEIC_EXTS and not _ensure_heif_opener():
+            raise ValueError(f"HEIF photo requires pillow_heif (or a recon_input JPEG): {photo_p.name}")
         with Image.open(photo_p) as im:
             photo_rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
         img_h, img_w = photo_rgb.shape[:2]

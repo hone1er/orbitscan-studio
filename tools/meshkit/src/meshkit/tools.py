@@ -442,9 +442,17 @@ def _load_json_arg(raw: str, label: str) -> Any:
         if len(text.encode("utf-8")) > _MAX_JSON_ARG_BYTES:
             raise ValueError(f"{label} exceeds 16 MiB limit.")
         return json.loads(text)
-    p = Path(text)
+    p = Path(text).expanduser()
     if p.is_symlink():
         raise ValueError(f"Refusing symlink for {label}: {p}")
+    for anc in p.parents:
+        if anc == Path(".") or anc == anc.parent:
+            continue
+        # Allow macOS top-level OS symlinks (/var -> private/var, /tmp -> private/tmp)
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            continue
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlink ancestor for {label}: {anc}")
     if not p.is_file():
         raise FileNotFoundError(f"JSON file not found for {label}: {p}")
     if p.stat().st_size > _MAX_JSON_ARG_BYTES:
