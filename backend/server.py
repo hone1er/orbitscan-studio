@@ -79,6 +79,11 @@ from backend.cad_agent import (
     router as cad_agent_router,
     set_ws_broadcaster,
 )
+from backend.cad_agent.prompts import (
+    CAD_CONTEXT_FEATURE_FLAGS,
+    CAD_CONTEXT_REBUILD_GOALS,
+    _normalize_cad_context,
+)
 from backend.auth_matrix import (
     MASTER_ONLY_DENIED_DETAIL,
     PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL,
@@ -3886,6 +3891,48 @@ def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, iv))
 
 
+_CAD_CONTEXT_KEY_ALIASES: Dict[str, str] = {
+    "goal": "rebuild_goal",
+    "purpose": "part_function",
+    "caliper_dims": "critical_measurements",
+}
+
+
+def _coerce_cad_context(raw_ctx: Any, *, strict: bool = False) -> Optional[Dict[str, Any]]:
+    """Map alias keys (`goal`, `purpose`, `caliper_dims`) to canonical cad_context keys and validate."""
+    if raw_ctx is None:
+        return None
+    if not isinstance(raw_ctx, dict):
+        if strict:
+            raise ValueError("cad_context must be a JSON object")
+        return None
+    mapped: Dict[str, Any] = {}
+    for k, v in raw_ctx.items():
+        if not isinstance(k, str):
+            if strict:
+                raise ValueError("cad_context keys must be strings")
+            return None
+        canon = _CAD_CONTEXT_KEY_ALIASES.get(k, k)
+        if k in _CAD_CONTEXT_KEY_ALIASES and canon in mapped:
+            continue
+        mapped[canon] = v
+    try:
+        return _normalize_cad_context(mapped)
+    except ValueError:
+        if strict:
+            raise
+        return None
+
+
+def _sanitize_preflight_confirmed_at(raw: Any) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    cleaned = "".join(ch for ch in raw if ord(ch) >= 32 and ord(ch) != 127).strip()
+    if not cleaned:
+        return None
+    return cleaned[:40]
+
+
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
@@ -3895,6 +3942,14 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
     if recon_detail not in _AUTOPILOT_RECON_DETAILS:
         recon_detail = "full"
+    cad_context = _coerce_cad_context(raw.get("cad_context"), strict=False)
+    raw_cad_goal = raw.get("cad_goal")
+    if isinstance(raw_cad_goal, str) and raw_cad_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
+        cad_goal = raw_cad_goal.strip()
+    elif isinstance(cad_context, dict) and cad_context.get("rebuild_goal") in CAD_CONTEXT_REBUILD_GOALS:
+        cad_goal = str(cad_context["rebuild_goal"])
+    else:
+        cad_goal = "exact_replica"
     return {
         "enabled": raw.get("enabled") is True,
         "extension_id": str(raw.get("extension_id") or "").strip(),
@@ -3909,7 +3964,11 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "clean_mesh": raw.get("clean_mesh") is not False,
         "auto_cad": raw.get("auto_cad") is True,
         "cad_include_scan_photos": raw.get("cad_include_scan_photos") is True,
+        "cad_scan_photo_count": _clamp_int(raw.get("cad_scan_photo_count"), 8, 4, 16),
         "cad_require_review": raw.get("cad_require_review") is not False,
+        "cad_goal": cad_goal,
+        "cad_context": cad_context,
+        "preflight_confirmed_at": _sanitize_preflight_confirmed_at(raw.get("preflight_confirmed_at")),
         "quiet_until_final": raw.get("quiet_until_final") is True,
         "scan_recipe": scan_recipe,
         "recon_detail": recon_detail,
@@ -4065,15 +4124,75 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail="printer_scale_factor must be a number") from exc
     if not (0.8 <= printer_scale_factor <= 1.2):
         printer_scale_factor = 1.0
-    auto_pipeline = _normalize_auto_pipeline(payload.get("auto_pipeline"))
+
+    prefs = _load_workflow_prefs()
+    raw_ap = payload.get("auto_pipeline") if isinstance(payload.get("auto_pipeline"), dict) else {}
+    has_ext_or_pipe = bool(
+        str(raw_ap.get("pipeline_id") or "").strip()
+        or str(raw_ap.get("extension_id") or "").strip()
+    )
+    seeded_ap: Dict[str, Any] = {
+        "enabled": prefs["default_autopilot_enabled"],
+        "ai_nbv_infill": prefs["default_autopilot_nbv_infill"],
+        "material": prefs["default_material"],
+        "cad_goal": prefs["default_cad_goal"],
+        "cad_include_scan_photos": prefs["default_cad_include_scan_photos"],
+        "cad_scan_photo_count": prefs["default_cad_scan_photo_count"],
+        "cad_require_review": prefs["require_independent_review"],
+        "preflight_confirmed_at": None,
+        "cad_context": {
+            "rebuild_goal": prefs["default_cad_goal"],
+            "feature_flags": list(prefs["default_cad_feature_flags"]),
+            "critical_measurements": [],
+            "part_function": "",
+        },
+    }
+    if "auto_cad" not in raw_ap and not has_ext_or_pipe:
+        seeded_ap["auto_cad"] = prefs["default_autopilot_auto_cad"]
+    if "cad_context" in raw_ap and "cad_goal" not in raw_ap:
+        explicit_ctx = _coerce_cad_context(raw_ap.get("cad_context"), strict=False)
+        if explicit_ctx and explicit_ctx.get("rebuild_goal"):
+            seeded_ap["cad_goal"] = explicit_ctx["rebuild_goal"]
+    elif "cad_goal" in raw_ap and "cad_context" not in raw_ap:
+        raw_goal = raw_ap.get("cad_goal")
+        if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
+            seeded_ap["cad_context"]["rebuild_goal"] = raw_goal.strip()
+
+    merged_ap = {**seeded_ap, **raw_ap}
+    auto_pipeline = _normalize_auto_pipeline(merged_ap)
+
+    raw_sm = payload.get("surface_mode")
+    surface_mode = (
+        raw_sm.strip().lower()
+        if isinstance(raw_sm, str) and raw_sm.strip().lower() in _SURFACE_MODES
+        else prefs["default_surface_mode"]
+    )
+    raw_cp = payload.get("capture_profile")
+    capture_profile = (
+        raw_cp.strip().lower()
+        if isinstance(raw_cp, str) and raw_cp.strip().lower() in _CAPTURE_PROFILES
+        else prefs["default_capture_profile"]
+    )
+    raw_last_ctx = payload.get("last_cad_context")
+    last_cad_context = (
+        _coerce_cad_context(raw_last_ctx, strict=False)
+        if raw_last_ctx is not None
+        else auto_pipeline["cad_context"]
+    )
+    if last_cad_context is None:
+        last_cad_context = auto_pipeline["cad_context"]
+
     return {
         "id": session_id,
         "name": name,
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "mat_preset": mat_preset,
         "capture_mode": capture_mode,
+        "surface_mode": surface_mode,
+        "capture_profile": capture_profile,
         "printer_scale_factor": printer_scale_factor,
         "auto_pipeline": auto_pipeline,
+        "last_cad_context": last_cad_context,
         "autopilot_result": None,
         "pair_counter": 0,
         "frames": [],
@@ -4369,10 +4488,50 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
             if measured > 10.0:
                 # If the printed 100mm bar measures 99.6mm, true physical coords are 0.996 * nominal
                 data["printer_scale_factor"] = round(measured / preset.caliper_bar_mm, 5)
+        if "surface_mode" in payload:
+            raw_sm = payload["surface_mode"]
+            if not isinstance(raw_sm, str) or raw_sm.strip().lower() not in _SURFACE_MODES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"surface_mode must be one of: {', '.join(sorted(_SURFACE_MODES))}",
+                )
+            data["surface_mode"] = raw_sm.strip().lower()
+        if "capture_profile" in payload:
+            raw_cp = payload["capture_profile"]
+            if not isinstance(raw_cp, str) or raw_cp.strip().lower() not in _CAPTURE_PROFILES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"capture_profile must be one of: {', '.join(sorted(_CAPTURE_PROFILES))}",
+                )
+            data["capture_profile"] = raw_cp.strip().lower()
         if "auto_pipeline" in payload and isinstance(payload["auto_pipeline"], dict):
+            ap_update = dict(payload["auto_pipeline"])
+            cad_ctx_provided = "cad_context" in ap_update
+            if cad_ctx_provided and ap_update["cad_context"] is not None:
+                try:
+                    coerced_ctx = _coerce_cad_context(ap_update["cad_context"], strict=True)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                ap_update["cad_context"] = coerced_ctx
+                if "cad_goal" not in ap_update and coerced_ctx and coerced_ctx.get("rebuild_goal"):
+                    ap_update["cad_goal"] = coerced_ctx["rebuild_goal"]
+            prev_ctx = (data.get("auto_pipeline") or {}).get("cad_context")
             merged = dict(data.get("auto_pipeline") or {})
-            merged.update(payload["auto_pipeline"])
+            merged.update(ap_update)
+            if (
+                not cad_ctx_provided
+                and "cad_goal" in ap_update
+                and isinstance(ap_update.get("cad_goal"), str)
+                and ap_update["cad_goal"].strip() in CAD_CONTEXT_REBUILD_GOALS
+                and isinstance(merged.get("cad_context"), dict)
+            ):
+                merged["cad_context"] = {
+                    **merged["cad_context"],
+                    "rebuild_goal": ap_update["cad_goal"].strip(),
+                }
             data["auto_pipeline"] = _normalize_auto_pipeline(merged)
+            if cad_ctx_provided or data["auto_pipeline"].get("cad_context") != prev_ctx:
+                data["last_cad_context"] = data["auto_pipeline"]["cad_context"]
         _save_session(session_id, data)
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return data
@@ -5179,30 +5338,132 @@ async def import_reference_photos(
 
 
 WORKFLOW_PREFS_FILE = SCANS_DIR / "_workflow_prefs.json"
+_DEFAULT_WORKFLOW_PREFS_FILE = WORKFLOW_PREFS_FILE
+_WORKFLOW_MATERIALS: Dict[str, str] = {
+    "petg": "PETG",
+    "petg-cf": "PETG-CF",
+    "asa": "ASA",
+    "pla": "PLA",
+    "tpu": "TPU",
+}
+_WORKFLOW_PREFS_BOOL_KEYS: tuple[str, ...] = (
+    "auto_launch_next_step",
+    "require_independent_review",
+    "default_cad_include_scan_photos",
+    "default_autopilot_enabled",
+    "default_autopilot_auto_cad",
+    "default_autopilot_nbv_infill",
+    "skip_preflight_when_defaults_ready",
+)
 DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_next_step": "cad_agent",
     "auto_launch_next_step": False,
     "require_independent_review": True,
+    "default_material": "PETG",
+    "default_cad_goal": "exact_replica",
+    "default_cad_feature_flags": [],
+    "default_cad_include_scan_photos": False,
+    "default_cad_scan_photo_count": 8,
+    "default_surface_mode": "standard",
+    "default_capture_profile": "standard_rear_1x",
+    "default_autopilot_enabled": False,
+    "default_autopilot_auto_cad": True,
+    "default_autopilot_nbv_infill": False,
+    "skip_preflight_when_defaults_ready": False,
 }
 
 
+def _workflow_prefs_path() -> Path:
+    if WORKFLOW_PREFS_FILE != _DEFAULT_WORKFLOW_PREFS_FILE:
+        return WORKFLOW_PREFS_FILE
+    return SCANS_DIR / "_workflow_prefs.json"
+
+
+def _is_valid_workflow_next_step(step: str) -> bool:
+    if not step or any(ord(ch) < 32 or ord(ch) == 127 for ch in step):
+        return False
+    return (
+        step in ("cad_agent", "manual")
+        or (step.startswith("extension:") and len(step) > len("extension:"))
+        or (step.startswith("pipeline:") and len(step) > len("pipeline:"))
+    )
+
+
 def _load_workflow_prefs() -> Dict[str, Any]:
-    prefs = dict(DEFAULT_WORKFLOW_PREFS)
-    if WORKFLOW_PREFS_FILE.is_file():
-        try:
-            raw = json.loads(WORKFLOW_PREFS_FILE.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                prefs.update({k: raw[k] for k in DEFAULT_WORKFLOW_PREFS if k in raw})
-        except Exception:
-            pass
+    prefs = {
+        **DEFAULT_WORKFLOW_PREFS,
+        "default_cad_feature_flags": list(DEFAULT_WORKFLOW_PREFS["default_cad_feature_flags"]),
+    }
+    p = _workflow_prefs_path()
+    if p.is_symlink() or not p.is_file():
+        return prefs
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return prefs
+    if not isinstance(raw, dict):
+        return prefs
+    raw_step = raw.get("default_next_step")
+    if isinstance(raw_step, str):
+        step = raw_step.strip()
+        if _is_valid_workflow_next_step(step):
+            prefs["default_next_step"] = step[:120]
+    raw_mat = raw.get("default_material")
+    if isinstance(raw_mat, str):
+        mat_canon = _WORKFLOW_MATERIALS.get(raw_mat.strip().lower())
+        if mat_canon is not None:
+            prefs["default_material"] = mat_canon
+    raw_goal = raw.get("default_cad_goal")
+    if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
+        prefs["default_cad_goal"] = raw_goal.strip()
+    raw_flags = raw.get("default_cad_feature_flags")
+    if isinstance(raw_flags, list):
+        prefs["default_cad_feature_flags"] = list(
+            dict.fromkeys(
+                flag for flag in raw_flags if isinstance(flag, str) and flag in CAD_CONTEXT_FEATURE_FLAGS
+            )
+        )
+    raw_cnt = raw.get("default_cad_scan_photo_count")
+    if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool):
+        prefs["default_cad_scan_photo_count"] = max(4, min(16, raw_cnt))
+    raw_sm = raw.get("default_surface_mode")
+    if isinstance(raw_sm, str) and raw_sm.strip().lower() in _SURFACE_MODES:
+        prefs["default_surface_mode"] = raw_sm.strip().lower()
+    raw_cp = raw.get("default_capture_profile")
+    if isinstance(raw_cp, str) and raw_cp.strip().lower() in _CAPTURE_PROFILES:
+        prefs["default_capture_profile"] = raw_cp.strip().lower()
+    for bool_key in _WORKFLOW_PREFS_BOOL_KEYS:
+        val = raw.get(bool_key)
+        if isinstance(val, bool):
+            prefs[bool_key] = val
     return prefs
 
 
 def _save_workflow_prefs(prefs: Dict[str, Any]) -> Dict[str, Any]:
-    WORKFLOW_PREFS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = WORKFLOW_PREFS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
-    tmp.replace(WORKFLOW_PREFS_FILE)
+    p = _workflow_prefs_path()
+    if p.is_symlink():
+        raise HTTPException(
+            status_code=400,
+            detail="Refusing to write workflow preferences to a symlink",
+        )
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.parent / f".workflow_prefs.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    if tmp.is_symlink():
+        raise HTTPException(
+            status_code=400,
+            detail="Refusing to write workflow preferences temp file through a symlink",
+        )
+    try:
+        tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+        if p.is_symlink():
+            raise HTTPException(
+                status_code=400,
+                detail="Refusing to write workflow preferences to a symlink",
+            )
+        os.replace(tmp, p)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
     return prefs
 
 
@@ -5215,18 +5476,82 @@ async def get_workflow_preferences() -> Dict[str, Any]:
 async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     cur = _load_workflow_prefs()
     if "default_next_step" in payload:
-        step = str(payload["default_next_step"] or "cad_agent").strip()
-        if not (
-            step in ("cad_agent", "manual")
-            or step.startswith("extension:")
-            or step.startswith("pipeline:")
-        ):
+        raw_step = payload["default_next_step"]
+        if not isinstance(raw_step, str):
+            raise HTTPException(status_code=400, detail="Invalid default_next_step value")
+        step = raw_step.strip()
+        if not _is_valid_workflow_next_step(step):
             raise HTTPException(status_code=400, detail="Invalid default_next_step value")
         cur["default_next_step"] = step[:120]
-    if "auto_launch_next_step" in payload:
-        cur["auto_launch_next_step"] = bool(payload["auto_launch_next_step"])
-    if "require_independent_review" in payload:
-        cur["require_independent_review"] = bool(payload["require_independent_review"])
+    if "default_material" in payload:
+        raw_mat = payload["default_material"]
+        if not isinstance(raw_mat, str):
+            raise HTTPException(
+                status_code=400,
+                detail="default_material must be one of: PETG, PETG-CF, ASA, PLA, TPU",
+            )
+        mat_canon = _WORKFLOW_MATERIALS.get(raw_mat.strip().lower())
+        if mat_canon is None:
+            raise HTTPException(
+                status_code=400,
+                detail="default_material must be one of: PETG, PETG-CF, ASA, PLA, TPU",
+            )
+        cur["default_material"] = mat_canon
+    if "default_cad_goal" in payload:
+        raw_goal = payload["default_cad_goal"]
+        if not isinstance(raw_goal, str) or raw_goal.strip() not in CAD_CONTEXT_REBUILD_GOALS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"default_cad_goal must be one of: {', '.join(CAD_CONTEXT_REBUILD_GOALS)}",
+            )
+        cur["default_cad_goal"] = raw_goal.strip()
+    if "default_cad_feature_flags" in payload:
+        raw_flags = payload["default_cad_feature_flags"]
+        if not isinstance(raw_flags, list):
+            raise HTTPException(
+                status_code=400,
+                detail="default_cad_feature_flags must be a list of strings",
+            )
+        for flag in raw_flags:
+            if not isinstance(flag, str) or flag not in CAD_CONTEXT_FEATURE_FLAGS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Unknown default_cad_feature_flags entry '{flag}'; "
+                        f"allowed: {', '.join(CAD_CONTEXT_FEATURE_FLAGS)}"
+                    ),
+                )
+        cur["default_cad_feature_flags"] = list(dict.fromkeys(raw_flags))
+    if "default_cad_scan_photo_count" in payload:
+        raw_cnt = payload["default_cad_scan_photo_count"]
+        if isinstance(raw_cnt, bool) or not isinstance(raw_cnt, int):
+            raise HTTPException(
+                status_code=400,
+                detail="default_cad_scan_photo_count must be an integer between 4 and 16",
+            )
+        cur["default_cad_scan_photo_count"] = max(4, min(16, raw_cnt))
+    if "default_surface_mode" in payload:
+        raw_sm = payload["default_surface_mode"]
+        if not isinstance(raw_sm, str) or raw_sm.strip().lower() not in _SURFACE_MODES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"default_surface_mode must be one of: {', '.join(sorted(_SURFACE_MODES))}",
+            )
+        cur["default_surface_mode"] = raw_sm.strip().lower()
+    if "default_capture_profile" in payload:
+        raw_cp = payload["default_capture_profile"]
+        if not isinstance(raw_cp, str) or raw_cp.strip().lower() not in _CAPTURE_PROFILES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"default_capture_profile must be one of: {', '.join(sorted(_CAPTURE_PROFILES))}",
+            )
+        cur["default_capture_profile"] = raw_cp.strip().lower()
+    for bool_key in _WORKFLOW_PREFS_BOOL_KEYS:
+        if bool_key in payload:
+            val = payload[bool_key]
+            if not isinstance(val, bool):
+                raise HTTPException(status_code=400, detail=f"{bool_key} must be a boolean")
+            cur[bool_key] = val
     return await asyncio.to_thread(_save_workflow_prefs, cur)
 
 
@@ -12575,6 +12900,16 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
         try:
             from backend.cad_agent import start_cad_agent_job_internal
 
+            dispatch_cad_context = (
+                auto_pl["cad_context"]
+                if isinstance(auto_pl.get("cad_context"), dict)
+                else {
+                    "rebuild_goal": auto_pl["cad_goal"],
+                    "feature_flags": [],
+                    "critical_measurements": [],
+                    "part_function": "",
+                }
+            )
             cad_resp = await start_cad_agent_job_internal(
                 {
                     "scan_id": session_id,
@@ -12583,6 +12918,8 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
                     "notes": auto_pl["notes"],
                     "require_review": auto_pl["cad_require_review"],
                     "include_scan_photos": auto_pl["cad_include_scan_photos"],
+                    "scan_photo_count": auto_pl["cad_scan_photo_count"],
+                    "cad_context": dispatch_cad_context,
                     "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
                 },
                 triggered_by_autopilot=True,
