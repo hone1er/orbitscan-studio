@@ -125,12 +125,12 @@ def _decimate_indexed_mesh(
     try:
         import fast_simplification
 
-        # agg=5 stops early and keeps more triangles when going further would distort the part; the default of 7 does not
+        # agg=4.5 stops earlier and preserves sharp mechanical creases better than the default of 7
         dv, df = fast_simplification.simplify(
             np.asarray(vertices, dtype=np.float64),
             np.asarray(faces, dtype=np.int32),
             target_count=int(target_faces),
-            agg=5.0,
+            agg=4.5,
             preserve_border=True,
         )
         if len(dv) >= 3 and 1 <= len(df) < len(faces):
@@ -138,6 +138,63 @@ def _decimate_indexed_mesh(
     except Exception as exc:
         logger.warning("Could not reduce a %d-triangle mesh for display, sending all of it: %s", len(faces), exc)
     return vertices, faces, False
+
+
+def _is_readable_nonempty_stl(path: Path) -> bool:
+    """Quick, safe check that `path` is a readable non-empty binary or ASCII STL file."""
+    try:
+        st = path.stat()
+        if st.st_size <= 0:
+            return False
+        with path.open("rb") as fh:
+            head = fh.read(512)
+        if not head:
+            return False
+        # Binary STL: 80-byte header + uint32 triangle count (> 0)
+        if st.st_size >= 84 and len(head) >= 84:
+            tri_count = struct.unpack_from("<I", head, 80)[0]
+            if tri_count > 0 and st.st_size == 84 + 50 * tri_count:
+                return True
+        # ASCII STL fallback: starts with `solid` and contains `facet`
+        if head.lstrip().lower().startswith(b"solid"):
+            if b"facet" in head.lower():
+                return True
+            if st.st_size <= 65_536:
+                return b"facet" in path.read_bytes().lower()
+            with path.open("rb") as fh:
+                return b"facet" in fh.read(8192).lower()
+    except OSError:
+        return False
+    return False
+
+
+def resolve_preferred_preview_stl(
+    stl_path: Path | str,
+    max_faces: int = DEFAULT_PREVIEW_MAX_FACES,
+) -> Path:
+    """Safely prefer a fresher non-symlink sibling `preview.stl` for `rebuilt_cad_mm.stl`."""
+    _ = int(max_faces)
+    src = Path(stl_path)
+    _reject_symlink(src, "source STL")
+    if src.name != "rebuilt_cad_mm.stl" or not src.is_file():
+        return src
+
+    cand = src.parent / "preview.stl"
+    if cand.is_symlink() or not cand.is_file():
+        return src
+    try:
+        if cand.resolve().parent != src.resolve().parent:
+            return src
+        src_st = src.stat()
+        cand_st = cand.stat()
+        if cand_st.st_mtime_ns < src_st.st_mtime_ns:
+            return src
+    except OSError:
+        return src
+
+    if not _is_readable_nonempty_stl(cand):
+        return src
+    return cand
 
 
 def build_or_load_viewport_mesh(
@@ -277,6 +334,7 @@ def build_viewport_mesh_response(result: ViewportMeshResult, request: Request) -
         "X-OrbitScan-Orig-Faces": str(result.orig_faces),
         "X-OrbitScan-Preview-Faces": str(result.preview_faces),
         "X-OrbitScan-Decimated": "1" if result.decimated else "0",
+        "X-OrbitScan-Crease-Ready": "1",
         "Vary": "Accept-Encoding",
     }
     if etag_matches_request(request, quoted_etag):

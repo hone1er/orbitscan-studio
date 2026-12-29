@@ -6,6 +6,20 @@
  */
 
 import { cacheBustUrl, showToast } from "./dom.js";
+import { applyCreaseNormals } from "./crease_normals.js";
+
+const CREASE_NORMALS_MAX_FACES = 120_000;
+
+function computeViewportNormals(geom, threeMod) {
+  const faceCount = geom?.index
+    ? Math.floor(geom.index.count / 3)
+    : Math.floor((geom?.getAttribute?.("position")?.count || 0) / 3);
+  if (faceCount > 0 && faceCount <= CREASE_NORMALS_MAX_FACES) {
+    applyCreaseNormals(geom, threeMod);
+  } else {
+    geom.computeVertexNormals();
+  }
+}
 
 let THREE = null;
 let OrbitControls = null;
@@ -1369,7 +1383,7 @@ export function createOrbit3DViewport({
       return false;
     }
     geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView)); // the same place as the model, not centered again
-    geom.computeVertexNormals();
+    computeViewportNormals(geom, THREE);
 
     const behind = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 };
     const depthOnly = { colorWrite: false };
@@ -1875,7 +1889,7 @@ export function createOrbit3DViewport({
         shownSize = size;
         if (!keepOrigin) stlToView = getStlToViewMatrix(min.toArray(), max.toArray());
         geom.applyMatrix4(new THREE.Matrix4().fromArray(stlToView));
-        geom.computeVertexNormals();
+        computeViewportNormals(geom, THREE);
 
         const mat = new THREE.MeshStandardMaterial({ ...MESH_SURFACE, color: meshColor });
         if (shouldCrossFade) {
