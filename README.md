@@ -1,6 +1,6 @@
 <div align="center">
 
-# OrbitScan Studio v0.2.0
+# OrbitScan Studio v0.3.0
 
 **Give AI live visual eyes and physical rig control to turn real-world parts into verified, watertight parametric CAD — automatically.**
 
@@ -406,7 +406,7 @@ orbitscan-studio/
 ├── skills/                      # 11 agent skills (scan-to-print-pipeline, mesh-to-cad, solidcraft-cad, ...)
 ├── extensions/                  # 6 first-party extensions + run_all.py
 ├── cad/                         # Parametric CAD generators, STLs, assembly guides & .3mf print plates
-├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.2.0 firmware
+├── firmware/esp32_orbitscan_rig/# PlatformIO ESP32-WROOM-32 v0.3.0 firmware
 ├── assets/calibration_mats/     # macro, standard & 3×3 xl_450 ArUco PDFs + two-color .3mf plates
 ├── docs/                        # Guides, wiring schematics & SVG diagrams (docs/images/)
 ├── tools/                       # 61-tool meshkit CLI/MCP, hypermesh_benchmark, swift_engine_build, sign_firmware, deploy

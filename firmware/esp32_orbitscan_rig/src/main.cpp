@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * OrbitScan AutoRig v0.2.0 — Thin Setup/Loop Coordinator.
+ * OrbitScan AutoRig v0.3.0 — Thin Setup/Loop Coordinator.
  *
  * Modularized architecture:
  *  - config.h            : hardware pinout, mechanical ratios, timing & version constants

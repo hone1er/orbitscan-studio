@@ -8836,7 +8836,7 @@ import { createStudioShell } from "./studio_shell.js";
         const cfg = await res.json();
         publicConfig = cfg;
 
-        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "0.2.0"}`;
+        document.getElementById("footerVersion").textContent = `${cfg.project_name || "OrbitScan Studio"} v${cfg.version || "0.3.0"}`;
         document.getElementById("footerLicense").textContent = `${cfg.license || "AGPL-3.0-or-later"} Open Source`;
         document.getElementById("footerHwLicense").textContent = `${cfg.hardware_license || "CERN-OHL-S v2"} Hardware`;
 

@@ -163,6 +163,7 @@ void test_ota_rejects_bad_signature_and_tampered_payload_digest() {
 
 void test_canonical_signing_payload_format() {
   OtaManifest mf = makeValidManifest();
+  mf.versionCode = 201U;
   char buf[256];
   size_t len = formatOtaSigningPayload(mf, buf, sizeof(buf));
   TEST_ASSERT_TRUE(len > 0);

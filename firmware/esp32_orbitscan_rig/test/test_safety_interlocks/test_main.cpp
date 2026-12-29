@@ -167,9 +167,9 @@ void test_stop_holds_elev_en_active() {
   TEST_ASSERT_TRUE(isMotorIdle(state));
 }
 
-void test_firmware_version_matches_0_2_0() {
-  TEST_ASSERT_EQUAL_STRING("0.2.0", ORBITSCAN_FW_VERSION);
-  TEST_ASSERT_EQUAL_STRING("0.2.0", FW_VERSION);
+void test_firmware_version_matches_0_3_0() {
+  TEST_ASSERT_EQUAL_STRING("0.3.0", ORBITSCAN_FW_VERSION);
+  TEST_ASSERT_EQUAL_STRING("0.3.0", FW_VERSION);
 }
 
 void test_lcd_line_sanitizer_ascii_and_length() {
@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_hardware_config_requires_confirm_hardware);
   RUN_TEST(test_arm_probe_enforces_direction_and_cumulative_limits);
   RUN_TEST(test_stop_holds_elev_en_active);
-  RUN_TEST(test_firmware_version_matches_0_2_0);
+  RUN_TEST(test_firmware_version_matches_0_3_0);
   RUN_TEST(test_lcd_line_sanitizer_ascii_and_length);
   RUN_TEST(test_sweep_unhomed_stepper_and_busy_return_409);
   RUN_TEST(test_sweep_validation_bounds_and_ramp_profile);

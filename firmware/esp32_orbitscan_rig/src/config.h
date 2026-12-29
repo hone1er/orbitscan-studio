@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * OrbitScan AutoRig v0.2.0 — Hardware Pinout, Mechanical & Safety Configuration.
+ * OrbitScan AutoRig v0.3.0 — Hardware Pinout, Mechanical & Safety Configuration.
  *
  * Pure C++ header (zero Arduino/ESP-IDF dependency) so host unit tests under
  * PlatformIO [env:native] share the exact same pins, bounds, and version string.
@@ -21,10 +21,10 @@
 #endif
 
 #ifndef ORBITSCAN_FW_VERSION
-#define ORBITSCAN_FW_VERSION "0.2.0"
+#define ORBITSCAN_FW_VERSION "0.3.0"
 #endif
 #ifndef ORBITSCAN_FW_VERSION_CODE
-#define ORBITSCAN_FW_VERSION_CODE 200U
+#define ORBITSCAN_FW_VERSION_CODE 300U
 #endif
 #ifndef ORBITSCAN_WIFI_SSID
 #define ORBITSCAN_WIFI_SSID ""
