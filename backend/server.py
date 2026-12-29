@@ -84,6 +84,10 @@ from backend.cad_agent.prompts import (
     CAD_CONTEXT_REBUILD_GOALS,
     _normalize_cad_context,
 )
+from backend.cad_agent.providers import (
+    PROVIDER_SPECS,
+    _sanitize_model_id,
+)
 from backend.auth_matrix import (
     MASTER_ONLY_DENIED_DETAIL,
     PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL,
@@ -3950,6 +3954,13 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         cad_goal = str(cad_context["rebuild_goal"])
     else:
         cad_goal = "exact_replica"
+    raw_cad_provider = raw.get("cad_ai_provider")
+    cad_ai_provider = (
+        raw_cad_provider.strip().lower()
+        if isinstance(raw_cad_provider, str) and raw_cad_provider.strip().lower() in PROVIDER_SPECS
+        else ""
+    )
+    cad_model = _sanitize_model_id(raw.get("cad_model")) if isinstance(raw.get("cad_model"), str) else ""
     return {
         "enabled": raw.get("enabled") is True,
         "extension_id": str(raw.get("extension_id") or "").strip(),
@@ -3967,6 +3978,8 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "cad_scan_photo_count": _clamp_int(raw.get("cad_scan_photo_count"), 8, 4, 16),
         "cad_require_review": raw.get("cad_require_review") is not False,
         "cad_goal": cad_goal,
+        "cad_ai_provider": cad_ai_provider,
+        "cad_model": cad_model,
         "cad_context": cad_context,
         "preflight_confirmed_at": _sanitize_preflight_confirmed_at(raw.get("preflight_confirmed_at")),
         "quiet_until_final": raw.get("quiet_until_final") is True,
@@ -4510,6 +4523,14 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
             data["capture_profile"] = raw_cp.strip().lower()
         if "auto_pipeline" in payload and isinstance(payload["auto_pipeline"], dict):
             ap_update = dict(payload["auto_pipeline"])
+            if "cad_ai_provider" in ap_update and ap_update["cad_ai_provider"] is not None:
+                raw_prov = ap_update["cad_ai_provider"]
+                if not isinstance(raw_prov, str):
+                    raise HTTPException(status_code=400, detail="cad_ai_provider must be a string")
+                prov_clean = raw_prov.strip().lower()
+                if prov_clean and prov_clean not in PROVIDER_SPECS:
+                    raise HTTPException(status_code=400, detail=f"Unknown cad_ai_provider '{prov_clean}'")
+                ap_update["cad_ai_provider"] = prov_clean
             cad_ctx_provided = "cad_context" in ap_update
             if cad_ctx_provided and ap_update["cad_context"] is not None:
                 try:
@@ -5394,15 +5415,20 @@ def _is_valid_workflow_next_step(step: str) -> bool:
     )
 
 
+_MAX_WORKFLOW_PREFS_BYTES = 256 * 1024
+
+
 def _load_workflow_prefs() -> Dict[str, Any]:
     prefs = {
         **DEFAULT_WORKFLOW_PREFS,
         "default_cad_feature_flags": list(DEFAULT_WORKFLOW_PREFS["default_cad_feature_flags"]),
     }
     p = _workflow_prefs_path()
-    if p.is_symlink() or not p.is_file():
+    if p.parent.is_symlink() or p.is_symlink() or not p.is_file():
         return prefs
     try:
+        if p.stat().st_size > _MAX_WORKFLOW_PREFS_BYTES:
+            return prefs
         raw = json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return prefs
@@ -5449,7 +5475,7 @@ def _load_workflow_prefs() -> Dict[str, Any]:
 
 def _save_workflow_prefs(prefs: Dict[str, Any]) -> Dict[str, Any]:
     p = _workflow_prefs_path()
-    if p.is_symlink():
+    if p.parent.is_symlink() or p.is_symlink():
         raise HTTPException(
             status_code=400,
             detail="Refusing to write workflow preferences to a symlink",
@@ -5463,7 +5489,7 @@ def _save_workflow_prefs(prefs: Dict[str, Any]) -> Dict[str, Any]:
         )
     try:
         tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
-        if p.is_symlink():
+        if p.parent.is_symlink() or p.is_symlink():
             raise HTTPException(
                 status_code=400,
                 detail="Refusing to write workflow preferences to a symlink",
@@ -12926,18 +12952,23 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
                     "part_function": "",
                 }
             )
+            cad_payload: Dict[str, Any] = {
+                "scan_id": session_id,
+                "part_name": data.get("name") or session_id,
+                "material": auto_pl["material"],
+                "notes": auto_pl["notes"],
+                "require_review": auto_pl["cad_require_review"],
+                "include_scan_photos": auto_pl["cad_include_scan_photos"],
+                "scan_photo_count": auto_pl["cad_scan_photo_count"],
+                "cad_context": dispatch_cad_context,
+                "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
+            }
+            if auto_pl.get("cad_ai_provider"):
+                cad_payload["ai_provider"] = auto_pl["cad_ai_provider"]
+            if auto_pl.get("cad_model"):
+                cad_payload["model"] = auto_pl["cad_model"]
             cad_resp = await start_cad_agent_job_internal(
-                {
-                    "scan_id": session_id,
-                    "part_name": data.get("name") or session_id,
-                    "material": auto_pl["material"],
-                    "notes": auto_pl["notes"],
-                    "require_review": auto_pl["cad_require_review"],
-                    "include_scan_photos": auto_pl["cad_include_scan_photos"],
-                    "scan_photo_count": auto_pl["cad_scan_photo_count"],
-                    "cad_context": dispatch_cad_context,
-                    "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
-                },
+                cad_payload,
                 triggered_by_autopilot=True,
             )
             cad_agent_result = {

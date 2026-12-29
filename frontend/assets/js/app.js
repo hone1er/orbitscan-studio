@@ -3413,6 +3413,18 @@ import {
         if (typeof syncCaptureProfileAndSurfaceUi === "function") {
           syncCaptureProfileAndSurfaceUi();
         }
+        if (!cadConnectorFormDirty) {
+          const apProv = typeof ap.cad_ai_provider === "string" ? ap.cad_ai_provider.trim() : "";
+          const apModel = typeof ap.cad_model === "string" ? ap.cad_model.trim() : "";
+          if (apProv) {
+            const provEl = document.getElementById("cadAiProvider");
+            if (provEl) provEl.value = apProv;
+          }
+          if (apModel) {
+            const modelEl = document.getElementById("cadAiModel");
+            if (modelEl) modelEl.value = apModel;
+          }
+        }
 
         if (ctx && typeof hydrateCadContextFromSession === "function") {
           hydrateCadContextFromSession(s, { force: switchedSession });
@@ -3492,9 +3504,21 @@ import {
       const s = sessionArg || currentSession || {};
       const ap = s.auto_pipeline || {};
       const cfg = cadAgentStatus?.config || {};
-      const providerId = String(cfg.ai_provider || document.getElementById("cadAiProvider")?.value || "").trim();
+      const apProv = typeof ap.cad_ai_provider === "string" ? ap.cad_ai_provider.trim() : "";
+      const apModel = typeof ap.cad_model === "string" ? ap.cad_model.trim() : "";
+      const providerId = String(apProv || cfg.ai_provider || document.getElementById("cadAiProvider")?.value || "").trim();
       const adapterId = String(cfg.cad_adapter || selectedCadAdapter || "solidcraft").trim();
-      const modelId = String(cfg.model || document.getElementById("cadAiModel")?.value || "").trim();
+      const modelId = String(
+        apProv
+          ? (apModel || (providerId === cfg.ai_provider ? cfg.model : "") || "")
+          : (apModel || cfg.model || document.getElementById("cadAiModel")?.value || "")
+      ).trim();
+      const providersList = Array.isArray(cadAgentStatus?.providers) ? cadAgentStatus.providers : [];
+      let providerConfigured = cadAgentStatus ? Boolean(cadAgentStatus.configured) : true;
+      if (apProv && apProv !== String(cfg.ai_provider || "").trim()) {
+        const pMeta = providersList.find((p) => p && p.id === apProv);
+        providerConfigured = !providerNeedsKey(apProv, "") && (pMeta?.available !== false);
+      }
       const printerObj = getActivePrinterObj();
       const calObj = lastRigCalibration || lastRigSnapshot?.rig_calibration || s.rig_calibration || null;
       const calRms = Number(calObj?.reprojection_rms_mm ?? calObj?.rms_mm);
@@ -3530,8 +3554,9 @@ import {
         requireReview: Boolean(document.getElementById("cadRequireReview")?.checked ?? studioDefaults.require_independent_review),
         provider: providerId,
         model: modelId,
+        providers: providersList,
         adapter: adapterId,
-        providerConfigured: cadAgentStatus ? Boolean(cadAgentStatus.configured) : true,
+        providerConfigured,
         codeExecEnabled: Boolean(cadAgentStatus?.code_exec_enabled),
         needsLocalExec: LOCAL_AGENT_PROVIDERS.has(providerId),
         avEnabled,
@@ -3786,6 +3811,12 @@ import {
             ? Boolean(patch.cad_require_review)
             : Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
           cad_context: cadContextVal,
+          cad_ai_provider: patch.cad_ai_provider !== undefined
+            ? String(patch.cad_ai_provider || "").trim()
+            : String(existingAp.cad_ai_provider || "").trim(),
+          cad_model: patch.cad_model !== undefined
+            ? String(patch.cad_model || "").trim()
+            : String(existingAp.cad_model || "").trim(),
           preflight_confirmed_at: preflightConfirmedAt,
         },
         surface_mode: patch.surface_mode || activeSurfaceMode || "standard",
@@ -15675,6 +15706,30 @@ import {
       openModalFn: openModal,
       closeModalFn: closeModal,
       getState: () => buildAutopilotReadinessContext(currentSession),
+      getModelChoices: (provId) => modelChoicesFor(provId),
+      getDefaultModelForProvider: (provId) => defaultModelFor(provId),
+      fetchProviderModelsFn: (provId) => fetchProviderModels(provId),
+      providerNeedsKeyFn: (provId, typedKey) => providerNeedsKey(provId, typedKey),
+      onSaveAiConfig: async ({ ai_provider, model }) => {
+        const body = { ai_provider: String(ai_provider || "").trim() };
+        if (typeof model === "string" && model.trim()) body.model = model.trim();
+        const res = await fetch("/api/cad-agent/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (handleCadAgentForbidden(res)) return;
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("AI model not saved", err.detail || res.statusText, "error");
+          return;
+        }
+        const provEl = document.getElementById("cadAiProvider");
+        if (provEl && body.ai_provider) provEl.value = body.ai_provider;
+        const modelEl = document.getElementById("cadAiModel");
+        if (modelEl && body.model !== undefined) modelEl.value = body.model;
+        await fetchCadAgentStatus(false);
+      },
       onSaveDefaults: async (patch) => {
         const ok = await saveWorkflowPreferences(patch);
         if (ok) showToast("Studio defaults updated", "Saved for future scans and CAD runs.", "ok");
@@ -15701,6 +15756,8 @@ import {
           cad_scan_photo_count: brief.scanPhotoCount,
           cad_require_review: brief.requireReview,
           cad_context: ctxPayload,
+          cad_ai_provider: String(brief.aiProvider || "").trim(),
+          cad_model: String(brief.model || "").trim(),
           surface_mode: brief.surfaceMode,
           capture_profile: brief.captureProfile,
           preflight_confirmed_at: brief.confirmPreflight ? (brief.preflight_confirmed_at || new Date().toISOString()) : undefined,
@@ -15716,6 +15773,8 @@ import {
           cad_include_scan_photos: Boolean(brief.includeScanPhotos),
           cad_scan_photo_count: brief.scanPhotoCount,
           cad_require_review: Boolean(brief.requireReview),
+          cad_ai_provider: String(brief.aiProvider || "").trim(),
+          cad_model: String(brief.model || "").trim(),
           cad_context: {
             rebuild_goal: brief.goal || "exact_replica",
             feature_flags: Array.isArray(brief.featureFlags) ? brief.featureFlags : [],

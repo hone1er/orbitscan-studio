@@ -4348,4 +4348,27 @@ def test_preflight_modal_and_studio_defaults_dom_css_and_wiring() -> None:
     assert 'id="newProjectName"' in html and 'id="btnCreateProject"' in html
     assert 'mode: "new_project"' in app_js
 
+    # 5. AI provider & model picker inside #preflightModal Section 4 + strict config save wiring
+    for token in (
+        'pfAiProvider',
+        'pfAiModel',
+        'pfAiModelChips',
+        'pfAiKeyHint',
+        'onSaveAiConfig',
+    ):
+        assert token in preflight_js, f"Missing {token} in preflight_modal.js"
+    for hook in (
+        'getModelChoices:',
+        'getDefaultModelForProvider:',
+        'fetchProviderModelsFn:',
+        'providerNeedsKeyFn:',
+        'onSaveAiConfig:',
+        'cad_ai_provider:',
+        'cad_model:',
+    ):
+        assert hook in app_js, f"Missing {hook} in app.js"
+    on_save_slice = app_js.split("onSaveAiConfig:", 1)[1][:550]
+    assert "api_key" not in on_save_slice
+    assert "base_url" not in on_save_slice
+
 

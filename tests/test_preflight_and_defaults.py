@@ -581,3 +581,154 @@ def test_new_project_endpoint_accepts_setup_settings_and_inherits_default_mat(
         assert ap["cad_scan_photo_count"] == 12
         assert ap["cad_context"]["part_function"] == "Holds 6V lamp bezel"
         assert ap["preflight_confirmed_at"] == "2026-12-28T16:45:00Z"
+
+
+def test_per_project_cad_ai_provider_and_model_validation_and_forwarding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Normalization & sanitization
+    d = server._normalize_auto_pipeline(None)
+    assert d["cad_ai_provider"] == ""
+    assert d["cad_model"] == ""
+
+    norm = server._normalize_auto_pipeline(
+        {
+            "cad_ai_provider": "  CLAUDE_CODE  ",
+            "cad_model": "  opus\x00\n" + ("a" * 200),
+        }
+    )
+    assert norm["cad_ai_provider"] == "claude_code"
+    assert norm["cad_model"] == "opus" + ("a" * 156)
+
+    norm_unknown = server._normalize_auto_pipeline({"cad_ai_provider": "bogus_ai", "cad_model": 123})
+    assert norm_unknown["cad_ai_provider"] == ""
+    assert norm_unknown["cad_model"] == ""
+
+    # 2. HTTP /api/projects/new and /api/sessions/{id}/settings persistence & 400 on unknown provider
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server, "WORKFLOW_PREFS_FILE", scans_dir / "_workflow_prefs.json")
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+
+    with TestClient(server.app) as client:
+        r_new = client.post(
+            "/api/projects/new",
+            json={
+                "name": "Model Override Part",
+                "auto_pipeline": {
+                    "enabled": True,
+                    "auto_cad": True,
+                    "cad_ai_provider": "claude_code",
+                    "cad_model": "opus",
+                },
+            },
+        )
+        assert r_new.status_code == 200
+        sid = r_new.json()["id"]
+        ap = client.get(f"/api/sessions/{sid}").json()["auto_pipeline"]
+        assert ap["cad_ai_provider"] == "claude_code"
+        assert ap["cad_model"] == "opus"
+
+        # Valid update
+        r_ok = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"cad_ai_provider": "t3_code", "cad_model": "antigravity:gemini-4-neon"}},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json()["auto_pipeline"]["cad_ai_provider"] == "t3_code"
+        assert r_ok.json()["auto_pipeline"]["cad_model"] == "antigravity:gemini-4-neon"
+
+        # Unknown provider -> 400
+        r_bad = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"cad_ai_provider": "evil_provider"}},
+        )
+        assert r_bad.status_code == 400
+        r_bad_type = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"cad_ai_provider": 42}},
+        )
+        assert r_bad_type.status_code == 400
+
+        # Empty string clears override cleanly
+        r_clr = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"cad_ai_provider": "", "cad_model": ""}},
+        )
+        assert r_clr.status_code == 200
+        assert r_clr.json()["auto_pipeline"]["cad_ai_provider"] == ""
+        assert r_clr.json()["auto_pipeline"]["cad_model"] == ""
+
+    # 3. _dispatch_autopilot forwards ai_provider & model when set, omits when empty
+    captured: List[Dict[str, Any]] = []
+
+    async def _fake_start(payload: Dict[str, Any], *, triggered_by_autopilot: bool = False) -> Dict[str, Any]:
+        captured.append(dict(payload))
+        return {"job_id": f"cad_{len(captured)}", "job": {"status": "running"}}
+
+    async def _fake_notify(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        return {"ok": True}
+
+    monkeypatch.setattr(cad_agent, "start_cad_agent_job_internal", _fake_start)
+    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+
+    for idx, (prov, mdl) in enumerate([("opencode", "opencode/big-pickle"), ("", "")]):
+        s_id = f"scan_model_fwd_{idx}"
+        s_dir = scans_dir / s_id
+        (s_dir / "frames").mkdir(parents=True, exist_ok=True)
+        (s_dir / "output").mkdir(parents=True, exist_ok=True)
+        trimesh.creation.box((20, 20, 20)).export(s_dir / "output" / "calibrated_part_mm.stl")
+        (s_dir / "session.json").write_text(
+            json.dumps(
+                {
+                    "id": s_id,
+                    "name": f"Fwd {idx}",
+                    "mat_preset": "standard",
+                    "printer_scale_factor": 1.0,
+                    "frames": [],
+                    "reconstruction": {"status": "done", "progress": 1.0, "log": []},
+                    "auto_pipeline": {
+                        "enabled": True,
+                        "clean_mesh": False,
+                        "auto_cad": True,
+                        "dry_run": False,
+                        "cad_ai_provider": prov,
+                        "cad_model": mdl,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = asyncio.run(server._dispatch_autopilot(s_id))
+        assert res["cad_agent"]["ok"] is True
+
+    assert captured[0]["ai_provider"] == "opencode"
+    assert captured[0]["model"] == "opencode/big-pickle"
+    assert "ai_provider" not in captured[1]
+    assert "model" not in captured[1]
+
+
+def test_workflow_prefs_parent_symlink_and_size_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_dir = tmp_path / "real_scans"
+    real_dir.mkdir()
+    sym_parent = tmp_path / "sym_scans_dir"
+    sym_parent.symlink_to(real_dir)
+    monkeypatch.setattr(server, "WORKFLOW_PREFS_FILE", server._DEFAULT_WORKFLOW_PREFS_FILE)
+    monkeypatch.setattr(server, "SCANS_DIR", sym_parent)
+
+    (real_dir / "_workflow_prefs.json").write_text(json.dumps({"default_material": "TPU"}), encoding="utf-8")
+    assert server._load_workflow_prefs()["default_material"] == "PETG"
+    with pytest.raises(HTTPException) as exc:
+        server._save_workflow_prefs({**server.DEFAULT_WORKFLOW_PREFS, "default_material": "ASA"})
+    assert exc.value.status_code == 400
+
+    # Oversized prefs file returns defaults safely
+    monkeypatch.setattr(server, "SCANS_DIR", real_dir)
+    (real_dir / "_workflow_prefs.json").write_text(
+        json.dumps({"default_material": "TPU", "pad": "x" * (server._MAX_WORKFLOW_PREFS_BYTES + 16)}),
+        encoding="utf-8",
+    )
+    assert server._load_workflow_prefs()["default_material"] == "PETG"

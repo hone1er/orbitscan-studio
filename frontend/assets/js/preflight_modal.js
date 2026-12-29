@@ -8,6 +8,7 @@
  */
 
 import { CAD_GOAL_HINTS, CAD_FEATURE_FLAG_LABELS } from "./cad_context.js";
+import { formatModelLabel } from "./model_picker.js";
 
 export const STUDIO_MATERIALS = ["PETG", "PETG-CF", "ASA", "PLA", "TPU"];
 
@@ -114,7 +115,7 @@ function normalizeNextStep(raw) {
 }
 
 /**
- * Normalize a raw preferences payload into the canonical 14-key Studio Defaults object.
+ * Normalize a raw preferences payload into the canonical 15-key Studio Defaults object.
  */
 export function normalizeStudioDefaults(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -254,9 +255,11 @@ export function computeAutopilotReadiness(ctx = {}) {
     : DEFAULT_STUDIO_PREFS.default_material;
   const printerName = String(c.printerName || "").trim();
   const providerId = String(c.provider || "").trim();
+  const modelId = String(c.model || "").trim();
   const adapterId = String(c.adapter || "").trim();
   const providerLabel = compactProviderName(providerId, c.providerLabel);
   const adapterLabel = compactAdapterName(adapterId, c.adapterLabel);
+  const aiDisplayLabel = modelId ? `${providerLabel} (${formatModelLabel(modelId)})` : providerLabel;
   const includeScanPhotos = Boolean(c.includeScanPhotos);
   const photoCount = clampPhotoCount(c.scanPhotoCount);
   const requireReview = c.requireReview === undefined ? true : Boolean(c.requireReview);
@@ -309,9 +312,9 @@ export function computeAutopilotReadiness(ctx = {}) {
   pills.push(
     {
       key: "provider_adapter",
-      label: `${providerLabel} / ${adapterLabel}`,
+      label: `${aiDisplayLabel} / ${adapterLabel}`,
       cls: providerConfigured ? "b-muted" : "b-fail",
-      focusField: "settings",
+      focusField: "model",
     },
     {
       key: "photos",
@@ -460,15 +463,145 @@ export function createPreflightModalController({
   onArmRig = null,
   onOpenSettings = null,
   onPrinterChange = null,
+  getModelChoices = null,
+  getDefaultModelForProvider = null,
+  fetchProviderModelsFn = null,
+  providerNeedsKeyFn = null,
+  onSaveAiConfig = null,
 } = {}) {
   const d = doc || modalEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
   let openState = false;
   let currentMode = "launch";
   let draft = null;
   let initialSkipPreflight = false;
+  let initialAiProvider = "";
+  let initialModel = "";
+  let modelLoadSeq = 0;
   let busy = false;
   let backdropWired = false;
   const refs = {};
+
+  function availableProvidersList(live) {
+    if (Array.isArray(live.providers) && live.providers.length > 0) {
+      return live.providers.filter((p) => p && typeof p.id === "string" && p.id.trim());
+    }
+    const provId = String(live.provider || "").trim();
+    if (!provId) return [];
+    const fallbackModel = String(live.model || "").trim();
+    return [{
+      id: provId,
+      name: compactProviderName(provId, live.providerLabel),
+      default_model: fallbackModel,
+      models: fallbackModel ? [fallbackModel] : [],
+      requires_api_key: false,
+    }];
+  }
+
+  function needsKeyForProvider(live, provId) {
+    const id = String(provId || "").trim();
+    if (!id) return false;
+    if (typeof providerNeedsKeyFn === "function") {
+      return Boolean(providerNeedsKeyFn(id, ""));
+    }
+    const meta = availableProvidersList(live).find((p) => p.id === id);
+    if (!meta || meta.requires_api_key !== true) return false;
+    return !(meta.api_key_configured === true || (id === live.provider && Boolean(live.providerConfigured)));
+  }
+
+  function providerIsConfigured(live, provId) {
+    const id = String(provId || "").trim();
+    if (!id) return false;
+    if (needsKeyForProvider(live, id)) return false;
+    if (id === String(live.provider || "").trim()) return Boolean(live.providerConfigured);
+    const meta = availableProvidersList(live).find((p) => p.id === id);
+    if (meta && typeof meta.available === "boolean") return meta.available;
+    return true;
+  }
+
+  function choicesForDraftProvider(live, provId) {
+    const id = String(provId || "").trim();
+    if (!id) return [];
+    let raw = [];
+    if (typeof getModelChoices === "function") {
+      const res = getModelChoices(id);
+      if (Array.isArray(res)) raw = res;
+    } else {
+      const meta = availableProvidersList(live).find((p) => p.id === id);
+      if (meta) {
+        if (Array.isArray(meta.model_items) && meta.model_items.length) raw = meta.model_items;
+        else if (Array.isArray(meta.models) && meta.models.length) raw = meta.models;
+        else if (meta.default_model) raw = [meta.default_model];
+      }
+    }
+    const seen = new Set();
+    const out = [];
+    const currentModel = String(draft?.model || "").trim();
+    const pushItem = (entry) => {
+      const itemId = typeof entry === "string" ? entry.trim() : String(entry?.id || "").trim();
+      if (!itemId || seen.has(itemId)) return;
+      seen.add(itemId);
+      const itemLabel = typeof entry === "object" && entry && typeof entry.label === "string"
+        ? entry.label.trim()
+        : "";
+      out.push({ id: itemId, label: itemLabel });
+    };
+    if (currentModel) pushItem(currentModel);
+    raw.forEach(pushItem);
+    return out.slice(0, 8);
+  }
+
+  function renderModelChips(live) {
+    if (!refs.aiModelChips || !d || !draft) return;
+    const picks = choicesForDraftProvider(live, draft.aiProvider);
+    const cur = draft.model.trim();
+    const chipNodes = picks.map((item) => {
+      const active = item.id === cur;
+      const chip = makeNode(
+        d,
+        "button",
+        active ? "cad-model-chip active" : "cad-model-chip",
+        formatModelLabel(item.id, item.label)
+      );
+      chip.type = "button";
+      chip.title = item.id;
+      chip.dataset.model = item.id;
+      chip.setAttribute("aria-pressed", active ? "true" : "false");
+      chip.disabled = busy;
+      chip.addEventListener("click", () => {
+        draft.model = item.id;
+        if (refs.aiModel) refs.aiModel.value = item.id;
+        syncDynamicSections();
+      });
+      return chip;
+    });
+    refs.aiModelChips.replaceChildren(...chipNodes);
+  }
+
+  function triggerModelDiscovery(provId) {
+    const seq = ++modelLoadSeq;
+    const id = String(provId || "").trim();
+    if (typeof fetchProviderModelsFn !== "function" || !id) return;
+    const live = readLiveState();
+    if (needsKeyForProvider(live, id)) return;
+    Promise.resolve(fetchProviderModelsFn(id))
+      .then(() => {
+        if (!openState || seq !== modelLoadSeq || !draft || draft.aiProvider !== id) return;
+        renderModelChips(readLiveState());
+      })
+      .catch(() => {});
+  }
+
+  async function maybePersistAiConfig() {
+    if (!draft) return;
+    const nextProv = String(draft.aiProvider || "").trim();
+    const nextModel = String(draft.model || "").trim();
+    if (!nextProv || (nextProv === initialAiProvider && nextModel === initialModel)) return;
+    const live = readLiveState();
+    if (needsKeyForProvider(live, nextProv)) return;
+    if (typeof onSaveAiConfig === "function") {
+      await onSaveAiConfig({ ai_provider: nextProv, model: nextModel });
+    }
+  }
 
   function readLiveState() {
     const raw = typeof getState === "function" ? getState() : {};
@@ -521,6 +654,10 @@ export function createPreflightModalController({
       : Boolean(live.autoPipeline?.ai_nbv_infill);
 
     initialSkipPreflight = defs.skip_preflight_when_defaults_ready;
+    const aiProvider = String(live.provider || "").trim();
+    const model = String(live.model || "").trim();
+    initialAiProvider = aiProvider;
+    initialModel = model;
 
     return {
       projectName: mode === "new_project"
@@ -542,12 +679,15 @@ export function createPreflightModalController({
       autopilotEnabled,
       autopilotAutoCad,
       autopilotNbvInfill,
+      aiProvider,
+      model,
       saveAsDefaults: mode === "studio_defaults",
       skipPreflight: defs.skip_preflight_when_defaults_ready,
     };
   }
 
   function computeDraftReadiness(live) {
+    const effProvider = String(draft.aiProvider || live.provider || "").trim();
     return computeAutopilotReadiness({
       ...live,
       matPreset: draft.matPreset,
@@ -563,6 +703,10 @@ export function createPreflightModalController({
       captureProfile: draft.captureProfile,
       autoCad: draft.autopilotAutoCad,
       aiNbvInfill: draft.autopilotNbvInfill,
+      provider: effProvider,
+      model: draft.model.trim(),
+      needsLocalExec: LOCAL_CLI_PROVIDERS.has(effProvider),
+      providerConfigured: providerIsConfigured(live, effProvider),
     });
   }
 
@@ -604,6 +748,8 @@ export function createPreflightModalController({
       autopilotEnabled: Boolean(draft.autopilotEnabled),
       autopilotAutoCad: Boolean(draft.autopilotAutoCad),
       autopilotNbvInfill: Boolean(draft.autopilotNbvInfill),
+      aiProvider: String(draft.aiProvider || "").trim(),
+      model: String(draft.model || "").trim(),
       confirmPreflight: Boolean(confirmPreflight),
     };
     if (confirmPreflight) {
@@ -627,6 +773,8 @@ export function createPreflightModalController({
       purpose: refs.purpose,
       photos: refs.includePhotos,
       review: refs.requireReview,
+      provider: refs.aiProvider,
+      model: refs.aiModel,
       settings: refs.btnConfigure,
     };
     const el = targetMap[focusField];
@@ -760,15 +908,27 @@ export function createPreflightModalController({
       );
     }
 
-    // Section 4 AI & Execution summary
+    // Section 4 AI Model & Execution summary
+    const effProvider = String(draft.aiProvider || live.provider || "").trim();
+    const effModel = draft.model.trim();
     if (refs.aiSummaryText) {
-      const prov = compactProviderName(live.provider, live.providerLabel);
-      const model = String(live.model || "").trim();
+      const prov = compactProviderName(effProvider, effProvider === live.provider ? live.providerLabel : "");
       const ad = compactAdapterName(live.adapter, live.adapterLabel);
-      const aiPart = model ? `${prov} (${model})` : prov;
+      const aiPart = effModel ? `${prov} (${formatModelLabel(effModel)})` : prov;
       const execPart = live.codeExecEnabled ? "On" : "Off";
       refs.aiSummaryText.textContent = `AI: ${aiPart} · CAD: ${ad} · Local Exec: ${execPart}`;
     }
+    if (refs.aiProvider) {
+      refs.aiProvider.disabled = busy;
+      if (effProvider && refs.aiProvider.value !== effProvider) refs.aiProvider.value = effProvider;
+    }
+    if (refs.aiModel) {
+      refs.aiModel.disabled = busy;
+    }
+    if (refs.aiKeyHint) {
+      refs.aiKeyHint.hidden = !needsKeyForProvider(live, effProvider);
+    }
+    renderModelChips(live);
 
     // Warnings list inside Section 4
     if (refs.warningsList) {
@@ -823,6 +983,7 @@ export function createPreflightModalController({
         const created = await onCreateProject(projectPayload);
         if (created === false) return;
       }
+      await maybePersistAiConfig();
       close();
     } finally {
       busy = false;
@@ -846,6 +1007,7 @@ export function createPreflightModalController({
       ) {
         await onSaveDefaults({ skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight) });
       }
+      await maybePersistAiConfig();
       close();
     } finally {
       busy = false;
@@ -874,6 +1036,7 @@ export function createPreflightModalController({
       ) {
         await onSaveDefaults({ skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight) });
       }
+      await maybePersistAiConfig();
       close();
       if (typeof onLaunchScan === "function") {
         await onLaunchScan(projectPayload);
@@ -1320,9 +1483,9 @@ export function createPreflightModalController({
     sec3.appendChild(toggleRow);
     body.appendChild(sec3);
 
-    // Section 4 — AI & Execution Check
+    // Section 4 — AI Model & Execution
     const sec4 = makeNode(d, "section", "panel-sub preflight-section");
-    sec4.appendChild(makeNode(d, "div", "section-kicker", "4. AI & Execution Check"));
+    sec4.appendChild(makeNode(d, "div", "section-kicker", "4. AI Model & Execution"));
     const aiBar = makeNode(d, "div", "preflight-between-row");
     const aiSummaryText = makeNode(d, "span", "preflight-ai-summary", "");
     aiSummaryText.id = "pfAiSummaryText";
@@ -1338,6 +1501,81 @@ export function createPreflightModalController({
     aiBar.appendChild(aiSummaryText);
     aiBar.appendChild(cfgBtn);
     sec4.appendChild(aiBar);
+
+    const aiGrid = makeNode(d, "div", "field-grid-2");
+    const provField = makeNode(d, "div", "field");
+    const provLbl = makeNode(d, "label", "", "AI Provider");
+    provLbl.setAttribute("for", "pfAiProvider");
+    const provSelect = makeNode(d, "select", "pf-select");
+    provSelect.id = "pfAiProvider";
+    const providersList = availableProvidersList(live);
+    providersList.forEach((p) => {
+      const lblBase = p.name || compactProviderName(p.id);
+      const optLabel = needsKeyForProvider(live, p.id) ? `${lblBase} (needs API key)` : lblBase;
+      const opt = makeNode(d, "option", "", optLabel);
+      opt.value = p.id;
+      provSelect.appendChild(opt);
+    });
+    if (draft.aiProvider && !providersList.some((p) => p.id === draft.aiProvider)) {
+      const opt = makeNode(d, "option", "", compactProviderName(draft.aiProvider, live.providerLabel));
+      opt.value = draft.aiProvider;
+      provSelect.appendChild(opt);
+    }
+    provSelect.value = draft.aiProvider;
+    provSelect.addEventListener("change", () => {
+      const nextProv = provSelect.value;
+      draft.aiProvider = nextProv;
+      const liveNow = readLiveState();
+      const meta = availableProvidersList(liveNow).find((p) => p.id === nextProv);
+      const nextModel = typeof getDefaultModelForProvider === "function"
+        ? String(getDefaultModelForProvider(nextProv) || "")
+        : String(meta?.default_model || "");
+      draft.model = nextModel;
+      if (refs.aiModel) refs.aiModel.value = nextModel;
+      syncDynamicSections();
+      triggerModelDiscovery(nextProv);
+    });
+    refs.aiProvider = provSelect;
+    provField.appendChild(provLbl);
+    provField.appendChild(provSelect);
+
+    const modelField = makeNode(d, "div", "field");
+    const modelLbl = makeNode(d, "label", "", "AI Model");
+    modelLbl.setAttribute("for", "pfAiModel");
+    const modelInput = makeNode(d, "input", "pf-input");
+    modelInput.id = "pfAiModel";
+    modelInput.type = "text";
+    modelInput.placeholder = "Default model or type any ID…";
+    modelInput.setAttribute("autocomplete", "off");
+    modelInput.value = draft.model;
+    modelInput.addEventListener("input", () => {
+      draft.model = modelInput.value;
+      syncDynamicSections();
+    });
+    refs.aiModel = modelInput;
+    modelField.appendChild(modelLbl);
+    modelField.appendChild(modelInput);
+
+    aiGrid.appendChild(provField);
+    aiGrid.appendChild(modelField);
+    sec4.appendChild(aiGrid);
+
+    const modelChips = makeNode(d, "div", "cad-model-chips");
+    modelChips.id = "pfAiModelChips";
+    modelChips.setAttribute("aria-label", "Quick model picks");
+    refs.aiModelChips = modelChips;
+    sec4.appendChild(modelChips);
+
+    const keyHint = makeNode(
+      d,
+      "div",
+      "preflight-hint",
+      "API key needed — click Configure… to add it. Your saved global provider won't be overwritten."
+    );
+    keyHint.id = "pfAiKeyHint";
+    keyHint.hidden = true;
+    refs.aiKeyHint = keyHint;
+    sec4.appendChild(keyHint);
 
     const warnList = makeNode(d, "div", "preflight-warnings-list");
     warnList.id = "pfWarningsList";
@@ -1431,6 +1669,7 @@ export function createPreflightModalController({
     draft = buildDraftFromState(live, currentMode, initialProjectName);
     openState = true;
     render();
+    triggerModelDiscovery(draft.aiProvider);
     if (modalEl) modalEl.hidden = false;
     if (typeof openModalFn === "function") {
       openModalFn(modalEl, close);

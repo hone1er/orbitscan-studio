@@ -646,4 +646,119 @@ describe("createPreflightModalController", () => {
     assert.equal(savedDefaults[0].default_autopilot_nbv_infill, true);
     assert.equal(ctrl.isOpen(), false);
   });
+
+  it("supports AI provider & model picker, quick chips, async discovery, keyless guard, and forwarding", async () => {
+    const doc = createStrictFakeDom();
+    const modalEl = doc.createElement("div");
+    modalEl.id = "preflightModal";
+    modalEl.hidden = true;
+
+    const savedAiConfigs = [];
+    const createdProjects = [];
+    const persistedProjects = [];
+    const fetchedProviders = [];
+    let liveModelsByProv = {
+      claude_code: [{ id: "sonnet" }, { id: "opus" }],
+      t3_code: [{ id: "antigravity:gemini-4-neon" }],
+    };
+    const providers = [
+      { id: "claude_code", name: "Claude Code CLI", default_model: "sonnet", models: ["sonnet", "opus"], requires_api_key: false, available: true },
+      { id: "t3_code", name: "T3 Code Harness", default_model: "antigravity:gemini-4-neon", models: ["antigravity:gemini-4-neon"], requires_api_key: false, available: true },
+      { id: "openai", name: "OpenAI", default_model: "gpt-4.1", models: ["gpt-4.1"], requires_api_key: true, available: true },
+    ];
+
+    const ctrl = createPreflightModalController({
+      modalEl,
+      doc,
+      openModalFn: () => {},
+      closeModalFn: () => {},
+      getState: () => ({
+        projectName: "Bracket",
+        matPreset: "standard",
+        provider: "claude_code",
+        model: "sonnet",
+        providers,
+        adapter: "solidcraft",
+        providerConfigured: true,
+        codeExecEnabled: true,
+        avArmed: true,
+        studioDefaults: DEFAULT_STUDIO_PREFS,
+      }),
+      getModelChoices: (provId) => liveModelsByProv[provId] || [],
+      getDefaultModelForProvider: (provId) => providers.find((p) => p.id === provId)?.default_model || "",
+      fetchProviderModelsFn: async (provId) => {
+        fetchedProviders.push(provId);
+        if (provId === "t3_code") {
+          liveModelsByProv = {
+            ...liveModelsByProv,
+            t3_code: [
+              { id: "antigravity:gemini-4-neon" },
+              { id: "claudeAgent:claude-opus-5-6" },
+            ],
+          };
+        }
+      },
+      providerNeedsKeyFn: (provId) => provId === "openai",
+      onSaveAiConfig: async (cfg) => savedAiConfigs.push(cfg),
+      onCreateProject: async (p) => { createdProjects.push(p); return true; },
+      onPersistProject: async (p) => persistedProjects.push(p),
+    });
+
+    ctrl.open({ mode: "new_project", initialProjectName: "Lamp Ear" });
+    await new Promise((r) => setTimeout(r, 0));
+
+    const provSel = modalEl.byId("pfAiProvider");
+    const modelInput = modalEl.byId("pfAiModel");
+    const keyHint = modalEl.byId("pfAiKeyHint");
+    assert.equal(provSel.value, "claude_code");
+    assert.equal(modelInput.value, "sonnet");
+    assert.equal(keyHint.hidden, true);
+    assert.ok(fetchedProviders.includes("claude_code"));
+
+    // Label marks keyless cloud provider
+    const openaiOpt = provSel.findAll((n) => n.tagName === "OPTION").find((o) => o.value === "openai");
+    assert.ok(openaiOpt.textContent.includes("(needs API key)"));
+
+    // Switch to keyless cloud provider -> shows key hint, skips save on persist
+    provSel.value = "openai";
+    provSel.dispatch("change");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(keyHint.hidden, false);
+    assert.equal(modelInput.value, "gpt-4.1");
+    assert.ok(!fetchedProviders.includes("openai"));
+
+    // Switch to t3_code -> async discovery populates chips -> click chip -> create saves config + forwards
+    provSel.value = "t3_code";
+    provSel.dispatch("change");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(keyHint.hidden, true);
+    assert.ok(fetchedProviders.includes("t3_code"));
+
+    const chips = modalEl.byId("pfAiModelChips").findAll((n) => n.tagName === "BUTTON");
+    assert.equal(chips.length, 2);
+    const opusChip = chips.find((c) => c.dataset.model === "claudeAgent:claude-opus-5-6");
+    assert.ok(opusChip);
+    opusChip.click();
+    assert.equal(modelInput.value, "claudeAgent:claude-opus-5-6");
+
+    modalEl.byId("btnPreflightCreateProject").click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(createdProjects.length, 1);
+    assert.equal(createdProjects[0].aiProvider, "t3_code");
+    assert.equal(createdProjects[0].model, "claudeAgent:claude-opus-5-6");
+    assert.equal(savedAiConfigs.length, 1);
+    assert.deepEqual(savedAiConfigs[0], { ai_provider: "t3_code", model: "claudeAgent:claude-opus-5-6" });
+
+    // Keyless cloud selection does NOT call onSaveAiConfig
+    ctrl.open({ mode: "edit_brief" });
+    await new Promise((r) => setTimeout(r, 0));
+    const provSel2 = modalEl.byId("pfAiProvider");
+    provSel2.value = "openai";
+    provSel2.dispatch("change");
+    modalEl.byId("pfBtnSaveOnly").click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(savedAiConfigs.length, 1);
+    assert.equal(persistedProjects.length, 1);
+    assert.equal(persistedProjects[0].aiProvider, "openai");
+  });
 });
