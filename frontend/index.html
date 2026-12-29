@@ -2070,6 +2070,130 @@
       color: #fcd34d;
     }
 
+    /* Live Autopilot CAD Brief Summary & Pre-Flight Run Brief Modal */
+    #autopilotCadSummary {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 8px 9px; border-radius: 9px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.52);
+    }
+    #autopilotCadSummary[hidden] { display: none; }
+    .autopilot-cad-pills {
+      display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
+    }
+    .autopilot-cad-pills button.badge {
+      cursor: pointer; border: 1px solid rgba(148, 163, 184, 0.22);
+      padding: 3px 8px; font-size: 11px; line-height: 1.25;
+      min-height: 0; border-radius: 7px;
+    }
+    .autopilot-cad-pills button.badge:hover {
+      border-color: var(--cyan);
+    }
+    .autopilot-warn-strip {
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .autopilot-warn-strip[hidden] { display: none; }
+    .autopilot-warn-strip button.badge {
+      justify-content: flex-start; text-align: left; white-space: normal;
+      cursor: pointer; border: 1px solid rgba(245, 158, 11, 0.32);
+      padding: 4px 8px; font-size: 11px; min-height: 0; border-radius: 7px;
+    }
+    .autopilot-warn-strip button.badge.b-fail {
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+    #autopilotCadSummary #btnAutopilotEditBrief {
+      align-self: flex-start;
+    }
+    #preflightModal[hidden] { display: none; }
+    #preflightModal .preflight-card {
+      width: min(680px, 94vw);
+      max-height: 92vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #preflightModal .preflight-head {
+      align-items: flex-start;
+    }
+    #preflightModal .preflight-head-left {
+      display: flex; flex-direction: column; gap: 4px; min-width: 0;
+    }
+    #preflightModal .preflight-title {
+      margin: 0; font-size: 15px; font-weight: 800; letter-spacing: -0.01em; color: var(--text);
+    }
+    #preflightModal .preflight-subtitle {
+      font-size: 12px; color: var(--muted);
+    }
+    #preflightModal .preflight-body {
+      flex: 1 1 auto; min-height: 0; overflow-y: auto;
+      padding: 16px 18px; display: flex; flex-direction: column; gap: 13px;
+    }
+    #preflightModal .preflight-section {
+      padding: 13px 15px; gap: 10px;
+    }
+    #preflightModal .preflight-inline-row {
+      gap: 8px; align-items: center;
+    }
+    #preflightModal .preflight-muted-label {
+      font-size: 12px; color: var(--muted); font-weight: 600;
+    }
+    #preflightModal .preflight-between-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap;
+    }
+    #preflightModal .preflight-preset-text,
+    #preflightModal .preflight-ai-summary {
+      font-size: 12.5px; color: var(--text); font-weight: 600; line-height: 1.4;
+    }
+    #preflightModal .preflight-hint {
+      font-size: 11.5px; color: var(--muted); line-height: 1.4;
+    }
+    #preflightModal .preflight-toggle-row {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    #preflightModal .preflight-check-pill {
+      padding: 7px 10px; font-size: 12.5px;
+    }
+    #preflightModal .pf-photo-count {
+      width: auto; min-width: 104px;
+    }
+    #preflightModal .preflight-suggest-chip[hidden] { display: none; }
+    #preflightModal .preflight-warnings-list {
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    #preflightModal .preflight-warnings-list[hidden] { display: none; }
+    #preflightModal .preflight-warnings-list .badge {
+      white-space: normal; text-align: left; justify-content: flex-start;
+      padding: 5px 9px; font-size: 11.5px;
+    }
+    #preflightModal input,
+    #preflightModal select,
+    #preflightModal textarea {
+      font-size: 16px;
+    }
+    #preflightModal .preflight-footer {
+      position: sticky; bottom: 0; flex-shrink: 0;
+      padding: 12px 18px; border-top: 1px solid var(--border);
+      background: #0e1625;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    #preflightModal .preflight-footer-checks {
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    #preflightModal .preflight-foot-check {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12.5px; font-weight: 600; color: var(--text); cursor: pointer;
+    }
+    #preflightModal .preflight-foot-check input {
+      width: auto; margin: 0;
+    }
+    #preflightModal .preflight-foot-quiet {
+      font-size: 11.5px; font-weight: 500; color: var(--muted);
+    }
+    #preflightModal .preflight-footer-actions {
+      display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
+    }
+
     /* §3 375 px One-Handed Mobile Web Layout Rules */
     @media (max-width: 540px) {
       html, body { overflow-x: clip; }
@@ -2097,6 +2221,14 @@
       #cadNextActionResumeSlot input,
       #cadNextActionResumeSlot textarea { font-size: 16px; }
       .cad-per-face-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      #preflightModal .preflight-footer-actions {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      #preflightModal .preflight-footer-actions button {
+        width: 100%;
+        min-height: 44px;
+      }
     }
   </style>
 </head>
@@ -2433,6 +2565,11 @@
                     <span>Auto-run AI Mesh → CAD</span>
                   </label>
                   <div id="autopilotCadHint" style="font-size:10.5px;color:var(--muted);" hidden></div>
+                  <div id="autopilotCadSummary" data-testid="autopilot-cad-summary" hidden>
+                    <div id="autopilotCadPills" class="autopilot-cad-pills"></div>
+                    <div id="autopilotReadinessWarn" class="autopilot-warn-strip" hidden></div>
+                    <button type="button" id="btnAutopilotEditBrief" class="sm ghost" data-testid="autopilot-edit-brief-btn">Edit CAD Brief…</button>
+                  </div>
                   <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;margin:0;">
                     <input type="checkbox" id="chkAutopilotQuiet" checked style="width:auto;" />
                     <span>Quiet until final part is ready</span>
@@ -3423,7 +3560,11 @@
         <div class="panel">
           <div class="panel-title">
             <span>3. Convert Scan to Parametric CAD</span>
-            <span id="cadJobStatusBadge" class="badge b-muted">Ready</span>
+            <div class="row-auto" style="gap:6px;">
+              <button type="button" id="btnSaveCadAsDefault" class="sm ghost" hidden>Save as Default</button>
+              <button type="button" id="btnOpenStudioDefaults" class="sm ghost" data-testid="open-studio-defaults-btn">⚙ Studio Defaults</button>
+              <span id="cadJobStatusBadge" class="badge b-muted">Ready</span>
+            </div>
           </div>
 
           <div class="field">
@@ -5001,6 +5142,9 @@
 
   <!-- §6 In-App Build & Wiring Guides Hub Modal -->
   <div id="guidesModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Build and Wiring Guides"></div>
+
+  <!-- Pre-Flight Run Brief & Studio Defaults Modal -->
+  <div id="preflightModal" class="modal-backdrop modal" role="dialog" aria-modal="true" aria-labelledby="preflightTitle" data-testid="preflight-modal" hidden></div>
 
   <!-- Clean OSS Footer (AGPLv3 §13 Source Link Always Visible) -->
   <footer class="oss-footer" role="contentinfo">

@@ -126,6 +126,15 @@ import {
 import { createBenchWizardController } from "./bench_wizard.js";
 import { createGuidesHubController } from "./guides_hub.js";
 import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal_wizard.js";
+import {
+  DEFAULT_STUDIO_PREFS,
+  STUDIO_MATERIALS,
+  normalizeStudioDefaults,
+  computeAutopilotReadiness,
+  shouldOpenPreflightModal,
+  differsFromStudioDefaults,
+  createPreflightModalController,
+} from "./preflight_modal.js";
 
     let THREE = null, OrbitControls = null, STLLoader = null;
 
@@ -240,6 +249,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
 
     // AI Mesh -> CAD Studio & Onboarding state
     let cadAgentStatus = null;
+    let studioDefaults = normalizeStudioDefaults(DEFAULT_STUDIO_PREFS);
+    let preflightModalRef = null;
     let selectedCadAdapter = "solidcraft";
     let activeCadJobId = null;
     let activeCadJobObj = null;
@@ -1476,12 +1487,14 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     document.getElementById("surfaceModeSelect")?.addEventListener("change", (ev) => {
       activeSurfaceMode = ev.target.value === "smooth_plastic" ? "smooth_plastic" : "standard";
       syncCaptureProfileAndSurfaceUi();
+      onCadBriefFormChanged();
     });
 
     document.getElementById("captureProfileSelect")?.addEventListener("change", (ev) => {
       activeCaptureProfile = String(ev.target.value || "standard_rear_1x");
       syncCaptureProfileAndSurfaceUi();
       sendCaptureProfileWs(activeCaptureProfile);
+      onCadBriefFormChanged();
     });
 
     document.getElementById("chkPhotometric4Led")?.addEventListener("change", (ev) => {
@@ -1492,6 +1505,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
       syncCaptureProfileAndSurfaceUi();
       sendCaptureProfileWs(activeCaptureProfile);
+      onCadBriefFormChanged();
     });
 
     document.getElementById("viewerLivePillToggle")?.addEventListener("click", () => {
@@ -3256,7 +3270,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
       renderProTools(s);
       renderFlipWorkflowUI(s);
+      hydrateProjectBriefFromSession(s, { switchedSession });
       renderAutopilotUI(s);
+      syncSaveAsDefaultButton();
       if (s.active_vision_activity !== undefined) {
         applyActiveVisionActivity(s.active_vision_activity || null);
       } else {
@@ -3266,6 +3282,272 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     }
 
     let lastAutopilotCadNotifyKey = null;
+
+    function isActiveElementTextInput() {
+      const ae = typeof document !== "undefined" ? document.activeElement : null;
+      if (!ae) return false;
+      const tag = String(ae.tagName || "").toUpperCase();
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(ae.isContentEditable);
+    }
+
+    function getCurrentBriefSnapshot() {
+      const matEl = document.getElementById("cadMaterial");
+      const incEl = document.getElementById("cadIncludeScanPhotos");
+      const cntEl = document.getElementById("cadScanPhotoCount");
+      const revEl = document.getElementById("cadRequireReview");
+      const flags = Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f));
+      return {
+        material: matEl?.value || studioDefaults.default_material,
+        goal: cadContextGoal || studioDefaults.default_cad_goal,
+        includeScanPhotos: Boolean(incEl?.checked),
+        scanPhotoCount: Number(cntEl?.value || studioDefaults.default_cad_scan_photo_count || 8),
+        requireReview: revEl ? Boolean(revEl.checked) : studioDefaults.require_independent_review,
+        surfaceMode: activeSurfaceMode || studioDefaults.default_surface_mode,
+        captureProfile: activeCaptureProfile || studioDefaults.default_capture_profile,
+        featureFlags: flags,
+      };
+    }
+
+    function syncSaveAsDefaultButton() {
+      const btn = document.getElementById("btnSaveCadAsDefault");
+      if (!btn) return;
+      btn.hidden = !differsFromStudioDefaults(getCurrentBriefSnapshot(), studioDefaults);
+    }
+
+    function hydrateStudioDefaultsToForm({ preserveCadContext = false } = {}) {
+      const defs = normalizeStudioDefaults(studioDefaults);
+      const matEl = document.getElementById("cadMaterial");
+      if (matEl) matEl.value = defs.default_material;
+      const revEl = document.getElementById("cadRequireReview");
+      if (revEl) revEl.checked = Boolean(defs.require_independent_review);
+      const incEl = document.getElementById("cadIncludeScanPhotos");
+      if (incEl) incEl.checked = Boolean(defs.default_cad_include_scan_photos);
+      const cntEl = document.getElementById("cadScanPhotoCount");
+      if (cntEl) cntEl.value = String(defs.default_cad_scan_photo_count);
+      if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
+
+      activeSurfaceMode = defs.default_surface_mode;
+      activeCaptureProfile = defs.default_capture_profile;
+      if (typeof syncCaptureProfileAndSurfaceUi === "function") syncCaptureProfileAndSurfaceUi();
+
+      if (!preserveCadContext) {
+        if (typeof setCadRebuildGoal === "function") {
+          setCadRebuildGoal(defs.default_cad_goal, { markDirty: false });
+        }
+        cadContextFlags.clear();
+        defs.default_cad_feature_flags.forEach((f) => cadContextFlags.add(f));
+        const flagsGroup = document.getElementById("cadFeatureFlagsGroup");
+        if (flagsGroup) {
+          flagsGroup.querySelectorAll(".cad-flag-chip").forEach((btn) => {
+            syncCadFlagChip(btn, cadContextFlags.has(btn.dataset.flag));
+          });
+        }
+        if (typeof updateCadContextBadge === "function") updateCadContextBadge();
+        cadContextDirty = false;
+      }
+      syncSaveAsDefaultButton();
+    }
+
+    function hydrateProjectBriefFromSession(s, { switchedSession = false } = {}) {
+      if (!s || typeof s !== "object") return;
+      const dirty = isFormDirty({
+        cadContextDirty,
+        cadConnectorFormDirty: false,
+        resumeUserEdited: false,
+        failedResumeUserEdited: false,
+        activeElementIsInput: isActiveElementTextInput(),
+      });
+      if (!switchedSession && dirty) return;
+
+      const ap = s.auto_pipeline && typeof s.auto_pipeline === "object" ? s.auto_pipeline : {};
+      const ctx = (s.last_cad_context && typeof s.last_cad_context === "object")
+        ? s.last_cad_context
+        : (ap.cad_context && typeof ap.cad_context === "object" ? ap.cad_context : null);
+      const defs = normalizeStudioDefaults(studioDefaults);
+
+      if (switchedSession || !cadContextDirty) {
+        const matVal = STUDIO_MATERIALS.includes(ap.material) ? ap.material : defs.default_material;
+        const matEl = document.getElementById("cadMaterial");
+        if (matEl) matEl.value = matVal;
+
+        const goalVal = ap.cad_goal || ctx?.rebuild_goal || defs.default_cad_goal;
+        if (typeof setCadRebuildGoal === "function") {
+          setCadRebuildGoal(goalVal, { markDirty: false });
+        }
+
+        const incPhotos = typeof ap.cad_include_scan_photos === "boolean"
+          ? ap.cad_include_scan_photos
+          : defs.default_cad_include_scan_photos;
+        const incEl = document.getElementById("cadIncludeScanPhotos");
+        if (incEl) incEl.checked = incPhotos;
+
+        const rawCount = Number(ap.cad_scan_photo_count);
+        const countVal = Number.isFinite(rawCount)
+          ? Math.max(4, Math.min(16, Math.round(rawCount)))
+          : defs.default_cad_scan_photo_count;
+        const cntEl = document.getElementById("cadScanPhotoCount");
+        if (cntEl) cntEl.value = String(countVal);
+        if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
+
+        const reqRev = typeof ap.cad_require_review === "boolean"
+          ? ap.cad_require_review
+          : defs.require_independent_review;
+        const revEl = document.getElementById("cadRequireReview");
+        if (revEl) revEl.checked = reqRev;
+
+        if (switchedSession && typeof ap.notes === "string") {
+          const notesEl = document.getElementById("cadNotes");
+          if (notesEl) notesEl.value = ap.notes;
+        }
+
+        if (s.surface_mode === "standard" || s.surface_mode === "smooth_plastic") {
+          activeSurfaceMode = s.surface_mode;
+        } else if (switchedSession) {
+          activeSurfaceMode = defs.default_surface_mode;
+        }
+        if (typeof s.capture_profile === "string" && s.capture_profile) {
+          activeCaptureProfile = s.capture_profile;
+        } else if (switchedSession) {
+          activeCaptureProfile = defs.default_capture_profile;
+        }
+        if (typeof syncCaptureProfileAndSurfaceUi === "function") {
+          syncCaptureProfileAndSurfaceUi();
+        }
+
+        if (ctx && typeof hydrateCadContextFromSession === "function") {
+          hydrateCadContextFromSession(s, { force: switchedSession });
+        } else if (switchedSession) {
+          cadContextFlags.clear();
+          defs.default_cad_feature_flags.forEach((f) => cadContextFlags.add(f));
+          const flagsGroup = document.getElementById("cadFeatureFlagsGroup");
+          if (flagsGroup) {
+            flagsGroup.querySelectorAll(".cad-flag-chip").forEach((btn) => {
+              syncCadFlagChip(btn, cadContextFlags.has(btn.dataset.flag));
+            });
+          }
+          if (typeof updateCadContextBadge === "function") updateCadContextBadge();
+          cadContextDirty = false;
+        }
+      }
+    }
+
+    function applyBriefToTab2Form(brief) {
+      if (!brief || typeof brief !== "object") return;
+      const nameEl = document.getElementById("cadPartName");
+      if (nameEl && typeof brief.projectName === "string" && brief.projectName.trim()) {
+        nameEl.value = brief.projectName.trim();
+      }
+      const matEl = document.getElementById("cadMaterial");
+      if (matEl && STUDIO_MATERIALS.includes(brief.material)) {
+        matEl.value = brief.material;
+      }
+      if (typeof setCadRebuildGoal === "function" && brief.goal) {
+        setCadRebuildGoal(brief.goal, { markDirty: false });
+      }
+      const purposeEl = document.getElementById("cadPurpose");
+      if (purposeEl && typeof brief.purpose === "string") {
+        purposeEl.value = brief.purpose.trim().slice(0, 400);
+      }
+      if (Array.isArray(brief.featureFlags)) {
+        cadContextFlags.clear();
+        brief.featureFlags.forEach((f) => {
+          if (Object.prototype.hasOwnProperty.call(CAD_FEATURE_FLAG_LABELS, f)) {
+            cadContextFlags.add(f);
+          }
+        });
+        const flagsGroup = document.getElementById("cadFeatureFlagsGroup");
+        if (flagsGroup) {
+          flagsGroup.querySelectorAll(".cad-flag-chip").forEach((btn) => {
+            syncCadFlagChip(btn, cadContextFlags.has(btn.dataset.flag));
+          });
+        }
+      }
+      const incEl = document.getElementById("cadIncludeScanPhotos");
+      if (incEl && typeof brief.includeScanPhotos === "boolean") {
+        incEl.checked = brief.includeScanPhotos;
+      }
+      const cntEl = document.getElementById("cadScanPhotoCount");
+      if (cntEl && Number.isFinite(Number(brief.scanPhotoCount))) {
+        cntEl.value = String(Math.max(4, Math.min(16, Math.round(Number(brief.scanPhotoCount)))));
+      }
+      if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
+      const revEl = document.getElementById("cadRequireReview");
+      if (revEl && typeof brief.requireReview === "boolean") {
+        revEl.checked = brief.requireReview;
+      }
+      if (brief.surfaceMode === "standard" || brief.surfaceMode === "smooth_plastic") {
+        activeSurfaceMode = brief.surfaceMode;
+      }
+      if (typeof brief.captureProfile === "string" && brief.captureProfile) {
+        activeCaptureProfile = brief.captureProfile;
+      }
+      if (typeof syncCaptureProfileAndSurfaceUi === "function") syncCaptureProfileAndSurfaceUi();
+      if (typeof updateCadContextBadge === "function") updateCadContextBadge();
+      cadContextDirty = false;
+      syncSaveAsDefaultButton();
+      if (currentSession) renderAutopilotUI(currentSession);
+    }
+
+    function buildAutopilotReadinessContext(sessionArg = currentSession) {
+      const s = sessionArg || currentSession || {};
+      const ap = s.auto_pipeline || {};
+      const cfg = cadAgentStatus?.config || {};
+      const providerId = String(cfg.ai_provider || document.getElementById("cadAiProvider")?.value || "").trim();
+      const adapterId = String(cfg.cad_adapter || selectedCadAdapter || "solidcraft").trim();
+      const modelId = String(cfg.model || document.getElementById("cadAiModel")?.value || "").trim();
+      const printerObj = getActivePrinterObj();
+      const calObj = lastRigCalibration || lastRigSnapshot?.rig_calibration || s.rig_calibration || null;
+      const calRms = Number(calObj?.reprojection_rms_mm ?? calObj?.rms_mm);
+      const rigCalibrated = Boolean(calObj && calObj.valid !== false && Number.isFinite(calRms) && calRms >= 0);
+      const matPreset = String(s.mat_preset || "standard");
+      const confirmScale1to1 = Boolean(
+        document.getElementById("cadConfirmScale1to1")?.checked || s.metrology?.calibrated === true
+      );
+      const avEnabled = Boolean(activeVisionStatus?.control_enabled ?? cadAgentStatus?.ai_rig_control_enabled);
+      const avArmed = Boolean(activeVisionStatus?.session_armed || s.active_vision_armed);
+      const aiNbvInfill = Boolean(document.getElementById("chkAutopilotNbv")?.checked ?? ap.ai_nbv_infill);
+      const autoCad = Boolean(document.getElementById("chkAutopilotCad")?.checked ?? ap.auto_cad ?? true);
+      const presetHintText = String(document.getElementById("heroScanPresetHint")?.textContent || "").trim();
+
+      return {
+        projectName: (document.getElementById("cadPartName")?.value || s.name || "").trim(),
+        matPreset,
+        rigCalibrated,
+        confirmScale1to1,
+        surfaceMode: activeSurfaceMode,
+        captureProfile: activeCaptureProfile,
+        presetSummary: presetHintText,
+        printers: Array.isArray(printersCatalog) ? printersCatalog : [],
+        activePrinterId,
+        printerName: printerObj?.name || "",
+        material: document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
+        goal: cadContextGoal || studioDefaults.default_cad_goal,
+        purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
+        notes: (document.getElementById("cadNotes")?.value || "").trim(),
+        featureFlags: Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f)),
+        includeScanPhotos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+        scanPhotoCount: Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8),
+        requireReview: Boolean(document.getElementById("cadRequireReview")?.checked ?? studioDefaults.require_independent_review),
+        provider: providerId,
+        model: modelId,
+        adapter: adapterId,
+        providerConfigured: cadAgentStatus ? Boolean(cadAgentStatus.configured) : true,
+        codeExecEnabled: Boolean(cadAgentStatus?.code_exec_enabled),
+        needsLocalExec: LOCAL_AGENT_PROVIDERS.has(providerId),
+        avEnabled,
+        avArmed,
+        aiNbvInfill,
+        autoCad,
+        studioDefaults,
+        autoPipeline: ap,
+      };
+    }
+
+    function onCadBriefFormChanged() {
+      syncSaveAsDefaultButton();
+      if (currentSession) renderAutopilotUI(currentSession);
+      if (preflightModalRef) preflightModalRef.refresh();
+    }
 
     function renderAutopilotUI(s) {
       const chkEn = document.getElementById("chkAutopilotEnabled");
@@ -3282,6 +3564,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const chkClean = document.getElementById("chkAutopilotClean");
       const chkCad = document.getElementById("chkAutopilotCad");
       const cadHint = document.getElementById("autopilotCadHint");
+      const cadSummary = document.getElementById("autopilotCadSummary");
+      const cadPillsEl = document.getElementById("autopilotCadPills");
+      const warnStripEl = document.getElementById("autopilotReadinessWarn");
       const chkQuiet = document.getElementById("chkAutopilotQuiet");
       const banner = document.getElementById("autopilotStatusBanner");
       if (!s || !chkEn) return;
@@ -3367,6 +3652,47 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         cadHint.hidden = !(enabled && ap.auto_cad);
         cadHint.textContent = "Uses your configured Mesh → CAD AI provider & adapter automatically.";
       }
+      if (cadSummary) {
+        const showSummary = Boolean(enabled && ap.auto_cad);
+        cadSummary.hidden = !showSummary;
+        if (showSummary) {
+          const readiness = computeAutopilotReadiness(buildAutopilotReadinessContext(s));
+          if (cadPillsEl) {
+            const pillNodes = readiness.pills.map((p) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = `badge ${p.cls}`;
+              btn.textContent = p.label;
+              btn.dataset.pillKey = p.key;
+              btn.addEventListener("click", () => {
+                preflightModalRef?.open({ mode: "edit_brief", focusField: p.focusField, triggerEl: btn });
+              });
+              return btn;
+            });
+            cadPillsEl.replaceChildren(...pillNodes);
+          }
+          if (warnStripEl) {
+            if (readiness.warnings.length > 0) {
+              const warnNodes = readiness.warnings.map((w) => {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = `badge ${w.cls}`;
+                btn.textContent = w.text;
+                btn.dataset.warnKey = w.key;
+                btn.addEventListener("click", () => {
+                  preflightModalRef?.open({ mode: "edit_brief", focusField: w.focusField, triggerEl: btn });
+                });
+                return btn;
+              });
+              warnStripEl.replaceChildren(...warnNodes);
+              warnStripEl.hidden = false;
+            } else {
+              warnStripEl.replaceChildren();
+              warnStripEl.hidden = true;
+            }
+          }
+        }
+      }
 
       if (banner) {
         const st = s.autopilot_state || (s.autopilot_result?.stage ? {
@@ -3422,11 +3748,23 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
     }
 
-    async function persistAutopilotSettings() {
+    async function persistAutopilotSettings(extraPatch = {}) {
       if (!currentSession?.id) return;
+      const patch = extraPatch && typeof extraPatch === "object" ? extraPatch : {};
+      const ctxRes = typeof collectCadContext === "function" ? collectCadContext() : { ok: true, cadContext: undefined };
+      const existingAp = currentSession.auto_pipeline || {};
+      const scanPhotoCountRaw = Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8);
+      const scanPhotoCount = Math.max(4, Math.min(16, Math.round(Number.isFinite(scanPhotoCountRaw) ? scanPhotoCountRaw : 8)));
+      const cadContextVal = patch.cad_context !== undefined
+        ? patch.cad_context
+        : (ctxRes.ok ? (ctxRes.cadContext || null) : (existingAp.cad_context ?? null));
+      const preflightConfirmedAt = patch.preflight_confirmed_at !== undefined
+        ? patch.preflight_confirmed_at
+        : (existingAp.preflight_confirmed_at ?? null);
+
       const payload = {
         auto_pipeline: {
-          ...(currentSession.auto_pipeline || {}),
+          ...existingAp,
           enabled: Boolean(document.getElementById("chkAutopilotEnabled")?.checked),
           ai_nbv_infill: Boolean(document.getElementById("chkAutopilotNbv")?.checked),
           nbv_max_views: Number(document.getElementById("autopilotNbvViews")?.value) || 6,
@@ -3435,8 +3773,27 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           quiet_until_final: Boolean(document.getElementById("chkAutopilotQuiet")?.checked),
           scan_recipe: document.getElementById("autoScanRecipe")?.value || "high",
           recon_detail: document.getElementById("reconDetail")?.value || "full",
+          material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
+          notes: patch.notes !== undefined ? String(patch.notes) : (document.getElementById("cadNotes")?.value || ""),
+          cad_goal: patch.cad_goal || cadContextGoal || studioDefaults.default_cad_goal,
+          cad_include_scan_photos: patch.cad_include_scan_photos !== undefined
+            ? Boolean(patch.cad_include_scan_photos)
+            : Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+          cad_scan_photo_count: patch.cad_scan_photo_count !== undefined
+            ? Math.max(4, Math.min(16, Math.round(Number(patch.cad_scan_photo_count) || 8)))
+            : scanPhotoCount,
+          cad_require_review: patch.cad_require_review !== undefined
+            ? Boolean(patch.cad_require_review)
+            : Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
+          cad_context: cadContextVal,
+          preflight_confirmed_at: preflightConfirmedAt,
         },
+        surface_mode: patch.surface_mode || activeSurfaceMode || "standard",
+        capture_profile: patch.capture_profile || activeCaptureProfile || "standard_rear_1x",
       };
+      if (typeof patch.name === "string" && patch.name.trim() && patch.name.trim() !== currentSession.name) {
+        payload.name = patch.name.trim();
+      }
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
           method: "POST",
@@ -3450,7 +3807,12 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         }
         const updated = await res.json();
         currentSession = updated;
+        if (updated.name) {
+          document.getElementById("activeSessionTitle").textContent = updated.name;
+          document.getElementById("navProjectName").textContent = updated.name;
+        }
         renderAutopilotUI(updated);
+        syncSaveAsDefaultButton();
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
           fetchActiveVisionStatus(currentSession.id);
         }
@@ -4759,6 +5121,9 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (!preserveCadContext && typeof resetCadContextForm === "function") {
         resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
       }
+      if (typeof hydrateStudioDefaultsToForm === "function") {
+        hydrateStudioDefaultsToForm({ preserveCadContext });
+      }
       if (typeof resetCadContinuationState === "function") {
         resetCadContinuationState();
       }
@@ -4811,6 +5176,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
           if (typeof hydrateCadContextFromSession === "function") hydrateCadContextFromSession(s);
+          renderAutopilotUI(s);
+          syncSaveAsDefaultButton();
           renderReferencePhotoStatus(s.reference_photos?.length || 0);
           connectStudioWS(s.id);
           window.scrollTo(0, 0);
@@ -5140,7 +5507,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         e.preventDefault();
         if (autoScanRunning) stopMotorizedAutoScan();
         else if (lastAutoScanStatus === "waiting_for_arm") startNextManualArmRing();
-        else startMotorizedAutoScan();
+        else requestStartMotorizedAutoScan();
       }
     });
 
@@ -5716,13 +6083,39 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     document.getElementById("btnManualStopSide")?.addEventListener("click", () => stopMotorizedAutoScan());
     document.getElementById("btnHeroManualStop")?.addEventListener("click", () => stopMotorizedAutoScan());
 
-    document.getElementById("btnAutoScanRecord").addEventListener("click", () => {
+    function requestStartMotorizedAutoScan(triggerEl = null) {
+      if (!currentSession) return;
+      if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
+      const ctx = buildAutopilotReadinessContext(currentSession);
+      const readiness = computeAutopilotReadiness(ctx);
+      const ap = {
+        ...(currentSession.auto_pipeline || {}),
+        enabled: Boolean(document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled),
+        auto_cad: Boolean(document.getElementById("chkAutopilotCad")?.checked ?? currentSession.auto_pipeline?.auto_cad),
+        ai_nbv_infill: Boolean(document.getElementById("chkAutopilotNbv")?.checked ?? currentSession.auto_pipeline?.ai_nbv_infill),
+      };
+      if (
+        preflightModalRef &&
+        shouldOpenPreflightModal({
+          autoPipeline: ap,
+          studioDefaults,
+          readiness,
+          fromPhysicalButton: false,
+        })
+      ) {
+        preflightModalRef.open({ mode: "launch", triggerEl });
+        return;
+      }
+      startMotorizedAutoScan(false);
+    }
+
+    document.getElementById("btnAutoScanRecord").addEventListener("click", (e) => {
       if (autoScanRunning) stopMotorizedAutoScan();
-      else startMotorizedAutoScan(false);
+      else requestStartMotorizedAutoScan(e.currentTarget);
     });
-    document.getElementById("btnHeroMotorizedScan").addEventListener("click", () => {
+    document.getElementById("btnHeroMotorizedScan").addEventListener("click", (e) => {
       if (autoScanRunning) stopMotorizedAutoScan();
-      else startMotorizedAutoScan(false);
+      else requestStartMotorizedAutoScan(e.currentTarget);
     });
     syncRigArmModeControls();
 
@@ -9895,11 +10288,13 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       activePrinterId = e.target.value;
       syncPrinterUI();
       checkPrinterFitForActivePart();
+      onCadBriefFormChanged();
     });
     document.getElementById("connPrinterSelect").addEventListener("change", (e) => {
       activePrinterId = e.target.value;
       syncPrinterUI();
       checkPrinterFitForActivePart();
+      onCadBriefFormChanged();
     });
     ["customBedX", "customBedY", "customBedZ"].forEach(id => {
       document.getElementById(id).addEventListener("change", () => {
@@ -10948,6 +11343,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         activeVisionStatus = data;
         renderActiveVisionBar(data);
         renderAutopilotUI(currentSession);
+        if (preflightModalRef) preflightModalRef.refresh();
         if (data.activity !== undefined) {
           if (data.activity) {
             applyActiveVisionActivity(data.activity);
@@ -12731,6 +13127,8 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         syncCadProviderFields(true);
         renderCadAdapters();
         renderAiRigConsentCard(data);
+        if (currentSession) renderAutopilotUI(currentSession);
+        if (preflightModalRef) preflightModalRef.refresh();
         if (currentSession?.id) fetchActiveVisionStatus(currentSession.id);
         if (typeof renderAutoFallbackAllowlist === "function") renderAutoFallbackAllowlist(data);
         if (lastDisplayedCadJob) renderCadActionCard(lastDisplayedCadJob); // consent may have changed
@@ -13200,7 +13598,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     function hydrateCadContextFromSession(session, opts) {
       const force = Boolean(opts && opts.force);
       if (!force && cadContextDirty) return;
-      const ctx = session?.last_cad_context;
+      const ctx = session?.last_cad_context || session?.auto_pipeline?.cad_context;
       if (!ctx || typeof ctx !== "object") return;
       resetCadContextForm({ includeGoal: true, collapseDrawer: false, markDirty: false });
       if (typeof ctx.rebuild_goal === "string") {
@@ -13524,13 +13922,17 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       if (goalGroup) {
         const goalBtns = Array.from(goalGroup.querySelectorAll('button[role="radio"]'));
         goalBtns.forEach((btn, idx) => {
-          btn.addEventListener("click", () => setCadRebuildGoal(btn.dataset.goal, { markDirty: true }));
+          btn.addEventListener("click", () => {
+            setCadRebuildGoal(btn.dataset.goal, { markDirty: true });
+            if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
+          });
           btn.addEventListener("keydown", (ev) => {
             if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) return;
             ev.preventDefault();
             const step = (ev.key === "ArrowRight" || ev.key === "ArrowDown") ? 1 : -1;
             const nextBtn = goalBtns[(idx + step + goalBtns.length) % goalBtns.length];
             setCadRebuildGoal(nextBtn.dataset.goal, { markDirty: true });
+            if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
             nextBtn.focus();
           });
         });
@@ -13538,6 +13940,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       document.getElementById("cadPurpose")?.addEventListener("input", () => {
         cadContextDirty = true;
         updateCadContextBadge();
+        if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
       });
       document.getElementById("cadFeatureFlagsGroup")?.querySelectorAll(".cad-flag-chip").forEach(btn => {
         btn.addEventListener("click", () => {
@@ -13549,6 +13952,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
           syncCadFlagChip(btn, active);
           cadContextDirty = true;
           updateCadContextBadge();
+          if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
         });
       });
       document.getElementById("btnAddCadMeasurement")?.addEventListener("click", () => {
@@ -13556,6 +13960,7 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       });
       document.getElementById("btnResetCadContext")?.addEventListener("click", () => {
         resetCadContextForm({ includeGoal: false, collapseDrawer: false, markDirty: true });
+        if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
       });
       updateCadContextBadge();
     })();
@@ -13563,7 +13968,10 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
     function syncScanPhotoCount() {
       document.getElementById("cadScanPhotoCount").disabled = !document.getElementById("cadIncludeScanPhotos").checked;
     }
-    document.getElementById("cadIncludeScanPhotos").addEventListener("change", syncScanPhotoCount);
+    document.getElementById("cadIncludeScanPhotos").addEventListener("change", () => {
+      syncScanPhotoCount();
+      if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
+    });
     syncScanPhotoCount();
 
     const CAD_DEFAULT_NOTES_LABEL = "Brief Notes (Optional)";
@@ -14325,18 +14733,27 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
     });
 
-    // Sync workflow preferences (default next step & independent review gate)
+    // Sync workflow preferences (default next step, independent review gate & Studio Defaults)
     async function loadWorkflowPreferences() {
       try {
         const res = await fetch("/api/workflow/preferences");
         if (!res.ok) return;
         const p = await res.json();
+        studioDefaults = normalizeStudioDefaults(p);
         const obNext = document.getElementById("onboardDefaultNextStep");
-        if (obNext && p.default_next_step) obNext.value = p.default_next_step;
+        if (obNext && studioDefaults.default_next_step) obNext.value = studioDefaults.default_next_step;
         const obRev = document.getElementById("onboardRequireReview");
         const cadRev = document.getElementById("cadRequireReview");
-        if (obRev) obRev.checked = Boolean(p.require_independent_review ?? true);
-        if (cadRev) cadRev.checked = Boolean(p.require_independent_review ?? true);
+        if (obRev) obRev.checked = Boolean(studioDefaults.require_independent_review);
+        if (cadRev && !currentSession?.auto_pipeline) cadRev.checked = Boolean(studioDefaults.require_independent_review);
+        if (!currentSession) {
+          hydrateStudioDefaultsToForm({ preserveCadContext: cadContextDirty });
+        } else {
+          hydrateProjectBriefFromSession(currentSession, { switchedSession: false });
+          renderAutopilotUI(currentSession);
+        }
+        syncSaveAsDefaultButton();
+        if (preflightModalRef) preflightModalRef.refresh();
       } catch (_) {}
     }
     /** POST settings. Returns why they were not saved, or null when they were. */
@@ -14356,8 +14773,36 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       }
     }
     async function saveWorkflowPreferences(patch) {
-      const problem = await postSettings("/api/workflow/preferences", patch);
-      if (problem) showToast("Preferences were not saved", problem, "error", 7000);
+      try {
+        const res = await fetch("/api/workflow/preferences", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        if (!res.ok) {
+          const problem =
+            res.status === 401 || res.status === 403
+              ? "Sign in under Connections, or open Studio on the Mac it runs on."
+              : (await res.json().catch(() => ({}))).detail || `Studio answered HTTP ${res.status}.`;
+          showToast("Preferences were not saved", typeof problem === "string" ? problem : `HTTP ${res.status}`, "error", 7000);
+          return false;
+        }
+        const updated = await res.json().catch(() => null);
+        studioDefaults = normalizeStudioDefaults(
+          updated && typeof updated === "object" ? { ...studioDefaults, ...patch, ...updated } : { ...studioDefaults, ...patch }
+        );
+        const obNext = document.getElementById("onboardDefaultNextStep");
+        if (obNext && studioDefaults.default_next_step) obNext.value = studioDefaults.default_next_step;
+        const obRev = document.getElementById("onboardRequireReview");
+        if (obRev) obRev.checked = Boolean(studioDefaults.require_independent_review);
+        syncSaveAsDefaultButton();
+        if (currentSession) renderAutopilotUI(currentSession);
+        if (preflightModalRef) preflightModalRef.refresh();
+        return true;
+      } catch (_) {
+        showToast("Preferences were not saved", "Studio could not be reached.", "error", 7000);
+        return false;
+      }
     }
     document.getElementById("onboardDefaultNextStep")?.addEventListener("change", (e) => {
       saveWorkflowPreferences({ default_next_step: e.target.value });
@@ -14367,13 +14812,19 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
       const cadRev = document.getElementById("cadRequireReview");
       if (cadRev) cadRev.checked = val;
       saveWorkflowPreferences({ require_independent_review: val });
+      onCadBriefFormChanged();
     });
     document.getElementById("cadRequireReview")?.addEventListener("change", (e) => {
       const val = Boolean(e.target.checked);
       const obRev = document.getElementById("onboardRequireReview");
       if (obRev) obRev.checked = val;
       saveWorkflowPreferences({ require_independent_review: val });
+      onCadBriefFormChanged();
     });
+    ["cadMaterial", "cadScanPhotoCount", "cadConfirmScale1to1"].forEach((id) => {
+      document.getElementById(id)?.addEventListener("change", () => onCadBriefFormChanged());
+    });
+    document.getElementById("cadNotes")?.addEventListener("input", () => onCadBriefFormChanged());
     loadWorkflowPreferences();
 
     function renderHostResourcePill(hostResources) {
@@ -15208,6 +15659,94 @@ import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal
         guidesHub.open({ category, guideId: guideId || undefined });
       });
     });
+
+    // Pre-Flight Run Brief & Studio Defaults Modal
+    const preflightModal = createPreflightModalController({
+      modalEl: document.getElementById("preflightModal"),
+      doc: document,
+      openModalFn: openModal,
+      closeModalFn: closeModal,
+      getState: () => buildAutopilotReadinessContext(currentSession),
+      onSaveDefaults: async (patch) => {
+        const ok = await saveWorkflowPreferences(patch);
+        if (ok) showToast("Studio defaults updated", "Saved for future scans and CAD runs.", "ok");
+      },
+      onPersistProject: async (brief) => {
+        applyBriefToTab2Form(brief);
+        const ctxPayload = {
+          rebuild_goal: brief.goal || "exact_replica",
+          feature_flags: Array.isArray(brief.featureFlags) ? brief.featureFlags : [],
+          critical_measurements: (() => {
+            const c = typeof collectCadContext === "function" ? collectCadContext() : { ok: true };
+            return c.ok && Array.isArray(c.cadContext?.critical_measurements)
+              ? c.cadContext.critical_measurements
+              : [];
+          })(),
+          part_function: String(brief.purpose || "").trim().slice(0, 400),
+        };
+        await persistAutopilotSettings({
+          name: brief.projectName,
+          material: brief.material,
+          cad_goal: brief.goal,
+          cad_include_scan_photos: brief.includeScanPhotos,
+          cad_scan_photo_count: brief.scanPhotoCount,
+          cad_require_review: brief.requireReview,
+          cad_context: ctxPayload,
+          surface_mode: brief.surfaceMode,
+          capture_profile: brief.captureProfile,
+          preflight_confirmed_at: brief.confirmPreflight ? (brief.preflight_confirmed_at || new Date().toISOString()) : undefined,
+        });
+      },
+      onLaunchScan: async () => {
+        await startMotorizedAutoScan(false);
+      },
+      onArmRig: async (btnEl) => {
+        if (!activeVisionStatus?.control_enabled && !cadAgentStatus?.ai_rig_control_enabled) {
+          const enabled = await toggleAiRigControlConsent(btnEl);
+          if (!enabled) return;
+        }
+        await toggleActiveVisionArm(btnEl);
+      },
+      onOpenSettings: () => {
+        switchTab("cad-agent");
+        const dr = document.getElementById("cadConnectorsDrawer");
+        if (dr) {
+          dr.dataset.userToggled = "1";
+          dr.open = true;
+          dr.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }
+      },
+      onPrinterChange: (printerId) => {
+        activePrinterId = printerId;
+        syncPrinterUI();
+        checkPrinterFitForActivePart();
+        onCadBriefFormChanged();
+      },
+    });
+    preflightModalRef = preflightModal;
+
+    document.getElementById("btnAutopilotEditBrief")?.addEventListener("click", (e) => {
+      preflightModal.open({ mode: "edit_brief", triggerEl: e.currentTarget });
+    });
+    document.getElementById("btnOpenStudioDefaults")?.addEventListener("click", (e) => {
+      preflightModal.open({ mode: "studio_defaults", triggerEl: e.currentTarget });
+    });
+    document.getElementById("btnSaveCadAsDefault")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Saving…", async () => {
+        const snap = getCurrentBriefSnapshot();
+        const ok = await saveWorkflowPreferences({
+          default_material: snap.material,
+          default_cad_goal: snap.goal,
+          default_cad_feature_flags: snap.featureFlags,
+          default_cad_include_scan_photos: snap.includeScanPhotos,
+          default_cad_scan_photo_count: snap.scanPhotoCount,
+          require_independent_review: snap.requireReview,
+          default_surface_mode: snap.surfaceMode,
+          default_capture_profile: snap.captureProfile,
+        });
+        if (ok) showToast("Studio defaults updated", "Saved your current CAD & scan settings as Studio Defaults.", "ok");
+      })
+    );
 
     // Keyboard shortcuts: M / S (Measure & Scale on Scan tab), H (Heatmap on CAD tab), Escape (close caliper popover / clear measure)
     document.addEventListener("keydown", (e) => {

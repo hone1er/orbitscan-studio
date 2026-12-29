@@ -4267,3 +4267,80 @@ def test_ws_frame_added_delta_and_live_mesh_wiring() -> None:
     recon_complete_branch = app_js[rc_start:cj_start]
     assert "crossFadeMs: 220, keepView: true" in recon_complete_branch
 
+
+def test_preflight_modal_and_studio_defaults_dom_css_and_wiring() -> None:
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
+    preflight_js = (INDEX_HTML.parent / "assets" / "js" / "preflight_modal.js").read_text(encoding="utf-8")
+
+    # 1. Required data-testid hooks and controls exist in index.html
+    for testid in (
+        'data-testid="autopilot-cad-summary"',
+        'data-testid="autopilot-edit-brief-btn"',
+        'data-testid="open-studio-defaults-btn"',
+        'data-testid="preflight-modal"',
+    ):
+        assert testid in html, f"Missing {testid} in index.html"
+
+    for eid in (
+        'id="autopilotCadSummary"',
+        'id="autopilotCadPills"',
+        'id="autopilotReadinessWarn"',
+        'id="btnAutopilotEditBrief"',
+        'id="btnSaveCadAsDefault"',
+        'id="btnOpenStudioDefaults"',
+        'id="preflightModal"',
+    ):
+        assert eid in html, f"Missing {eid} in index.html"
+
+    # #autopilotCadSummary sits inside #autopilotCard right after #chkAutopilotCad / #autopilotCadHint
+    idx_chk_cad = html.index('id="chkAutopilotCad"')
+    idx_cad_hint = html.index('id="autopilotCadHint"')
+    idx_cad_summary = html.index('id="autopilotCadSummary"')
+    idx_chk_quiet = html.index('id="chkAutopilotQuiet"')
+    assert idx_chk_cad < idx_cad_hint < idx_cad_summary < idx_chk_quiet
+
+    # #btnSaveCadAsDefault and #btnOpenStudioDefaults sit in Tab 2 beside #cadJobStatusBadge
+    idx_save_def = html.index('id="btnSaveCadAsDefault"')
+    idx_open_def = html.index('id="btnOpenStudioDefaults"')
+    idx_job_badge = html.index('id="cadJobStatusBadge"')
+    assert idx_save_def < idx_open_def < idx_job_badge
+    save_def_tag = re.search(r'<button[^>]*id="btnSaveCadAsDefault"[^>]*>', html)
+    assert save_def_tag and "hidden" in save_def_tag.group(0)
+
+    # #preflightModal has dialog a11y attributes and starts hidden
+    pf_tag = re.search(r'<div[^>]*id="preflightModal"[^>]*>', html)
+    assert pf_tag is not None
+    assert 'role="dialog"' in pf_tag.group(0)
+    assert 'aria-modal="true"' in pf_tag.group(0)
+    assert 'aria-labelledby="preflightTitle"' in pf_tag.group(0)
+    assert "hidden" in pf_tag.group(0)
+
+    # 2. CSS guards: 16px inputs in #preflightModal + 44px mobile footer buttons at <= 540px
+    css = html[: html.index("</style>")]
+    assert re.search(
+        r"#preflightModal\s+input,\s*#preflightModal\s+select,\s*#preflightModal\s+textarea\s*\{\s*font-size:\s*16px;",
+        css,
+        re.S,
+    )
+    media_540 = re.search(r"@media\s*\(max-width:\s*540px\)\s*\{(?P<body>.*)\}\s*$", css, re.S)
+    assert media_540 is not None
+    assert "#preflightModal .preflight-footer-actions button" in media_540.group("body")
+    assert re.search(
+        r"#preflightModal\s+\.preflight-footer-actions\s+button\s*\{[^}]*width:\s*100%;[^}]*min-height:\s*44px;",
+        media_540.group("body"),
+        re.S,
+    )
+
+    # 3. Strict zero innerHTML in preflight_modal.js and renderAutopilotUI()
+    assert "innerHTML" not in preflight_js
+    assert "innerHTML" not in _extract_js_function(app_js, "renderAutopilotUI")
+    assert "SPDX-License-Identifier: AGPL-3.0-or-later" in preflight_js
+
+    # 4. Desktop launch routes through requestStartMotorizedAutoScan; physical button stays non-blocking
+    assert "requestStartMotorizedAutoScan(" in app_js
+    assert "startMotorizedAutoScan(true);" in app_js
+    assert "shouldOpenPreflightModal(" in _extract_js_function(app_js, "requestStartMotorizedAutoScan")
+    assert "hydrateStudioDefaultsToForm(" in _extract_js_function(app_js, "clearProjectScreen")
+
+

@@ -1,0 +1,1269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/**
+ * Pre-Flight Run Brief Modal, Saved Studio Defaults normalization/diffing,
+ * and Live Autopilot Readiness evaluation.
+ *
+ * Strictly zero DOM string injection — uses only document.createElement,
+ * textContent, and replaceChildren.
+ */
+
+import { CAD_GOAL_HINTS, CAD_FEATURE_FLAG_LABELS } from "./cad_context.js";
+
+export const STUDIO_MATERIALS = ["PETG", "PETG-CF", "ASA", "PLA", "TPU"];
+
+export const DEFAULT_STUDIO_PREFS = Object.freeze({
+  default_next_step: "cad_agent",
+  auto_launch_next_step: false,
+  require_independent_review: true,
+  default_material: "PETG",
+  default_cad_goal: "exact_replica",
+  default_cad_feature_flags: Object.freeze([]),
+  default_cad_include_scan_photos: false,
+  default_cad_scan_photo_count: 8,
+  default_surface_mode: "standard",
+  default_capture_profile: "standard_rear_1x",
+  default_autopilot_enabled: false,
+  default_autopilot_auto_cad: true,
+  default_autopilot_nbv_infill: false,
+  skip_preflight_when_defaults_ready: false,
+});
+
+const VALID_MATERIAL_SET = new Set(STUDIO_MATERIALS);
+const VALID_GOAL_SET = new Set(Object.keys(CAD_GOAL_HINTS));
+const CANONICAL_FLAG_ORDER = Object.keys(CAD_FEATURE_FLAG_LABELS);
+const VALID_FLAG_SET = new Set(CANONICAL_FLAG_ORDER);
+const VALID_SURFACE_MODES = new Set(["standard", "smooth_plastic"]);
+const VALID_CAPTURE_PROFILES = new Set([
+  "standard_rear_1x",
+  "front_truedepth_ir",
+  "two_pass_lidar_macro",
+  "photometric_4led",
+]);
+const LOCAL_CLI_PROVIDERS = new Set(["claude_code", "opencode", "t3_code"]);
+
+const GOAL_SHORT_LABELS = {
+  exact_replica: "Exact Replica",
+  functional_replacement: "Functional",
+  fit_dummy: "Fit Dummy",
+};
+
+const PROVIDER_COMPACT_LABELS = {
+  claude_code: "Claude Code",
+  opencode: "OpenCode",
+  t3_code: "T3 Code",
+  external_agent: "External MCP",
+  ollama: "Ollama",
+  lmstudio: "LM Studio",
+  llamacpp_vllm: "llama.cpp",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  google_gemini: "Gemini",
+  openrouter: "OpenRouter",
+  custom_openai: "Custom AI",
+};
+
+const ADAPTER_COMPACT_LABELS = {
+  solidcraft: "SolidCraft",
+  fusion360: "Fusion 360",
+  freecad: "FreeCAD",
+  openscad: "OpenSCAD",
+  build123d: "Build123d",
+  cadquery: "CadQuery",
+  custom_mcp: "Custom MCP",
+};
+
+const PHOTO_COUNT_CHOICES = [4, 8, 12, 16];
+
+function clampPhotoCount(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_STUDIO_PREFS.default_cad_scan_photo_count;
+  return Math.max(4, Math.min(16, Math.round(n)));
+}
+
+function normalizeFlagList(raw) {
+  if (!raw) return [];
+  const items = raw instanceof Set ? Array.from(raw) : (Array.isArray(raw) ? raw : []);
+  const seen = new Set();
+  for (const item of items) {
+    const key = String(item || "").trim();
+    if (VALID_FLAG_SET.has(key)) seen.add(key);
+  }
+  return CANONICAL_FLAG_ORDER.filter((flag) => seen.has(flag));
+}
+
+function normalizeNextStep(raw) {
+  const step = String(raw || "").trim();
+  if (!step) return DEFAULT_STUDIO_PREFS.default_next_step;
+  if (
+    step === "cad_agent" ||
+    step === "manual" ||
+    step.startsWith("extension:") ||
+    step.startsWith("pipeline:")
+  ) {
+    return step;
+  }
+  return DEFAULT_STUDIO_PREFS.default_next_step;
+}
+
+/**
+ * Normalize a raw preferences payload into the canonical 14-key Studio Defaults object.
+ */
+export function normalizeStudioDefaults(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const material = String(src.default_material || "").trim();
+  const goal = String(src.default_cad_goal || "").trim();
+  const surfaceMode = String(src.default_surface_mode || "").trim();
+  const captureProfile = String(src.default_capture_profile || "").trim();
+
+  return {
+    default_next_step: normalizeNextStep(src.default_next_step),
+    auto_launch_next_step: Boolean(src.auto_launch_next_step),
+    require_independent_review:
+      src.require_independent_review === undefined
+        ? DEFAULT_STUDIO_PREFS.require_independent_review
+        : Boolean(src.require_independent_review),
+    default_material: VALID_MATERIAL_SET.has(material)
+      ? material
+      : DEFAULT_STUDIO_PREFS.default_material,
+    default_cad_goal: VALID_GOAL_SET.has(goal)
+      ? goal
+      : DEFAULT_STUDIO_PREFS.default_cad_goal,
+    default_cad_feature_flags: normalizeFlagList(src.default_cad_feature_flags),
+    default_cad_include_scan_photos: Boolean(src.default_cad_include_scan_photos),
+    default_cad_scan_photo_count: clampPhotoCount(src.default_cad_scan_photo_count),
+    default_surface_mode: VALID_SURFACE_MODES.has(surfaceMode)
+      ? surfaceMode
+      : DEFAULT_STUDIO_PREFS.default_surface_mode,
+    default_capture_profile: VALID_CAPTURE_PROFILES.has(captureProfile)
+      ? captureProfile
+      : DEFAULT_STUDIO_PREFS.default_capture_profile,
+    default_autopilot_enabled: Boolean(src.default_autopilot_enabled),
+    default_autopilot_auto_cad:
+      src.default_autopilot_auto_cad === undefined
+        ? DEFAULT_STUDIO_PREFS.default_autopilot_auto_cad
+        : Boolean(src.default_autopilot_auto_cad),
+    default_autopilot_nbv_infill: Boolean(src.default_autopilot_nbv_infill),
+    skip_preflight_when_defaults_ready: Boolean(src.skip_preflight_when_defaults_ready),
+  };
+}
+
+/**
+ * Returns true if any of the tracked studio settings differ from the saved defaults.
+ */
+export function differsFromStudioDefaults(current = {}, defaults = DEFAULT_STUDIO_PREFS) {
+  const cur = current && typeof current === "object" ? current : {};
+  const d = normalizeStudioDefaults(defaults);
+
+  if (cur.material !== undefined) {
+    const mat = VALID_MATERIAL_SET.has(String(cur.material))
+      ? String(cur.material)
+      : DEFAULT_STUDIO_PREFS.default_material;
+    if (mat !== d.default_material) return true;
+  }
+
+  const rawGoal = cur.goal !== undefined ? cur.goal : cur.cadGoal;
+  if (rawGoal !== undefined) {
+    const goal = VALID_GOAL_SET.has(String(rawGoal))
+      ? String(rawGoal)
+      : DEFAULT_STUDIO_PREFS.default_cad_goal;
+    if (goal !== d.default_cad_goal) return true;
+  }
+
+  if (cur.includeScanPhotos !== undefined) {
+    if (Boolean(cur.includeScanPhotos) !== d.default_cad_include_scan_photos) return true;
+  }
+
+  if (cur.scanPhotoCount !== undefined) {
+    if (clampPhotoCount(cur.scanPhotoCount) !== d.default_cad_scan_photo_count) return true;
+  }
+
+  if (cur.requireReview !== undefined) {
+    if (Boolean(cur.requireReview) !== d.require_independent_review) return true;
+  }
+
+  if (cur.surfaceMode !== undefined) {
+    const sm = VALID_SURFACE_MODES.has(String(cur.surfaceMode))
+      ? String(cur.surfaceMode)
+      : DEFAULT_STUDIO_PREFS.default_surface_mode;
+    if (sm !== d.default_surface_mode) return true;
+  }
+
+  if (cur.captureProfile !== undefined) {
+    const cp = VALID_CAPTURE_PROFILES.has(String(cur.captureProfile))
+      ? String(cur.captureProfile)
+      : DEFAULT_STUDIO_PREFS.default_capture_profile;
+    if (cp !== d.default_capture_profile) return true;
+  }
+
+  if (cur.featureFlags !== undefined) {
+    const curFlags = normalizeFlagList(cur.featureFlags);
+    const defFlags = d.default_cad_feature_flags;
+    if (curFlags.length !== defFlags.length) return true;
+    for (let i = 0; i < curFlags.length; i += 1) {
+      if (curFlags[i] !== defFlags[i]) return true;
+    }
+  }
+
+  return false;
+}
+
+function compactProviderName(provider, fallbackLabel) {
+  const id = String(provider || "").trim();
+  if (PROVIDER_COMPACT_LABELS[id]) return PROVIDER_COMPACT_LABELS[id];
+  if (fallbackLabel && String(fallbackLabel).trim()) return String(fallbackLabel).trim();
+  return id || "AI";
+}
+
+function compactAdapterName(adapter, fallbackLabel) {
+  const id = String(adapter || "").trim();
+  if (ADAPTER_COMPACT_LABELS[id]) return ADAPTER_COMPACT_LABELS[id];
+  if (fallbackLabel && String(fallbackLabel).trim()) return String(fallbackLabel).trim();
+  return id || "CAD";
+}
+
+/**
+ * Compute live Autopilot summary pills and readiness warnings for both
+ * the Scan tab summary strip and the Pre-Flight Run Brief modal.
+ */
+export function computeAutopilotReadiness(ctx = {}) {
+  const c = ctx && typeof ctx === "object" ? ctx : {};
+  const goalKey = VALID_GOAL_SET.has(String(c.goal || ""))
+    ? String(c.goal)
+    : DEFAULT_STUDIO_PREFS.default_cad_goal;
+  const material = VALID_MATERIAL_SET.has(String(c.material || ""))
+    ? String(c.material)
+    : DEFAULT_STUDIO_PREFS.default_material;
+  const printerName = String(c.printerName || "").trim();
+  const providerId = String(c.provider || "").trim();
+  const adapterId = String(c.adapter || "").trim();
+  const providerLabel = compactProviderName(providerId, c.providerLabel);
+  const adapterLabel = compactAdapterName(adapterId, c.adapterLabel);
+  const includeScanPhotos = Boolean(c.includeScanPhotos);
+  const photoCount = clampPhotoCount(c.scanPhotoCount);
+  const requireReview = c.requireReview === undefined ? true : Boolean(c.requireReview);
+  const purpose = String(c.purpose || "").trim();
+  const notes = String(c.notes || "").trim();
+  const hasBrief = Boolean(purpose || notes);
+  const surfaceMode = VALID_SURFACE_MODES.has(String(c.surfaceMode || ""))
+    ? String(c.surfaceMode)
+    : "standard";
+  const matPreset = String(c.matPreset || "standard").trim();
+  const rigCalibrated = Boolean(c.rigCalibrated);
+  const confirmScale1to1 = Boolean(c.confirmScale1to1);
+  const codeExecEnabled = Boolean(c.codeExecEnabled);
+  const needsLocalExec =
+    typeof c.needsLocalExec === "boolean"
+      ? c.needsLocalExec
+      : LOCAL_CLI_PROVIDERS.has(providerId);
+  const aiNbvInfill = Boolean(c.aiNbvInfill);
+  const autoCad = c.autoCad === undefined ? true : Boolean(c.autoCad);
+  const avArmed = Boolean(c.avArmed);
+  const providerConfigured =
+    typeof c.providerConfigured === "boolean"
+      ? c.providerConfigured
+      : Boolean(providerId);
+
+  const pills = [
+    {
+      key: "goal",
+      label: `Goal: ${GOAL_SHORT_LABELS[goalKey] || "Exact Replica"}`,
+      cls: "b-a",
+      focusField: "goal",
+    },
+    {
+      key: "material",
+      label: material,
+      cls: "b-muted",
+      focusField: "material",
+    },
+  ];
+
+  if (printerName) {
+    pills.push({
+      key: "printer",
+      label: printerName,
+      cls: "b-muted",
+      focusField: "printer",
+    });
+  }
+
+  pills.push(
+    {
+      key: "provider_adapter",
+      label: `${providerLabel} / ${adapterLabel}`,
+      cls: providerConfigured ? "b-muted" : "b-fail",
+      focusField: "settings",
+    },
+    {
+      key: "photos",
+      label: includeScanPhotos ? `Photos: ${photoCount}` : "Photos: Off",
+      cls: includeScanPhotos
+        ? "b-a"
+        : (surfaceMode === "smooth_plastic" ? "b-warn" : "b-muted"),
+      focusField: "photos",
+    },
+    {
+      key: "reviewer",
+      label: requireReview ? "Reviewer: On" : "Reviewer: Off",
+      cls: requireReview ? "b-pass" : "b-muted",
+      focusField: "review",
+    },
+    {
+      key: "brief",
+      label: hasBrief ? "Brief ✓" : "No part notes",
+      cls: hasBrief ? "b-pass" : "b-muted",
+      focusField: "purpose",
+    }
+  );
+
+  const warnings = [];
+
+  if (matPreset === "handheld" && !rigCalibrated && !confirmScale1to1) {
+    warnings.push({
+      key: "uncalibrated_scale",
+      text: "⚠ No mat / rig cal — scale will need 2-Pt Caliper",
+      cls: "b-warn",
+      blocking: false,
+      focusField: "scale",
+    });
+  }
+
+  if (needsLocalExec && !codeExecEnabled) {
+    warnings.push({
+      key: "local_exec_off",
+      text: "⚠ Local CAD exec OFF — will pause at handoff",
+      cls: "b-warn",
+      blocking: false,
+      focusField: "settings",
+    });
+  }
+
+  if (surfaceMode === "smooth_plastic" && !includeScanPhotos) {
+    warnings.push({
+      key: "smooth_plastic_photos_off",
+      text: "⚠ Scan photos OFF on Smooth Plastic",
+      cls: "b-warn",
+      blocking: false,
+      focusField: "photos",
+    });
+  }
+
+  if ((aiNbvInfill || autoCad) && !avArmed) {
+    warnings.push({
+      key: "rig_unarmed",
+      text: "⚠ AI Rig unarmed",
+      cls: "b-warn",
+      blocking: false,
+      focusField: "rig",
+    });
+  }
+
+  if (!providerConfigured) {
+    warnings.push({
+      key: "provider_unconfigured",
+      text: "⚠ AI provider not configured",
+      cls: "b-fail",
+      blocking: true,
+      focusField: "settings",
+    });
+  }
+
+  const blockingCount = warnings.filter((w) => w.blocking).length;
+  const warningCount = warnings.length;
+
+  let readinessText = "Ready to Launch";
+  if (blockingCount > 0) {
+    readinessText =
+      warningCount === 1
+        ? "1 blocker to fix"
+        : `${warningCount} items to review (${blockingCount} blocking)`;
+  } else if (warningCount > 0) {
+    readinessText =
+      warningCount === 1
+        ? "1 item to review"
+        : `${warningCount} items to review`;
+  }
+
+  return {
+    pills,
+    warnings,
+    blockingCount,
+    warningCount,
+    readinessText,
+  };
+}
+
+/**
+ * Determine whether the Pre-Flight Run Brief modal should intercept a motorized scan start.
+ */
+export function shouldOpenPreflightModal({
+  autoPipeline,
+  studioDefaults,
+  readiness,
+  fromPhysicalButton = false,
+} = {}) {
+  if (fromPhysicalButton) return false;
+  if (!(autoPipeline?.enabled && autoPipeline?.auto_cad)) return false;
+
+  const warnings = Array.isArray(readiness?.warnings) ? readiness.warnings : [];
+  const hasBlocking = warnings.some((w) => Boolean(w?.blocking));
+  const needsRigCheck = Boolean(autoPipeline?.ai_nbv_infill || autoPipeline?.auto_cad);
+  const hasRigUnarmed = needsRigCheck && warnings.some((w) => w?.key === "rig_unarmed");
+
+  if (hasBlocking || hasRigUnarmed) return true;
+  if (autoPipeline?.preflight_confirmed_at) return false;
+  if (studioDefaults?.skip_preflight_when_defaults_ready === true && warnings.length === 0) {
+    return false;
+  }
+  return true;
+}
+
+function makeNode(d, tag, className = "", text = "") {
+  const node = d.createElement(tag);
+  if (className) node.className = className;
+  if (text !== "" && text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+/**
+ * Controller for the 4-section Pre-Flight Run Brief & Studio Defaults modal.
+ */
+export function createPreflightModalController({
+  modalEl,
+  doc = null,
+  openModalFn = null,
+  closeModalFn = null,
+  getState = () => ({}),
+  onSaveDefaults = null,
+  onPersistProject = null,
+  onLaunchScan = null,
+  onArmRig = null,
+  onOpenSettings = null,
+  onPrinterChange = null,
+} = {}) {
+  const d = doc || modalEl?.ownerDocument || (typeof document !== "undefined" ? document : null);
+  let openState = false;
+  let currentMode = "launch";
+  let draft = null;
+  let initialSkipPreflight = false;
+  let busy = false;
+  let backdropWired = false;
+  const refs = {};
+
+  function readLiveState() {
+    const raw = typeof getState === "function" ? getState() : {};
+    return raw && typeof raw === "object" ? raw : {};
+  }
+
+  function buildDraftFromState(live, mode) {
+    const defs = normalizeStudioDefaults(live.studioDefaults);
+    const useDefsDirectly = mode === "studio_defaults";
+    const printers = Array.isArray(live.printers) ? live.printers : [];
+    const activePrinterId = String(live.activePrinterId || printers[0]?.id || "");
+    const activePrinter = printers.find((p) => p && p.id === activePrinterId) || null;
+    const printerName = String(live.printerName || activePrinter?.name || "");
+
+    const goal = useDefsDirectly
+      ? defs.default_cad_goal
+      : (VALID_GOAL_SET.has(String(live.goal || "")) ? String(live.goal) : defs.default_cad_goal);
+    const material = useDefsDirectly
+      ? defs.default_material
+      : (VALID_MATERIAL_SET.has(String(live.material || "")) ? String(live.material) : defs.default_material);
+    const surfaceMode = useDefsDirectly
+      ? defs.default_surface_mode
+      : (VALID_SURFACE_MODES.has(String(live.surfaceMode || "")) ? String(live.surfaceMode) : defs.default_surface_mode);
+    const captureProfile = useDefsDirectly
+      ? defs.default_capture_profile
+      : (VALID_CAPTURE_PROFILES.has(String(live.captureProfile || "")) ? String(live.captureProfile) : defs.default_capture_profile);
+    const includeScanPhotos = useDefsDirectly
+      ? defs.default_cad_include_scan_photos
+      : Boolean(live.includeScanPhotos);
+    const scanPhotoCount = useDefsDirectly
+      ? defs.default_cad_scan_photo_count
+      : clampPhotoCount(live.scanPhotoCount);
+    const requireReview = useDefsDirectly
+      ? defs.require_independent_review
+      : (live.requireReview === undefined ? defs.require_independent_review : Boolean(live.requireReview));
+    const featureFlags = useDefsDirectly
+      ? [...defs.default_cad_feature_flags]
+      : normalizeFlagList(live.featureFlags);
+
+    initialSkipPreflight = defs.skip_preflight_when_defaults_ready;
+
+    return {
+      projectName: String(live.projectName || ""),
+      surfaceMode,
+      captureProfile,
+      activePrinterId,
+      printerName,
+      material,
+      goal,
+      purpose: String(live.purpose || ""),
+      notes: String(live.notes || ""),
+      featureFlags,
+      includeScanPhotos,
+      scanPhotoCount,
+      requireReview,
+      saveAsDefaults: mode === "studio_defaults",
+      skipPreflight: defs.skip_preflight_when_defaults_ready,
+    };
+  }
+
+  function computeDraftReadiness(live) {
+    return computeAutopilotReadiness({
+      ...live,
+      goal: draft.goal,
+      material: draft.material,
+      printerName: draft.printerName,
+      includeScanPhotos: draft.includeScanPhotos,
+      scanPhotoCount: draft.scanPhotoCount,
+      requireReview: draft.requireReview,
+      purpose: draft.purpose,
+      notes: draft.notes,
+      surfaceMode: draft.surfaceMode,
+      captureProfile: draft.captureProfile,
+    });
+  }
+
+  function buildDefaultsPayload() {
+    return {
+      default_material: draft.material,
+      default_cad_goal: draft.goal,
+      default_cad_feature_flags: normalizeFlagList(draft.featureFlags),
+      default_cad_include_scan_photos: Boolean(draft.includeScanPhotos),
+      default_cad_scan_photo_count: clampPhotoCount(draft.scanPhotoCount),
+      require_independent_review: Boolean(draft.requireReview),
+      default_surface_mode: draft.surfaceMode,
+      default_capture_profile: draft.captureProfile,
+      skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight),
+    };
+  }
+
+  function buildProjectPayload({ confirmPreflight = false } = {}) {
+    const payload = {
+      projectName: draft.projectName.trim(),
+      surfaceMode: draft.surfaceMode,
+      captureProfile: draft.captureProfile,
+      activePrinterId: draft.activePrinterId,
+      material: draft.material,
+      goal: draft.goal,
+      purpose: draft.purpose.trim().slice(0, 400),
+      notes: draft.notes,
+      featureFlags: normalizeFlagList(draft.featureFlags),
+      includeScanPhotos: Boolean(draft.includeScanPhotos),
+      scanPhotoCount: clampPhotoCount(draft.scanPhotoCount),
+      requireReview: Boolean(draft.requireReview),
+      confirmPreflight: Boolean(confirmPreflight),
+    };
+    if (confirmPreflight) {
+      payload.preflight_confirmed_at = new Date().toISOString();
+    }
+    return payload;
+  }
+
+  function focusFieldInModal(focusField) {
+    if (!focusField) return;
+    const targetMap = {
+      name: refs.partName,
+      surface: refs.surfaceMode,
+      scale: refs.surfaceMode,
+      rig: refs.btnArmRig && !refs.btnArmRig.hidden ? refs.btnArmRig : refs.rigPill,
+      printer: refs.printerSelect,
+      material: refs.materialSelect,
+      goal: refs.goalButtons?.find((b) => b.dataset?.goal === draft.goal) || refs.goalButtons?.[0],
+      purpose: refs.purpose,
+      photos: refs.includePhotos,
+      review: refs.requireReview,
+      settings: refs.btnConfigure,
+    };
+    const el = targetMap[focusField];
+    if (el && typeof el.focus === "function" && !el.disabled && !el.hidden) {
+      el.focus();
+    }
+  }
+
+  function syncDynamicSections() {
+    if (!draft) return;
+    const live = readLiveState();
+    const readiness = computeDraftReadiness(live);
+
+    // Header readiness badge
+    if (refs.readinessBadge) {
+      if (readiness.blockingCount > 0) {
+        refs.readinessBadge.className = "badge b-fail";
+      } else if (readiness.warningCount > 0) {
+        refs.readinessBadge.className = "badge b-warn";
+      } else {
+        refs.readinessBadge.className = "badge b-pass";
+      }
+      refs.readinessBadge.textContent = readiness.readinessText;
+    }
+
+    // Section 1 scale status pill
+    if (refs.scaleStatus) {
+      const matPreset = String(live.matPreset || "standard");
+      const rigCal = Boolean(live.rigCalibrated);
+      const confirm1to1 = Boolean(live.confirmScale1to1);
+      if (matPreset !== "handheld") {
+        refs.scaleStatus.className = "badge b-pass";
+        refs.scaleStatus.textContent = "ArUco Mat ✓";
+      } else if (rigCal) {
+        refs.scaleStatus.className = "badge b-pass";
+        refs.scaleStatus.textContent = "Rig Cal ✓";
+      } else if (confirm1to1) {
+        refs.scaleStatus.className = "badge b-pass";
+        refs.scaleStatus.textContent = "1:1 Scale Confirmed ✓";
+      } else {
+        refs.scaleStatus.className = "badge b-warn";
+        refs.scaleStatus.textContent = '⚠ Scale Pending — check "Confirm 1:1" or plan 2-Pt Caliper';
+      }
+    }
+
+    // Section 2 capture & rig readiness
+    if (refs.presetSummary) {
+      refs.presetSummary.textContent =
+        String(live.presetSummary || "").trim() || "4-ring calibrated CAD capture";
+    }
+    if (refs.rigPill) {
+      const avEnabled = Boolean(live.avEnabled);
+      const avArmed = Boolean(live.avArmed);
+      if (avArmed) {
+        refs.rigPill.className = "badge b-pass";
+        refs.rigPill.textContent = "AI Rig Armed ✓";
+      } else if (!avEnabled) {
+        refs.rigPill.className = "badge b-warn";
+        refs.rigPill.textContent = "AI Rig Disabled";
+      } else {
+        refs.rigPill.className = "badge b-warn";
+        refs.rigPill.textContent = "AI Rig Unarmed";
+      }
+    }
+    if (refs.btnArmRig) {
+      refs.btnArmRig.hidden = Boolean(live.avArmed);
+      refs.btnArmRig.disabled = busy;
+      refs.btnArmRig.textContent = "Arm AI Rig Control";
+    }
+
+    // Section 3 goal radios & hint
+    if (Array.isArray(refs.goalButtons)) {
+      refs.goalButtons.forEach((btn) => {
+        const active = btn.dataset?.goal === draft.goal;
+        btn.className = active ? "cad-goal-btn active" : "cad-goal-btn";
+        btn.setAttribute("aria-checked", active ? "true" : "false");
+        btn.tabIndex = active ? 0 : -1;
+      });
+    }
+    if (refs.goalHint) {
+      refs.goalHint.textContent = CAD_GOAL_HINTS[draft.goal] || CAD_GOAL_HINTS.exact_replica;
+    }
+
+    // Feature flag chips
+    if (Array.isArray(refs.flagButtons)) {
+      const flagSet = new Set(draft.featureFlags);
+      refs.flagButtons.forEach((btn) => {
+        const flag = btn.dataset?.flag || "";
+        const label = CAD_FEATURE_FLAG_LABELS[flag] || flag;
+        const active = flagSet.has(flag);
+        btn.className = active ? "cad-flag-chip active" : "cad-flag-chip";
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.textContent = active ? `✓ ${label}` : label;
+      });
+    }
+
+    // Photos toggle & smooth-plastic 1-click Enable chip
+    if (refs.includePhotos) {
+      refs.includePhotos.checked = Boolean(draft.includeScanPhotos);
+    }
+    if (refs.photoCount) {
+      refs.photoCount.disabled = !draft.includeScanPhotos;
+      refs.photoCount.value = String(clampPhotoCount(draft.scanPhotoCount));
+    }
+    if (refs.enablePhotosSuggest) {
+      refs.enablePhotosSuggest.hidden = !(
+        draft.surfaceMode === "smooth_plastic" && !draft.includeScanPhotos
+      );
+    }
+
+    // Section 4 AI & Execution summary
+    if (refs.aiSummaryText) {
+      const prov = compactProviderName(live.provider, live.providerLabel);
+      const model = String(live.model || "").trim();
+      const ad = compactAdapterName(live.adapter, live.adapterLabel);
+      const aiPart = model ? `${prov} (${model})` : prov;
+      const execPart = live.codeExecEnabled ? "On" : "Off";
+      refs.aiSummaryText.textContent = `AI: ${aiPart} · CAD: ${ad} · Local Exec: ${execPart}`;
+    }
+
+    // Warnings list inside Section 4
+    if (refs.warningsList) {
+      if (readiness.warnings.length > 0) {
+        const nodes = readiness.warnings.map((w) => {
+          const item = makeNode(d, "div", `badge ${w.cls}`, w.text);
+          item.dataset.warningKey = w.key;
+          return item;
+        });
+        refs.warningsList.replaceChildren(...nodes);
+        refs.warningsList.hidden = false;
+      } else {
+        refs.warningsList.replaceChildren();
+        refs.warningsList.hidden = true;
+      }
+    }
+
+    // Launch button state
+    if (refs.btnLaunch) {
+      refs.btnLaunch.hidden = currentMode === "studio_defaults";
+      refs.btnLaunch.disabled = busy || readiness.blockingCount > 0;
+    }
+    if (refs.btnSaveOnly) {
+      refs.btnSaveOnly.disabled = busy;
+      refs.btnSaveOnly.textContent =
+        currentMode === "studio_defaults" ? "Save Studio Defaults" : "Save Only";
+    }
+  }
+
+  async function handleSaveOnly() {
+    if (busy || !draft) return;
+    busy = true;
+    syncDynamicSections();
+    try {
+      if (currentMode !== "studio_defaults" && typeof onPersistProject === "function") {
+        await onPersistProject(buildProjectPayload({ confirmPreflight: false }));
+      }
+      if (draft.saveAsDefaults && typeof onSaveDefaults === "function") {
+        await onSaveDefaults(buildDefaultsPayload());
+      } else if (
+        draft.skipPreflight !== initialSkipPreflight &&
+        typeof onSaveDefaults === "function"
+      ) {
+        await onSaveDefaults({ skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight) });
+      }
+      close();
+    } finally {
+      busy = false;
+      if (openState) syncDynamicSections();
+    }
+  }
+
+  async function handleLaunch() {
+    if (busy || !draft) return;
+    const live = readLiveState();
+    const readiness = computeDraftReadiness(live);
+    if (readiness.blockingCount > 0) return;
+
+    busy = true;
+    syncDynamicSections();
+    try {
+      const projectPayload = buildProjectPayload({ confirmPreflight: true });
+      if (typeof onPersistProject === "function") {
+        await onPersistProject(projectPayload);
+      }
+      if (draft.saveAsDefaults && typeof onSaveDefaults === "function") {
+        await onSaveDefaults(buildDefaultsPayload());
+      } else if (
+        draft.skipPreflight !== initialSkipPreflight &&
+        typeof onSaveDefaults === "function"
+      ) {
+        await onSaveDefaults({ skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight) });
+      }
+      close();
+      if (typeof onLaunchScan === "function") {
+        await onLaunchScan(projectPayload);
+      }
+    } finally {
+      busy = false;
+      if (openState) syncDynamicSections();
+    }
+  }
+
+  function render() {
+    if (!modalEl || !d || !draft) return;
+    const live = readLiveState();
+
+    if (!backdropWired) {
+      backdropWired = true;
+      modalEl.addEventListener("click", (ev) => {
+        if (ev.target === modalEl) close();
+      });
+    }
+
+    const card = makeNode(d, "div", "modal-card preflight-card");
+
+    // --- Header ---
+    const head = makeNode(d, "div", "modal-head preflight-head");
+    const headLeft = makeNode(d, "div", "preflight-head-left");
+    const titleRow = makeNode(d, "div", "row-auto");
+    const titleEl = makeNode(
+      d,
+      "h2",
+      "preflight-title",
+      currentMode === "studio_defaults"
+        ? "Studio Defaults"
+        : "Pre-Flight Check — Scan → Mesh → CAD"
+    );
+    titleEl.id = "preflightTitle";
+
+    const readinessBadge = makeNode(d, "span", "badge b-pass", "Ready to Launch");
+    readinessBadge.id = "pfReadinessBadge";
+    refs.readinessBadge = readinessBadge;
+
+    titleRow.appendChild(titleEl);
+    titleRow.appendChild(readinessBadge);
+    headLeft.appendChild(titleRow);
+
+    const subtitleEl = makeNode(
+      d,
+      "div",
+      "preflight-subtitle",
+      currentMode === "studio_defaults"
+        ? "Applied automatically to new projects and pre-flight checks"
+        : `Project: ${draft.projectName || "Untitled Project"}`
+    );
+    subtitleEl.id = "pfProjectSubtitle";
+    refs.subtitleEl = subtitleEl;
+    headLeft.appendChild(subtitleEl);
+
+    const closeBtn = makeNode(d, "button", "sm ghost", "✕ Close");
+    closeBtn.type = "button";
+    closeBtn.id = "pfBtnClose";
+    closeBtn.setAttribute("aria-label", "Close Pre-Flight modal");
+    closeBtn.addEventListener("click", () => close());
+
+    head.appendChild(headLeft);
+    head.appendChild(closeBtn);
+    card.appendChild(head);
+
+    // --- Scrollable Body ---
+    const body = makeNode(d, "div", "preflight-body");
+
+    // Section 1 — Part & Surface
+    const sec1 = makeNode(d, "section", "panel-sub preflight-section");
+    sec1.appendChild(makeNode(d, "div", "section-kicker", "1. Part & Surface"));
+
+    const sec1Grid = makeNode(d, "div", "field-grid-2");
+
+    const nameField = makeNode(d, "div", "field");
+    const nameLbl = makeNode(d, "label", "", "Part Name");
+    nameLbl.setAttribute("for", "pfPartName");
+    const partNameInput = makeNode(d, "input", "pf-input");
+    partNameInput.id = "pfPartName";
+    partNameInput.type = "text";
+    partNameInput.placeholder = "e.g. Mounting Bracket v2";
+    partNameInput.value = draft.projectName;
+    partNameInput.addEventListener("input", () => {
+      draft.projectName = partNameInput.value;
+      if (refs.subtitleEl && currentMode !== "studio_defaults") {
+        refs.subtitleEl.textContent = `Project: ${draft.projectName.trim() || "Untitled Project"}`;
+      }
+    });
+    refs.partName = partNameInput;
+    nameField.appendChild(nameLbl);
+    nameField.appendChild(partNameInput);
+
+    const surfField = makeNode(d, "div", "field");
+    const surfLbl = makeNode(d, "label", "", "Surface Finish");
+    surfLbl.setAttribute("for", "pfSurfaceMode");
+    const surfSelect = makeNode(d, "select", "pf-select");
+    surfSelect.id = "pfSurfaceMode";
+    const surfOptStd = makeNode(d, "option", "", "Textured / Matte");
+    surfOptStd.value = "standard";
+    const surfOptSmooth = makeNode(d, "option", "", "Smooth / Single-Color Plastic");
+    surfOptSmooth.value = "smooth_plastic";
+    surfSelect.appendChild(surfOptStd);
+    surfSelect.appendChild(surfOptSmooth);
+    surfSelect.value = draft.surfaceMode;
+    surfSelect.addEventListener("change", () => {
+      draft.surfaceMode = surfSelect.value === "smooth_plastic" ? "smooth_plastic" : "standard";
+      syncDynamicSections();
+    });
+    refs.surfaceMode = surfSelect;
+    surfField.appendChild(surfLbl);
+    surfField.appendChild(surfSelect);
+
+    sec1Grid.appendChild(nameField);
+    sec1Grid.appendChild(surfField);
+    sec1.appendChild(sec1Grid);
+
+    const scaleRow = makeNode(d, "div", "row-auto preflight-inline-row");
+    scaleRow.appendChild(makeNode(d, "span", "preflight-muted-label", "Scale Status:"));
+    const scalePill = makeNode(d, "span", "badge b-pass", "ArUco Mat ✓");
+    scalePill.id = "pfScaleStatus";
+    refs.scaleStatus = scalePill;
+    scaleRow.appendChild(scalePill);
+    sec1.appendChild(scaleRow);
+    body.appendChild(sec1);
+
+    // Section 2 — Capture & Rig Readiness
+    const sec2 = makeNode(d, "section", "panel-sub preflight-section");
+    sec2.appendChild(makeNode(d, "div", "section-kicker", "2. Capture & Rig Readiness"));
+    const sec2Row = makeNode(d, "div", "preflight-between-row");
+    const presetSum = makeNode(d, "span", "preflight-preset-text", "");
+    presetSum.id = "pfPresetSummary";
+    refs.presetSummary = presetSum;
+
+    const rigActions = makeNode(d, "div", "row-auto");
+    const rigPill = makeNode(d, "span", "badge b-warn", "AI Rig Unarmed");
+    rigPill.id = "pfRigStatusPill";
+    refs.rigPill = rigPill;
+    const armBtn = makeNode(d, "button", "sm emerald", "Arm AI Rig Control");
+    armBtn.type = "button";
+    armBtn.id = "pfBtnArmRig";
+    armBtn.addEventListener("click", async () => {
+      if (typeof onArmRig === "function") {
+        await onArmRig(armBtn);
+        syncDynamicSections();
+      }
+    });
+    refs.btnArmRig = armBtn;
+    rigActions.appendChild(rigPill);
+    rigActions.appendChild(armBtn);
+
+    sec2Row.appendChild(presetSum);
+    sec2Row.appendChild(rigActions);
+    sec2.appendChild(sec2Row);
+    body.appendChild(sec2);
+
+    // Section 3 — Print & CAD Intent
+    const sec3 = makeNode(d, "section", "panel-sub preflight-section");
+    sec3.appendChild(makeNode(d, "div", "section-kicker", "3. Print & CAD Intent"));
+
+    const sec3Grid = makeNode(d, "div", "field-grid-2");
+
+    const printerField = makeNode(d, "div", "field");
+    const printerLbl = makeNode(d, "label", "", "Target 3D Printer");
+    printerLbl.setAttribute("for", "pfPrinterSelect");
+    const printerSelect = makeNode(d, "select", "pf-select");
+    printerSelect.id = "pfPrinterSelect";
+    const printersList = Array.isArray(live.printers) ? live.printers : [];
+    if (printersList.length > 0) {
+      printersList.forEach((p) => {
+        if (!p || !p.id) return;
+        const opt = makeNode(d, "option", "", p.name || p.id);
+        opt.value = String(p.id);
+        printerSelect.appendChild(opt);
+      });
+      printerSelect.value = draft.activePrinterId || String(printersList[0].id);
+    } else {
+      const opt = makeNode(d, "option", "", draft.printerName || "Default Printer");
+      opt.value = draft.activePrinterId || "default";
+      printerSelect.appendChild(opt);
+      printerSelect.value = opt.value;
+    }
+    printerSelect.addEventListener("change", () => {
+      draft.activePrinterId = printerSelect.value;
+      const found = printersList.find((p) => p && String(p.id) === printerSelect.value);
+      draft.printerName = found ? String(found.name || found.id) : draft.printerName;
+      if (typeof onPrinterChange === "function") onPrinterChange(draft.activePrinterId);
+      syncDynamicSections();
+    });
+    refs.printerSelect = printerSelect;
+    printerField.appendChild(printerLbl);
+    printerField.appendChild(printerSelect);
+
+    const matField = makeNode(d, "div", "field");
+    const matLbl = makeNode(d, "label", "", "Target Filament");
+    matLbl.setAttribute("for", "pfMaterialSelect");
+    const matSelect = makeNode(d, "select", "pf-select");
+    matSelect.id = "pfMaterialSelect";
+    STUDIO_MATERIALS.forEach((m) => {
+      const opt = makeNode(d, "option", "", m);
+      opt.value = m;
+      matSelect.appendChild(opt);
+    });
+    matSelect.value = draft.material;
+    matSelect.addEventListener("change", () => {
+      draft.material = VALID_MATERIAL_SET.has(matSelect.value) ? matSelect.value : "PETG";
+      syncDynamicSections();
+    });
+    refs.materialSelect = matSelect;
+    matField.appendChild(matLbl);
+    matField.appendChild(matSelect);
+
+    sec3Grid.appendChild(printerField);
+    sec3Grid.appendChild(matField);
+    sec3.appendChild(sec3Grid);
+
+    // Rebuild Goal radiogroup
+    const goalField = makeNode(d, "div", "field");
+    const goalLbl = makeNode(d, "label", "", "Rebuild Goal");
+    goalLbl.id = "pfGoalLabel";
+    const goalGroup = makeNode(d, "div", "seg-group cad-goal-group");
+    goalGroup.id = "pfGoalGroup";
+    goalGroup.setAttribute("role", "radiogroup");
+    goalGroup.setAttribute("aria-labelledby", "pfGoalLabel");
+
+    const goalDefs = [
+      ["exact_replica", "Exact Replica"],
+      ["functional_replacement", "Functional"],
+      ["fit_dummy", "Fit Dummy"],
+    ];
+    refs.goalButtons = [];
+    goalDefs.forEach(([goalId, goalLabel], idx) => {
+      const btn = makeNode(d, "button", "cad-goal-btn", goalLabel);
+      btn.type = "button";
+      btn.setAttribute("role", "radio");
+      btn.dataset.goal = goalId;
+      btn.addEventListener("click", () => {
+        draft.goal = goalId;
+        syncDynamicSections();
+      });
+      btn.addEventListener("keydown", (ev) => {
+        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) return;
+        ev.preventDefault();
+        const step = ev.key === "ArrowRight" || ev.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = (idx + step + goalDefs.length) % goalDefs.length;
+        draft.goal = goalDefs[nextIdx][0];
+        syncDynamicSections();
+        refs.goalButtons[nextIdx]?.focus?.();
+      });
+      refs.goalButtons.push(btn);
+      goalGroup.appendChild(btn);
+    });
+    const goalHint = makeNode(d, "div", "preflight-hint", CAD_GOAL_HINTS[draft.goal]);
+    goalHint.id = "pfGoalHint";
+    refs.goalHint = goalHint;
+    goalField.appendChild(goalLbl);
+    goalField.appendChild(goalGroup);
+    goalField.appendChild(goalHint);
+    sec3.appendChild(goalField);
+
+    // Purpose input
+    const purposeField = makeNode(d, "div", "field");
+    const purposeLbl = makeNode(d, "label", "", "What does it fit or do?");
+    purposeLbl.setAttribute("for", "pfPurpose");
+    const purposeInput = makeNode(d, "input", "pf-input");
+    purposeInput.id = "pfPurpose";
+    purposeInput.type = "text";
+    purposeInput.maxLength = 400;
+    purposeInput.placeholder = "e.g. Clips onto a 22 mm handlebar, routes cable through rear slot…";
+    purposeInput.value = draft.purpose;
+    purposeInput.addEventListener("input", () => {
+      draft.purpose = purposeInput.value;
+      syncDynamicSections();
+    });
+    refs.purpose = purposeInput;
+    purposeField.appendChild(purposeLbl);
+    purposeField.appendChild(purposeInput);
+    sec3.appendChild(purposeField);
+
+    // Feature flags 6-chip grid
+    const flagsField = makeNode(d, "div", "field");
+    flagsField.appendChild(makeNode(d, "label", "", "Features to Keep or Ignore"));
+    const flagsGrid = makeNode(d, "div", "cad-flag-grid");
+    flagsGrid.id = "pfFeatureFlags";
+    refs.flagButtons = [];
+    CANONICAL_FLAG_ORDER.forEach((flag) => {
+      const btn = makeNode(d, "button", "cad-flag-chip", CAD_FEATURE_FLAG_LABELS[flag]);
+      btn.type = "button";
+      btn.dataset.flag = flag;
+      btn.setAttribute("aria-pressed", "false");
+      btn.addEventListener("click", () => {
+        const next = new Set(draft.featureFlags);
+        if (next.has(flag)) next.delete(flag);
+        else next.add(flag);
+        draft.featureFlags = CANONICAL_FLAG_ORDER.filter((f) => next.has(f));
+        syncDynamicSections();
+      });
+      refs.flagButtons.push(btn);
+      flagsGrid.appendChild(btn);
+    });
+    flagsField.appendChild(flagsGrid);
+    sec3.appendChild(flagsField);
+
+    // Compact toggle row: Include Scan Photos + Count + Smooth-plastic Enable chip + Independent Reviewer
+    const toggleRow = makeNode(d, "div", "preflight-toggle-row");
+
+    const photoPill = makeNode(d, "label", "check-pill preflight-check-pill");
+    const chkPhotos = makeNode(d, "input");
+    chkPhotos.type = "checkbox";
+    chkPhotos.id = "pfIncludePhotos";
+    chkPhotos.checked = Boolean(draft.includeScanPhotos);
+    chkPhotos.addEventListener("change", () => {
+      draft.includeScanPhotos = Boolean(chkPhotos.checked);
+      syncDynamicSections();
+    });
+    refs.includePhotos = chkPhotos;
+    photoPill.appendChild(chkPhotos);
+    photoPill.appendChild(makeNode(d, "span", "", "Include Scan Photos"));
+
+    const photoCountSel = makeNode(d, "select", "pf-photo-count");
+    photoCountSel.id = "pfPhotoCount";
+    photoCountSel.setAttribute("aria-label", "Scan photo count");
+    PHOTO_COUNT_CHOICES.forEach((cnt) => {
+      const opt = makeNode(d, "option", "", `${cnt} photos`);
+      opt.value = String(cnt);
+      photoCountSel.appendChild(opt);
+    });
+    photoCountSel.value = String(clampPhotoCount(draft.scanPhotoCount));
+    photoCountSel.addEventListener("change", () => {
+      draft.scanPhotoCount = clampPhotoCount(photoCountSel.value);
+      syncDynamicSections();
+    });
+    refs.photoCount = photoCountSel;
+
+    const enableSuggestBtn = makeNode(d, "button", "sm amber preflight-suggest-chip", "Enable");
+    enableSuggestBtn.type = "button";
+    enableSuggestBtn.id = "pfEnablePhotosSuggest";
+    enableSuggestBtn.dataset.testid = "pf-enable-photos-chip";
+    enableSuggestBtn.setAttribute("data-testid", "pf-enable-photos-chip");
+    enableSuggestBtn.title = "Recommended for Smooth / Single-Color Plastic";
+    enableSuggestBtn.addEventListener("click", () => {
+      draft.includeScanPhotos = true;
+      syncDynamicSections();
+    });
+    refs.enablePhotosSuggest = enableSuggestBtn;
+
+    const reviewPill = makeNode(d, "label", "check-pill preflight-check-pill");
+    const chkReview = makeNode(d, "input");
+    chkReview.type = "checkbox";
+    chkReview.id = "pfRequireReview";
+    chkReview.checked = Boolean(draft.requireReview);
+    chkReview.addEventListener("change", () => {
+      draft.requireReview = Boolean(chkReview.checked);
+      syncDynamicSections();
+    });
+    refs.requireReview = chkReview;
+    reviewPill.appendChild(chkReview);
+    reviewPill.appendChild(makeNode(d, "span", "", "Independent Reviewer"));
+
+    toggleRow.appendChild(photoPill);
+    toggleRow.appendChild(photoCountSel);
+    toggleRow.appendChild(enableSuggestBtn);
+    toggleRow.appendChild(reviewPill);
+    sec3.appendChild(toggleRow);
+    body.appendChild(sec3);
+
+    // Section 4 — AI & Execution Check
+    const sec4 = makeNode(d, "section", "panel-sub preflight-section");
+    sec4.appendChild(makeNode(d, "div", "section-kicker", "4. AI & Execution Check"));
+    const aiBar = makeNode(d, "div", "preflight-between-row");
+    const aiSummaryText = makeNode(d, "span", "preflight-ai-summary", "");
+    aiSummaryText.id = "pfAiSummaryText";
+    refs.aiSummaryText = aiSummaryText;
+    const cfgBtn = makeNode(d, "button", "sm ghost", "Configure…");
+    cfgBtn.type = "button";
+    cfgBtn.id = "pfBtnConfigure";
+    cfgBtn.addEventListener("click", () => {
+      close();
+      if (typeof onOpenSettings === "function") onOpenSettings();
+    });
+    refs.btnConfigure = cfgBtn;
+    aiBar.appendChild(aiSummaryText);
+    aiBar.appendChild(cfgBtn);
+    sec4.appendChild(aiBar);
+
+    const warnList = makeNode(d, "div", "preflight-warnings-list");
+    warnList.id = "pfWarningsList";
+    warnList.hidden = true;
+    refs.warningsList = warnList;
+    sec4.appendChild(warnList);
+    body.appendChild(sec4);
+
+    card.appendChild(body);
+
+    // --- Sticky Footer ---
+    const footer = makeNode(d, "div", "preflight-footer");
+    const footChecks = makeNode(d, "div", "preflight-footer-checks");
+
+    const saveDefLbl = makeNode(d, "label", "preflight-foot-check");
+    const chkSaveDef = makeNode(d, "input");
+    chkSaveDef.type = "checkbox";
+    chkSaveDef.id = "pfSaveAsDefaults";
+    chkSaveDef.checked = Boolean(draft.saveAsDefaults);
+    chkSaveDef.addEventListener("change", () => {
+      draft.saveAsDefaults = Boolean(chkSaveDef.checked);
+    });
+    refs.saveAsDefaults = chkSaveDef;
+    saveDefLbl.appendChild(chkSaveDef);
+    saveDefLbl.appendChild(makeNode(d, "span", "", "Save these as my Studio Defaults"));
+
+    const skipLbl = makeNode(d, "label", "preflight-foot-check preflight-foot-quiet");
+    const chkSkip = makeNode(d, "input");
+    chkSkip.type = "checkbox";
+    chkSkip.id = "pfSkipPreflight";
+    chkSkip.checked = Boolean(draft.skipPreflight);
+    chkSkip.addEventListener("change", () => {
+      draft.skipPreflight = Boolean(chkSkip.checked);
+    });
+    refs.skipPreflight = chkSkip;
+    skipLbl.appendChild(chkSkip);
+    skipLbl.appendChild(makeNode(d, "span", "", "Skip this check on future runs when ready"));
+
+    footChecks.appendChild(saveDefLbl);
+    footChecks.appendChild(skipLbl);
+    footer.appendChild(footChecks);
+
+    const footActions = makeNode(d, "div", "preflight-footer-actions");
+    const btnCancel = makeNode(d, "button", "ghost", "Cancel");
+    btnCancel.type = "button";
+    btnCancel.id = "pfBtnCancel";
+    btnCancel.addEventListener("click", () => close());
+
+    const btnSaveOnly = makeNode(
+      d,
+      "button",
+      currentMode === "studio_defaults" ? "primary" : "",
+      currentMode === "studio_defaults" ? "Save Studio Defaults" : "Save Only"
+    );
+    btnSaveOnly.type = "button";
+    btnSaveOnly.id = "pfBtnSaveOnly";
+    btnSaveOnly.addEventListener("click", () => handleSaveOnly());
+    refs.btnSaveOnly = btnSaveOnly;
+
+    const btnLaunch = makeNode(d, "button", "emerald", "● Launch Scan → CAD");
+    btnLaunch.type = "button";
+    btnLaunch.id = "btnPreflightLaunch";
+    btnLaunch.dataset.testid = "preflight-launch-btn";
+    btnLaunch.setAttribute("data-testid", "preflight-launch-btn");
+    btnLaunch.addEventListener("click", () => handleLaunch());
+    refs.btnLaunch = btnLaunch;
+
+    footActions.appendChild(btnCancel);
+    footActions.appendChild(btnSaveOnly);
+    footActions.appendChild(btnLaunch);
+    footer.appendChild(footActions);
+    card.appendChild(footer);
+
+    modalEl.replaceChildren(card);
+    syncDynamicSections();
+  }
+
+  function open({ mode = "launch", focusField = null, triggerEl = null } = {}) {
+    currentMode =
+      mode === "studio_defaults" || mode === "edit_brief" ? mode : "launch";
+    const live = readLiveState();
+    draft = buildDraftFromState(live, currentMode);
+    openState = true;
+    render();
+    if (modalEl) modalEl.hidden = false;
+    if (typeof openModalFn === "function") {
+      openModalFn(modalEl, close);
+    }
+    if (focusField) {
+      focusFieldInModal(focusField);
+    }
+    return { mode: currentMode, triggerEl: triggerEl || null };
+  }
+
+  function refresh() {
+    if (!openState || !draft) return;
+    syncDynamicSections();
+  }
+
+  function close() {
+    if (!openState && modalEl?.hidden) return;
+    openState = false;
+    if (typeof closeModalFn === "function") {
+      closeModalFn(modalEl);
+    }
+    if (modalEl) modalEl.hidden = true;
+  }
+
+  return {
+    open,
+    refresh,
+    close,
+    isOpen: () => openState,
+    getDraft: () => (draft ? { ...draft, featureFlags: [...draft.featureFlags] } : null),
+  };
+}
