@@ -25,6 +25,11 @@
 const char* const SETUP_CONFIRM_HARDWARE_ATTR = "name='confirm_hardware'";
 static bool g_otaBootConfirmed = false;
 
+// Rest in every round while nothing moves. Without it, the constant work of the loop disturbs the radio: the rig still
+// hears everything, but after a few seconds its own answers stop getting through and it looks switched off.
+static constexpr uint32_t IDLE_PAUSE_MS = 1U;
+static constexpr unsigned long DISPLAY_SERVICE_MS = 5UL;  // Often enough for the displays, and most of the work
+
 void setup() {
   // P0 HARDWARE SAFETY: Drive BOTH TMC2209 EN pins (GPIO 23 & GPIO 13) HIGH (disabled)
   // and photometric LEDs LOW FIRST before any serial, NVS, Wi-Fi, or timer setup.
@@ -84,6 +89,7 @@ void setup() {
 
 void loop() {
   static unsigned long lastNetServiceUs = 0UL;
+  static unsigned long lastDisplayMs = 0UL;
   const unsigned long nowUs = micros();
 
   // Service steppers, switches, button & blink at full microsecond cadence (#19)
@@ -94,7 +100,8 @@ void loop() {
 
   // Never perform I2C LCD writes while steppers or homing are actively stepping
   const bool motionActive = isMotionActive();
-  if (!motionActive) {
+  if (!motionActive && static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
+    lastDisplayMs = millis();
     String ipStr = httpApiCurrentIpString();
     String ssidStr = httpApiWifiSsid();
     lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
@@ -119,4 +126,7 @@ void loop() {
   if (httpApiPendingRebootDue()) {
     ESP.restart();
   }
+
+  // Never while a motor steps. Asked again here, because a request may have started a motion in this round.
+  if (!isMotionActive()) delay(IDLE_PAUSE_MS);
 }
