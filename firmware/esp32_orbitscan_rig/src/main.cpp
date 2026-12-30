@@ -45,7 +45,7 @@ void setup() {
   applyLedMask(0x00);
 
   String bootTitle = httpApiRigName();
-  lcdInit(bootTitle.length() > 0 ? bootTitle.c_str() : "OrbitScan Rig");
+  lcdInit(bootTitle.length() > 0 && !lcdPrivacy() ? bootTitle.c_str() : "OrbitScan Rig");
 
   // Reserve LEDC timer 0 in RAM (does not drive any pin until Compact servo attaches)
   ESP32PWM::allocateTimer(0);

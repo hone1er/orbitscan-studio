@@ -24,6 +24,7 @@ void httpApiRegisterRoutes();
 
 bool httpApiIsApMode();
 String httpApiWifiSsid();
+int httpApiWifiRssi();  // dBm, or 0 while not connected to a router
 String httpApiFullHostname();
 String httpApiCurrentIpString();
 String httpApiRigName();

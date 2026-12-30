@@ -180,4 +180,5 @@ static constexpr float         ELEV_PROBE_NET_MAX_DEG    = 6.0f;  // Cumulative 
 static constexpr unsigned long BTN_DEBOUNCE_MS      = 50UL;
 static constexpr unsigned long BTN_SHORT_MAX_MS     = 1200UL;
 static constexpr unsigned long BTN_LONG_PRESS_MS    = 1500UL;
+static constexpr unsigned long BTN_SECOND_PRESS_MS  = 400UL;   // Longest pause between two presses that belong together
 static constexpr unsigned long BTN_BOOT_PORTAL_MS   = 2000UL;

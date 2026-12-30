@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/**
- * Host tests for the page on the Ender 3 V2 color screen.
- *
- * FakeScreen decodes the commands the way the real screen does and keeps a picture, so the tests can compare
- * a page that was changed step by step with the same page drawn from scratch.
- */
+/** Host tests for the commands and the status page of the color screen. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <unity.h>
 
-#include <string>
-#include <vector>
-
+#include "../fake_screen.h"
 #include "dwin_page.h"
 
 using namespace orbitscan;
@@ -22,94 +15,7 @@ void tearDown() {}
 
 namespace {
 
-class FakeScreen {
- public:
-  FakeScreen() : m_pixels(static_cast<size_t>(SCREEN_W) * SCREEN_H, 0xFFFFFFFFU) {}
-
-  // Returns nullptr when the command is fine, otherwise what is wrong with it
-  const char* take(const uint8_t* f, size_t len) {
-    static const uint8_t TAIL[] = {0xCC, 0x33, 0xC3, 0x3C};
-    if (len < 6 || len > SCREEN_FRAME_MAX) return "bad length";
-    if (f[0] != 0xAA || memcmp(f + len - 4, TAIL, 4) != 0) return "bad frame";
-    m_shown = false;
-    switch (f[1]) {
-      case 0x34: return len == 9 ? nullptr : "bad direction command";
-      case 0x01: {
-        if (len != 8) return "bad clear command";
-        m_pixels.assign(m_pixels.size(), word(f + 2));
-        m_fixed.clear();
-        return nullptr;
-      }
-      case 0x05: return takeRect(f, len);
-      case 0x11: return takeText(f, len);
-      case 0x3D: {
-        if (len != 6) return "bad update command";
-        m_shown = true;
-        return nullptr;
-      }
-      default: return "unknown command";
-    }
-  }
-
-  bool shown() const { return m_shown; }
-  bool sameAs(const FakeScreen& other) const { return m_pixels == other.m_pixels; }
-
- private:
-  static uint16_t word(const uint8_t* p) { return static_cast<uint16_t>((p[0] << 8) | p[1]); }
-  static size_t index(int x, int y) { return static_cast<size_t>(y) * SCREEN_W + static_cast<size_t>(x); }
-  uint32_t& at(int x, int y) { return m_pixels[index(x, y)]; }
-
-  // Labels and divider lines are drawn once, before the status band. Remember where they are: every pixel that
-  // differs from the left edge of its row, which is always background.
-  void rememberFixedParts() {
-    m_fixed.resize(m_pixels.size());
-    for (int y = 0; y < SCREEN_H; y++) {
-      for (int x = 0; x < SCREEN_W; x++) m_fixed[index(x, y)] = (at(x, y) != at(0, y));
-    }
-  }
-  bool isFixed(int x, int y) const { return !m_fixed.empty() && m_fixed[index(x, y)]; }
-
-  const char* takeRect(const uint8_t* f, size_t len) {
-    if (len != 17 || f[2] != 1) return "bad rectangle command";
-    const int x0 = word(f + 5), y0 = word(f + 7), x1 = word(f + 9), y1 = word(f + 11);
-    if (x0 > x1 || y0 > y1 || x1 >= SCREEN_W || y1 >= SCREEN_H) return "rectangle off the screen";
-    if (m_fixed.empty() && x0 == 0 && y0 > 0) rememberFixedParts();  // The status band
-    for (int y = y0; y <= y1; y++) {
-      for (int x = x0; x <= x1; x++) {
-        if (isFixed(x, y)) return "rectangle over a label or a divider line";
-        at(x, y) = word(f + 3);
-      }
-    }
-    return nullptr;
-  }
-
-  const char* takeText(const uint8_t* f, size_t len) {
-    if (len < 16 || f[2] < SCREEN_FONT_8X16 || f[2] > SCREEN_FONT_16X32) return "bad text command";
-    const ScreenFont font = static_cast<ScreenFont>(f[2]);
-    const uint32_t ink = word(f + 3), paper = word(f + 5);
-    const int x0 = word(f + 7), y0 = word(f + 9);
-    const int chars = static_cast<int>(len) - 15;
-    const int w = screenFontWidth(font), h = screenFontHeight(font);
-    if (x0 + chars * w > SCREEN_W || y0 + h > SCREEN_H) return "text off the screen";
-    if (ink == paper) return "text in the color of its background";
-    for (int i = 0; i < chars; i++) {
-      const uint8_t c = f[11 + i];
-      if (c < 0x20 || c > 0x7E) return "character the screen cannot draw";
-      for (int y = y0; y < y0 + h; y++) {
-        for (int x = x0 + i * w; x < x0 + (i + 1) * w; x++) {
-          if (at(x, y) != paper) return "text over something else";
-          // Stands for the letter; a real letter would leave part of the background visible
-          if (c != ' ') at(x, y) = (static_cast<uint32_t>(c) << 24) | ink;
-        }
-      }
-    }
-    return nullptr;
-  }
-
-  std::vector<uint32_t> m_pixels;
-  std::vector<bool> m_fixed;
-  bool m_shown = false;
-};
+constexpr uint32_t LIGHT_STEP = 85;
 
 struct DrawResult {
   int commands = 0;
@@ -117,17 +23,21 @@ struct DrawResult {
   const char* error = nullptr;
 };
 
-DrawResult drawAll(ScreenPainter& painter, const ScreenPage& page, FakeScreen& screen) {
+DrawResult drawAll(ScreenPainter& painter, const ScreenPage& page, FakeScreen& screen, uint32_t nowMs = 0) {
   DrawResult r;
   uint8_t frame[SCREEN_FRAME_MAX];
-  while (r.error == nullptr && r.commands < 500) {
-    const size_t len = painter.next(page, frame, sizeof(frame));
-    if (len == 0) return r;
+  while (r.error == nullptr && r.commands < 1000) {
+    const size_t len = painter.next(page, nowMs, frame, sizeof(frame));
+    if (len == 0) {
+      if (!screen.upToDate()) r.error = "something was drawn but not made visible";
+      break;
+    }
     r.commands++;
     r.bytes += len;
     r.error = screen.take(frame, len);
   }
-  if (r.error == nullptr) r.error = "never finished";
+  if (r.commands >= 1000) r.error = "never finished";
+  if (r.error != nullptr) printf("%s\n", r.error);
   return r;
 }
 
@@ -139,40 +49,60 @@ ScreenPage samplePage() {
   screenFormatDegrees(p.table, 60.0f, true);
   screenCopyText(p.network, sizeof(p.network), "Workshop");
   screenCopyText(p.address, sizeof(p.address), "172.16.0.10");
-  screenCopyText(p.hint2, sizeof(p.hint2), "Hold knob: stop");
+  screenCopyText(p.hint2, sizeof(p.hint2), "Hold: stop");
+  p.signal = 3;
   return p;
 }
 
+// Everything the firmware and Studio write in the first line
+const char* const LINES[] = {"Ready",           "Ring 1/4  12/96", "Ring 2/4  96/96",  "Scan Complete!",   "*** STOPPED! ***",
+                             "Phone Reconnect", "Move Arm -> ~30d", "Turntable Move",   "Elevation Move",   "Homing Arm...",
+                             "Wi-Fi lost",      "Wi-Fi setup",     "Sweep Complete!",  "Button Pressed!",  "OTA Verified!",
+                             "4LED CleanUp",    "",                "WWWWWWWWWWWWWWWW", "gggggggg gggggggg"};
+constexpr int LINE_COUNT = static_cast<int>(sizeof(LINES) / sizeof(LINES[0]));
+
 // Small repeatable random numbers, so a failure can be repeated
 uint32_t g_seed = 1;
-uint32_t roll(uint32_t n) {
+int roll(int n) {
   g_seed = g_seed * 1664525U + 1013904223U;
-  return (g_seed >> 16) % n;
+  return static_cast<int>((g_seed >> 16) % static_cast<uint32_t>(n));
 }
 
 void changeSomething(ScreenPage& p) {
-  static const char* const LINES[] = {"Ready",           "Ring 1/4  12/96", "Ring 2/4  96/96",  "Scan Complete!",
-                                      "*** STOPPED! ***", "Phone Reconnect", "Move Arm -> ~30d", "Turntable Move",
-                                      "",                "Homing Arm...",   "WWWWWWWWWWWWWWWW", "Wi-Fi lost"};
   char text[32];
-  switch (roll(8)) {
-    case 0: screenSetStatus(p, LINES[roll(12)], LINES[roll(12)]); break;
+  switch (roll(11)) {
+    case 0: screenSetStatus(p, LINES[roll(LINE_COUNT)], LINES[roll(LINE_COUNT)]); break;
     case 1: screenFormatDegrees(p.arm, static_cast<float>(roll(1000)) / 10.0f - 10.0f, false); break;
     case 2: screenFormatDegrees(p.table, static_cast<float>(roll(9000)) / 10.0f - 450.0f, true); break;
     case 3: screenCopyText(p.name, sizeof(p.name), roll(2) ? "A rig with a very long name" : "Rig"); break;
     case 4: screenCopyText(p.network, sizeof(p.network), roll(2) ? "" : "A network with 32 characters ab"); break;
     case 5: screenCopyText(p.address, sizeof(p.address), roll(2) ? "172.16.100.100" : "Not connected"); break;
-    case 6: screenCopyText(p.hint1, sizeof(p.hint1), roll(2) ? "" : "Press knob: start scan"); break;
+    case 6: screenCopyText(p.hint1, sizeof(p.hint1), roll(2) ? "" : "Press: start scan"); break;
+    case 7: p.locked = roll(2) == 1; break;
+    case 8: p.timeLeft = roll(1002) - 1; break;
+    case 9: p.signal = roll(5); break;
     default:
-      snprintf(text, sizeof(text), "Ring %u/4  %u/96", 1U + roll(4), roll(97));
+      snprintf(text, sizeof(text), "Ring %d/4  %d/96", 1 + roll(4), roll(97));
       screenSetStatus(p, text, "TT:60d  Arm:30d");
       break;
   }
 }
 
+// The light that circles the gauge may be somewhere else, so let it go on until it is in the same place
+bool looksLikeFreshlyDrawn(ScreenPainter& painter, const ScreenPage& page, FakeScreen& screen, uint32_t nowMs) {
+  ScreenPainter freshPainter;
+  FakeScreen fresh(true);
+  if (drawAll(freshPainter, page, fresh).error != nullptr) return false;
+  for (int i = 0; i <= GAUGE_DOTS; i++) {
+    if (screen.looksLike(fresh)) return true;
+    if (drawAll(painter, page, screen, nowMs + LIGHT_STEP * static_cast<uint32_t>(i + 1)).error != nullptr) return false;
+  }
+  return false;
+}
+
 }  // namespace
 
-static void test_handshake_and_answer() {
+static void test_the_answer_of_the_screen_is_recognized() {
   uint8_t out[SCREEN_FRAME_MAX];
   static const uint8_t WANT[] = {0xAA, 0x00, 0xCC, 0x33, 0xC3, 0x3C};
   TEST_ASSERT_EQUAL_INT(sizeof(WANT), screenHandshake(out, sizeof(out)));
@@ -200,13 +130,24 @@ static void test_command_bytes_match_the_protocol() {
   static const uint8_t DIM[] = {0xAA, 0x30, 0x0A, 0xCC, 0x33, 0xC3, 0x3C};
   TEST_ASSERT_EQUAL_INT(sizeof(DIM), screenBrightness(10, out, sizeof(out)));
   TEST_ASSERT_EQUAL_INT(0, memcmp(out, DIM, sizeof(DIM)));
+
+  static const uint8_t UPRIGHT[] = {0xAA, 0x34, 0x5A, 0xA5, 0x01, 0xCC, 0x33, 0xC3, 0x3C};
+  TEST_ASSERT_EQUAL_INT(sizeof(UPRIGHT), screenPortrait(out, sizeof(out)));
+  TEST_ASSERT_EQUAL_INT(0, memcmp(out, UPRIGHT, sizeof(UPRIGHT)));
 }
 
-static void test_command_that_does_not_fit_is_not_sent() {
+static void test_a_command_that_does_not_fit_is_not_sent() {
   uint8_t out[8];
   memset(out, 0x55, sizeof(out));
   TEST_ASSERT_EQUAL_INT(0, screenFillRect(0, 0, 0, 1, 1, out, 4));
   TEST_ASSERT_EQUAL_INT(0x55, out[4]);  // Nothing written past the end
+}
+
+static void test_colors_mix() {
+  const uint16_t a = screenRgb(255, 0, 80), b = screenRgb(0, 255, 160);
+  TEST_ASSERT_EQUAL_INT(a, screenBlend(a, b, 0));
+  TEST_ASSERT_EQUAL_INT(b, screenBlend(a, b, 255));
+  TEST_ASSERT_EQUAL_INT(screenRgb(120, 128, 120), screenBlend(a, b, 128));
 }
 
 static void test_text_is_cut_and_cleaned() {
@@ -224,17 +165,17 @@ static void test_degrees() {
   screenFormatDegrees(text, 352.52f, true);
   TEST_ASSERT_EQUAL_STRING("352.5", text);
   screenFormatDegrees(text, 359.97f, true);  // Rounds up to a full turn
-  TEST_ASSERT_EQUAL_STRING("  0.0", text);
+  TEST_ASSERT_EQUAL_STRING("0.0", text);
   screenFormatDegrees(text, -90.0f, true);
   TEST_ASSERT_EQUAL_STRING("270.0", text);
   screenFormatDegrees(text, 725.0f, true);
-  TEST_ASSERT_EQUAL_STRING("  5.0", text);
+  TEST_ASSERT_EQUAL_STRING("5.0", text);
   screenFormatDegrees(text, -0.4f, false);
-  TEST_ASSERT_EQUAL_STRING(" -0.4", text);
+  TEST_ASSERT_EQUAL_STRING("-0.4", text);
   screenFormatDegrees(text, -0.04f, false);
-  TEST_ASSERT_EQUAL_STRING("  0.0", text);
+  TEST_ASSERT_EQUAL_STRING("0.0", text);
   screenFormatDegrees(text, NAN, false);
-  TEST_ASSERT_EQUAL_STRING("   --", text);
+  TEST_ASSERT_EQUAL_STRING("--", text);
 }
 
 static void test_status_color() {
@@ -245,6 +186,7 @@ static void test_status_color() {
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_BUSY, screenToneFor("Homing Arm..."));
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_WAIT, screenToneFor("Move Arm -> ~30d"));
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_WAIT, screenToneFor("Phone Reconnect"));
+  TEST_ASSERT_EQUAL_INT(SCREEN_TONE_WAIT, screenToneFor("Wi-Fi lost"));
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_DONE, screenToneFor("Scan Complete!"));
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_DONE, screenToneFor("OTA Verified!"));
   TEST_ASSERT_EQUAL_INT(SCREEN_TONE_STOP, screenToneFor("*** STOPPED! ***"));
@@ -263,100 +205,160 @@ static void test_progress() {
   TEST_ASSERT_EQUAL_INT(-1, screenProgressFor(nullptr));
 }
 
-static void test_first_drawing_is_complete_and_then_stops() {
+static void test_signal_bars() {
+  TEST_ASSERT_EQUAL_INT(0, screenSignalBars(0));  // Not connected
+  TEST_ASSERT_EQUAL_INT(4, screenSignalBars(-50));
+  TEST_ASSERT_EQUAL_INT(3, screenSignalBars(-60));
+  TEST_ASSERT_EQUAL_INT(2, screenSignalBars(-70));
+  TEST_ASSERT_EQUAL_INT(1, screenSignalBars(-90));
+}
+
+static void test_words_stay_inside_the_gauge() {
+  constexpr int FREE = GAUGE_RADIUS - 4;  // The dots of the gauge are seven pixels wide
+  for (const char* line1 : LINES) {
+    for (const char* line2 : {"", "WWWWWWWWWWWWWWWW"}) {
+      ScreenPage page;
+      screenSetStatus(page, line1, line2);
+      ScreenWords words;
+      screenArrangeWords(page, words);
+      int last = -1;
+      for (int i = 0; i < 3; i++) {
+        const int length = static_cast<int>(strlen(words.text[i]));
+        if (length == 0) continue;
+        const int x = GAUGE_X - words.x[i];  // Half the width
+        const int top = words.y[i] - GAUGE_Y;
+        const int bottom = top + screenFontHeight(words.font[i]);
+        TEST_ASSERT_EQUAL_INT(length * screenFontWidth(words.font[i]), 2 * x);
+        TEST_ASSERT_TRUE(x * x + top * top <= FREE * FREE);
+        TEST_ASSERT_TRUE(x * x + bottom * bottom <= FREE * FREE);
+        TEST_ASSERT_TRUE(last < 0 || words.y[i] > last);  // A tail does not reach into the next line
+        last = words.y[i] + screenFontHeight(words.font[i]);
+      }
+    }
+  }
+}
+
+static void test_the_first_drawing_is_complete_and_then_stops() {
   ScreenPainter painter;
-  FakeScreen screen;
+  FakeScreen screen(true);
   const DrawResult first = drawAll(painter, samplePage(), screen);
-  if (first.error != nullptr) printf("%s\n", first.error);
   TEST_ASSERT_NULL(first.error);
-  TEST_ASSERT_TRUE(screen.shown());
-  TEST_ASSERT_LESS_THAN(900, static_cast<int>(first.bytes));  // Under 80 ms at 115200 baud
-  TEST_ASSERT_EQUAL_INT(0, drawAll(painter, samplePage(), screen).commands);
+  TEST_ASSERT_EQUAL_INT(1, screen.updates);  // Becomes visible in one piece
+  TEST_ASSERT_LESS_THAN(2400, static_cast<int>(first.bytes));  // Under 0.21 s at 115200 baud
+  for (const char* words : {"OrbitScan Rig", "12%", "Ring 1/4  12/96", "ARM", "TABLE", "30.0", "60.0", "Workshop",
+                            "172.16.0.10", "Hold: stop"}) {
+    TEST_ASSERT_TRUE(screen.shows(words));
+  }
+  TEST_ASSERT_EQUAL_INT(0, drawAll(painter, samplePage(), screen, 5000).commands);
 }
 
 static void test_only_the_changed_part_is_sent() {
   ScreenPainter painter;
-  FakeScreen screen;
+  FakeScreen screen(true);
   ScreenPage page = samplePage();
   drawAll(painter, page, screen);
   screenFormatDegrees(page.table, 63.75f, true);
-  const DrawResult r = drawAll(painter, page, screen);
-  TEST_ASSERT_NULL(r.error);
-  TEST_ASSERT_EQUAL_INT(3, r.commands);  // Wipe, new text, update
+  const DrawResult turned = drawAll(painter, page, screen);
+  TEST_ASSERT_NULL(turned.error);
+  TEST_ASSERT_EQUAL_INT(8, turned.commands);  // Wipe, number, degree sign, four for the little drawing, update
 
   screenSetStatus(page, "Ring 1/4  13/96", page.line2);
-  const DrawResult next = drawAll(painter, page, screen);
-  TEST_ASSERT_NULL(next.error);
-  TEST_ASSERT_EQUAL_INT(4, next.commands);  // Wipe, new text, a bit more bar, update
+  const DrawResult photo = drawAll(painter, page, screen);
+  TEST_ASSERT_NULL(photo.error);
+  TEST_ASSERT_LESS_THAN(250, static_cast<int>(photo.bytes));  // Under 22 ms
+}
+
+static void test_the_light_circles_only_while_nothing_else_is_shown() {
+  ScreenPainter painter;
+  FakeScreen screen(true);
+  ScreenPage page = samplePage();
+  screenSetStatus(page, "Ready", "Press to scan");
+  drawAll(painter, page, screen);
+  for (uint32_t i = 1; i <= 100; i++) {
+    const DrawResult r = drawAll(painter, page, screen, i * LIGHT_STEP);
+    TEST_ASSERT_NULL(r.error);
+    TEST_ASSERT_TRUE(r.commands > 1 && r.bytes < 220);  // Uses less than a quarter of the link
+  }
+  screenSetStatus(page, "Scan Complete!", "96 photos saved");
+  TEST_ASSERT_NULL(drawAll(painter, page, screen, 9000).error);
+  TEST_ASSERT_EQUAL_INT(0, drawAll(painter, page, screen, 20000).commands);
 }
 
 static void test_every_field_at_full_length_stays_in_its_place() {
-  ScreenPage page = samplePage();
-  static const char WIDE[] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
-  screenCopyText(page.name, sizeof(page.name), WIDE);
-  screenCopyText(page.line1, sizeof(page.line1), WIDE);
-  screenCopyText(page.line2, sizeof(page.line2), WIDE);
-  screenCopyText(page.arm, sizeof(page.arm), WIDE);
-  screenCopyText(page.table, sizeof(page.table), WIDE);
-  screenCopyText(page.network, sizeof(page.network), WIDE);
-  screenCopyText(page.address, sizeof(page.address), WIDE);
-  screenCopyText(page.hint1, sizeof(page.hint1), WIDE);
-  screenCopyText(page.hint2, sizeof(page.hint2), WIDE);
-  page.progress = 1000;
-  ScreenPainter painter;
-  FakeScreen screen;
-  const DrawResult r = drawAll(painter, page, screen);  // Fails if anything covers a label, a line or other text
-  if (r.error != nullptr) printf("%s\n", r.error);
-  TEST_ASSERT_NULL(r.error);
+  static const char WIDE[] = "WgWgWgWgWgWgWgWgWgWgWgWgWgWgWgWgWgWgWgWg";
+  for (int locked = 0; locked < 2; locked++) {
+    for (const char* hint1 : {"", WIDE}) {
+      ScreenPage page = samplePage();
+      screenCopyText(page.name, sizeof(page.name), WIDE);
+      screenCopyText(page.line1, sizeof(page.line1), WIDE);
+      screenCopyText(page.line2, sizeof(page.line2), WIDE);
+      screenCopyText(page.arm, sizeof(page.arm), WIDE);
+      screenCopyText(page.table, sizeof(page.table), WIDE);
+      screenCopyText(page.network, sizeof(page.network), WIDE);
+      screenCopyText(page.address, sizeof(page.address), WIDE);
+      screenCopyText(page.hint1, sizeof(page.hint1), hint1);
+      screenCopyText(page.hint2, sizeof(page.hint2), WIDE);
+      page.locked = locked == 1;
+      page.timeLeft = 1000;
+      page.progress = 1000;
+      ScreenPainter painter;
+      FakeScreen screen(true);
+      TEST_ASSERT_NULL(drawAll(painter, page, screen).error);
+    }
+  }
 }
 
-static void test_changes_in_the_middle_of_drawing_leave_no_old_text() {
-  for (uint32_t run = 1; run <= 60; run++) {
+static void test_changes_in_the_middle_of_drawing_leave_nothing_behind() {
+  for (uint32_t run = 1; run <= 80; run++) {
     g_seed = run;
     ScreenPainter painter;
-    FakeScreen screen;
+    FakeScreen screen(true);
     ScreenPage page = samplePage();
     uint8_t frame[SCREEN_FRAME_MAX];
-    for (int step = 0; step < 300; step++) {
-      if (roll(3) == 0) changeSomething(page);
-      const size_t len = painter.next(page, frame, sizeof(frame));
+    uint32_t now = 0;
+    for (int step = 0; step < 400; step++) {
+      if (roll(4) == 0) changeSomething(page);
+      now += static_cast<uint32_t>(roll(30));
+      const size_t len = painter.next(page, now, frame, sizeof(frame));
       if (len == 0) continue;
       const char* error = screen.take(frame, len);
       if (error != nullptr) printf("run %u, step %d: %s\n", static_cast<unsigned>(run), step, error);
       TEST_ASSERT_NULL(error);
     }
-    TEST_ASSERT_NULL(drawAll(painter, page, screen).error);
-
-    ScreenPainter freshPainter;
-    FakeScreen fresh;
-    TEST_ASSERT_NULL(drawAll(freshPainter, page, fresh).error);
-    TEST_ASSERT_TRUE(screen.sameAs(fresh));
+    TEST_ASSERT_NULL(drawAll(painter, page, screen, now).error);
+    const bool same = looksLikeFreshlyDrawn(painter, page, screen, now);
+    if (!same) printf("run %u: something old is still visible\n", static_cast<unsigned>(run));
+    TEST_ASSERT_TRUE(same);
   }
 }
 
 static void test_reset_draws_everything_again() {
   ScreenPainter painter;
-  FakeScreen before;
+  FakeScreen before(true);
   const int first = drawAll(painter, samplePage(), before).commands;
   painter.reset();
-  FakeScreen after;  // As if the screen had been switched off and on
+  FakeScreen after(true);  // As if the screen had been switched off and on
   TEST_ASSERT_EQUAL_INT(first, drawAll(painter, samplePage(), after).commands);
-  TEST_ASSERT_TRUE(after.sameAs(before));
+  TEST_ASSERT_TRUE(after.looksLike(before));
 }
 
 int main() {
   UNITY_BEGIN();
-  RUN_TEST(test_handshake_and_answer);
+  RUN_TEST(test_the_answer_of_the_screen_is_recognized);
   RUN_TEST(test_command_bytes_match_the_protocol);
-  RUN_TEST(test_command_that_does_not_fit_is_not_sent);
+  RUN_TEST(test_a_command_that_does_not_fit_is_not_sent);
+  RUN_TEST(test_colors_mix);
   RUN_TEST(test_text_is_cut_and_cleaned);
   RUN_TEST(test_degrees);
   RUN_TEST(test_status_color);
   RUN_TEST(test_progress);
-  RUN_TEST(test_first_drawing_is_complete_and_then_stops);
+  RUN_TEST(test_signal_bars);
+  RUN_TEST(test_words_stay_inside_the_gauge);
+  RUN_TEST(test_the_first_drawing_is_complete_and_then_stops);
   RUN_TEST(test_only_the_changed_part_is_sent);
+  RUN_TEST(test_the_light_circles_only_while_nothing_else_is_shown);
   RUN_TEST(test_every_field_at_full_length_stays_in_its_place);
-  RUN_TEST(test_changes_in_the_middle_of_drawing_leave_no_old_text);
+  RUN_TEST(test_changes_in_the_middle_of_drawing_leave_nothing_behind);
   RUN_TEST(test_reset_draws_everything_again);
   return UNITY_END();
 }

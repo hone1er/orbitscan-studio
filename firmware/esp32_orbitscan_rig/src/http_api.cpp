@@ -125,6 +125,7 @@ static String sanitizeRigName(String raw) {
 
 bool httpApiIsApMode() { return g_apMode; }
 String httpApiWifiSsid() { return g_wifiSsid; }
+int httpApiWifiRssi() { return (!g_apMode && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0; }
 String httpApiFullHostname() { return g_hostname + ".local"; }
 String httpApiCurrentIpString() { return g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString(); }
 String httpApiRigName() { return g_rigName; }
@@ -166,6 +167,7 @@ void loadConfigFromNvs() {
   g_interlock.elevationGearRatio = clampElevationGearRatio(
       prefs.getFloat("elev_ratio", ORBITSCAN_DEFAULT_ELEVATION_GEAR_RATIO));
   g_interlock.elevDirInvert = prefs.getBool("elev_inv", false);
+  lcdSetPrivacy(prefs.getBool("privacy", true));
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -220,6 +222,7 @@ void saveConfigToNvs() {
   prefs.putInt("elev_mode", g_interlock.elevMode);
   prefs.putFloat("elev_ratio", clampElevationGearRatio(g_interlock.elevationGearRatio));
   prefs.putBool("elev_inv", g_interlock.elevDirInvert);
+  prefs.putBool("privacy", lcdPrivacy());
   prefs.end();
 }
 
@@ -362,6 +365,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   } else {
     displayObj["address"] = nullptr;
   }
+  displayObj["privacy_mode"] = lcdPrivacy();
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
   if (dwinLinkIsReady()) {
@@ -560,6 +564,11 @@ static void handleConfig() {
       g_rigName = newName;
       changed = true;
     }
+  }
+
+  if (doc["privacy_mode"].is<bool>() && doc["privacy_mode"].as<bool>() != lcdPrivacy()) {
+    lcdSetPrivacy(!lcdPrivacy());
+    changed = true;
   }
 
   if (doc["hostname"].is<const char*>()) {
@@ -1272,6 +1281,14 @@ static void handleSetupPage() {
             "<input name='host' maxlength='32' value='");
   html += htmlEscape(g_hostname);
   html += F("' placeholder='orbitscan-rig'>"
+            "<label>Privacy Mode</label>"
+            "<select name='privacy'>"
+            "<option value='1'");
+  if (lcdPrivacy()) html += F(" selected");
+  html += F(">On: the rig's display hides network details. Press the knob twice to show them</option>"
+            "<option value='0'");
+  if (!lcdPrivacy()) html += F(" selected");
+  html += F(">Off: always show Wi-Fi name, address and setup password</option></select>"
             "<label>Optional API Token (X-OrbitScan-Token)</label>"
             "<input name='token' type='password' maxlength='64' placeholder='");
   html += hasToken ? F("Token set — leave blank to keep existing") : F("Optional shared secret (leave blank for open LAN)");
@@ -1367,6 +1384,9 @@ static void handleSetupSave() {
                               (server.arg("elev_inv") == "1" || server.arg("elev_inv") == "true" || server.arg("elev_inv") == "on");
   if (server.hasArg("host")) {
     g_hostname = sanitizeHostname(server.arg("host"));
+  }
+  if (server.hasArg("privacy")) {
+    lcdSetPrivacy(server.arg("privacy") != "0");
   }
 
   // SECURITY: Never clear an existing auth_token when a blank token is submitted in /setup!
@@ -1467,16 +1487,16 @@ void connectWifiOrPortal(bool forcePortal) {
   WiFi.setAutoReconnect(true);
   WiFi.setHostname(g_hostname.c_str());
   WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
-  lcdShowImmediate("Connecting WiFi", g_wifiSsid.c_str());
+  lcdShowImmediate("Connecting WiFi", lcdPrivacy() ? "Please wait..." : g_wifiSsid.c_str());
   Serial.printf("[Wi-Fi] Connecting to '%s'", g_wifiSsid.c_str());
 
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && static_cast<unsigned long>(millis() - t0) < 20000UL) {
     digitalWrite(PIN_STATUS_LED, ((millis() / 250UL) % 2) ? HIGH : LOW);
     diagnosticsFeedWatchdog();
-    for (int i = 0; i < 25; i++) {  // 250 ms, in steps short enough for the color screen
+    for (int i = 0; i < 125; i++) {  // 250 ms, in steps short enough to keep the color screen moving
       lcdServiceWhileConnecting(g_wifiSsid.c_str());
-      delay(10);
+      delay(2);
     }
     Serial.print(".");
   }

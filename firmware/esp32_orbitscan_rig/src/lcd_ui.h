@@ -24,6 +24,12 @@ void lcdSetOverride(const char* rawLine1,
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid);
 void lcdServiceWhileConnecting(const char* wifiSsid);  // For the Wi-Fi wait in setup(), before loop() runs
 
+// Privacy mode hides the Wi-Fi name, address, setup password and rig name until the user asks for them
+void lcdSetPrivacy(bool on);
+bool lcdPrivacy();
+void lcdToggleDetails();     // Shows them for a short time, or hides them again
+void lcdPrepareForMotion();  // Hides them before a motor starts, because nothing is drawn while it moves
+
 bool lcdIsDetected();       // Either display
 const char* lcdTypeName();  // "lcd1602_i2c", "dwin_serial" or "none"
 uint8_t lcdAddress();       // I2C address of the 1602, or 0

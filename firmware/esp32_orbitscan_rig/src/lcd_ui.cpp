@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "display_privacy.h"
 #include "dwin_link.h"
 #include "http_api.h"
 #include "motion_controller.h"
@@ -37,7 +38,12 @@ static char          g_lcdBannerLines[2][17] = {"                ", "           
 
 static constexpr unsigned long SCREEN_PAGE_MS = 100UL;   // How often the color page is put together again
 static constexpr unsigned long SCREEN_FLUSH_MS = 40UL;   // Longest wait for the color screen before a motion
+static constexpr unsigned long SCREEN_SIGNAL_MS = 3000UL;  // Slow, so that the Wi-Fi bars do not flicker
 static orbitscan::ScreenPage g_page;
+
+static constexpr unsigned long DETAILS_MS = 20000UL;        // How long two presses show the hidden details
+static constexpr unsigned long DETAILS_SETUP_MS = 60000UL;  // Typing a password into a phone takes longer
+static orbitscan::DisplayPrivacy g_privacy;
 
 static bool probeI2cAddress(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -122,42 +128,85 @@ static void lcdFlushNow() {
   g_lcdLastWriteMs = millis();
 }
 
-// The parts of the color page that do not depend on the status lines
-static void fillPageDetails(const char* network, const char* address) {
-  String name = httpApiRigName();
-  orbitscan::screenCopyText(g_page.name, sizeof(g_page.name), name.length() > 0 ? name.c_str() : "OrbitScan Rig");
+// Everything on the color page except the status lines. Private details only go in when they may be seen.
+static void fillPage(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
+  static unsigned long lastSignalMs = 0UL;
+  const unsigned long now = millis();
+  if (lastSignalMs == 0UL || static_cast<unsigned long>(now - lastSignalMs) >= SCREEN_SIGNAL_MS) {
+    lastSignalMs = now;
+    g_page.signal = orbitscan::screenSignalBars(httpApiWifiRssi());
+  }
+  const bool hidden = g_privacy.hides(now);
+  const String name = httpApiRigName();
+  orbitscan::screenCopyText(g_page.name, sizeof(g_page.name),
+                            (hidden || name.length() == 0) ? "OrbitScan Rig" : name.c_str());
   if (g_interlock.elevMode == 1 && !g_interlock.armHomed) {
     orbitscan::screenFormatDegrees(g_page.arm, NAN, false);  // Not known yet, shown as "--"
   } else {
     orbitscan::screenFormatDegrees(g_page.arm, g_armDeg, false);
   }
   orbitscan::screenFormatDegrees(g_page.table, currentTurntableDeg(), true);
-  if (network != nullptr) orbitscan::screenCopyText(g_page.network, sizeof(g_page.network), network);
-  if (address != nullptr) orbitscan::screenCopyText(g_page.address, sizeof(g_page.address), address);
+
+  // Every rig has the same setup network, so only its password is private
+  g_page.locked = hidden && !apMode;
+  g_page.timeLeft = g_privacy.timeLeft(now);
+  const char* network = apMode ? SETUP_AP_SSID : wifiSsid;
+  const char* address = (apMode || wifiConnected) ? ipStr : "Not connected";
+  if (g_page.locked) {
+    network = wifiConnected ? "Wi-Fi connected" : "No Wi-Fi";
+    address = "Press twice to show";
+  }
+  orbitscan::screenCopyText(g_page.network, sizeof(g_page.network), network);
+  orbitscan::screenCopyText(g_page.address, sizeof(g_page.address), address);
+
+  const bool idle = (g_page.tone == orbitscan::SCREEN_TONE_IDLE || g_page.tone == orbitscan::SCREEN_TONE_DONE);
+  const char* hint1 = apMode ? "Wi-Fi password:" : (idle ? "Press: start scan" : "");
+  const char* hint2 = !apMode ? "Hold: stop" : (hidden ? "Press twice to show" : httpApiSetupPassword());
+  orbitscan::screenCopyText(g_page.hint1, sizeof(g_page.hint1), hint1);
+  orbitscan::screenCopyText(g_page.hint2, sizeof(g_page.hint2), hint2);
 }
 
-static void fillPageHints(bool apMode) {
-  const bool idle = (g_page.tone == orbitscan::SCREEN_TONE_IDLE || g_page.tone == orbitscan::SCREEN_TONE_DONE);
-  const char* first = apMode ? "Wi-Fi password:" : (idle ? "Press knob: start scan" : "");
-  const char* second = apMode ? httpApiSetupPassword() : "Hold knob: stop";
-  orbitscan::screenCopyText(g_page.hint1, sizeof(g_page.hint1), first);
-  orbitscan::screenCopyText(g_page.hint2, sizeof(g_page.hint2), second);
+static void fillPageAndFlush() {
+  if (!dwinLinkIsReady()) return;
+  const String ip = httpApiCurrentIpString();
+  const String ssid = httpApiWifiSsid();
+  fillPage(httpApiIsApMode(), httpApiWifiRssi() != 0, ip.c_str(), ssid.c_str());
+  dwinLinkFlush(g_page, SCREEN_FLUSH_MS);
 }
 
 void lcdShowImmediate(const char* line1, const char* line2) {
   // Only flush immediately when no stepper/homing motion is active!
   if (isMotionActive()) return;
+  g_privacy.hide();  // The caller is about to keep the main loop busy, so nobody would hide them later
   orbitscan::screenSetStatus(g_page, line1, line2);
-  if (dwinLinkIsReady()) {
-    fillPageDetails(nullptr, nullptr);
-    fillPageHints(httpApiIsApMode());
-    dwinLinkFlush(g_page, SCREEN_FLUSH_MS);
-  }
+  fillPageAndFlush();
   if (!g_lcdDetected) return;
   lcdSetDesired(line1, line2, true);
   if (g_lcdDirty) {
     lcdFlushNow();
   }
+}
+
+void lcdPrepareForMotion() {
+  if (isMotionActive() || !g_privacy.hide()) return;
+  fillPageAndFlush();
+  if (!g_lcdDetected) return;
+  lcdSetDesired("OrbitScan Rig", "Moving...", true);
+  if (g_lcdDirty) {
+    lcdFlushNow();
+  }
+}
+
+void lcdSetPrivacy(bool on) {
+  g_privacy.setEnabled(on);
+  g_lcdDirty = true;
+}
+
+bool lcdPrivacy() { return g_privacy.enabled(); }
+
+void lcdToggleDetails() {
+  if (isMotionActive() || g_privacy.hide()) return;
+  g_privacy.show(millis(), httpApiIsApMode() ? DETAILS_SETUP_MS : DETAILS_MS);
 }
 
 void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durationMs, bool clearOverride) {
@@ -253,6 +302,7 @@ static void lcdComposeLocalState(bool apMode,
                                  bool wifiConnected,
                                  const char* ipStr,
                                  const char* wifiSsid,
+                                 bool hidden,
                                  char line1[17],
                                  char line2[17]) {
   if (apMode) {
@@ -262,11 +312,11 @@ static void lcdComposeLocalState(bool apMode,
   }
   if (!wifiConnected) {
     orbitscan::sanitizeLcdLinePure("Wi-Fi Retrying..", line1);
-    const char* ssidLabel = (wifiSsid != nullptr && wifiSsid[0] != '\0') ? wifiSsid : "Check Router";
+    const char* ssidLabel = (!hidden && wifiSsid != nullptr && wifiSsid[0] != '\0') ? wifiSsid : "Check Router";
     orbitscan::sanitizeLcdLinePure(ssidLabel, line2);
     return;
   }
-  orbitscan::sanitizeLcdLinePure(ipStr, line1);
+  orbitscan::sanitizeLcdLinePure(hidden ? "Tap 2x: Show IP" : ipStr, line1);
   orbitscan::sanitizeLcdLinePure("Tap Btn: Start", line2);
 }
 
@@ -287,17 +337,18 @@ static void serviceColorScreen(bool apMode, bool wifiConnected, const char* ipSt
     } else {
       orbitscan::screenSetStatus(g_page, "Ready", "Press to scan");
     }
-    fillPageDetails(apMode ? SETUP_AP_SSID : wifiSsid, (apMode || wifiConnected) ? ipStr : "Not connected");
-    fillPageHints(apMode);
+    fillPage(apMode, wifiConnected, ipStr, wifiSsid);
     dwinLinkSetBacklight(g_lcdBannerActive || !g_lcdOverrideActive || g_lcdOverrideBacklight);
+    dwinLinkSetIntroText(apMode ? "Wi-Fi setup" : (wifiConnected ? "Connected" : "No Wi-Fi yet"));
+    if (g_lcdBannerActive || g_lcdOverrideActive) dwinLinkSkipIntro();
   }
-  dwinLinkService(g_page);
+  dwinLinkService(g_page, false);
 }
 
 void lcdServiceWhileConnecting(const char* wifiSsid) {
-  fillPageDetails(wifiSsid, "Connecting...");
-  fillPageHints(false);
-  dwinLinkService(g_page);
+  fillPage(false, false, "", wifiSsid);
+  dwinLinkSetIntroText("Connecting to Wi-Fi");
+  dwinLinkService(g_page, true);
 }
 
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
@@ -320,12 +371,12 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
 
   if (g_lcdBannerActive) {
     lcdSetDesired(g_lcdBannerLines[0], g_lcdBannerLines[1], true);
-  } else if (g_lcdOverrideActive) {
+  } else if (g_lcdOverrideActive && !g_privacy.shows(now)) {
     lcdSetDesired(g_lcdOverrideLines[0], g_lcdOverrideLines[1], g_lcdOverrideBacklight);
   } else {
     char l1[17];
     char l2[17];
-    lcdComposeLocalState(apMode, wifiConnected, ipStr, wifiSsid, l1, l2);
+    lcdComposeLocalState(apMode, wifiConnected, ipStr, wifiSsid, g_privacy.hides(now), l1, l2);
     lcdSetDesired(l1, l2, true);
   }
 

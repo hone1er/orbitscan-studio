@@ -10,6 +10,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "display_privacy.h"
 #include "dwin_link.h"
 #include "http_api.h"
 #include "lcd_ui.h"
@@ -60,8 +61,6 @@ static unsigned long g_homeSwLastChangeMs = 0;
 
 static bool          g_buttonRawLast = true;
 static unsigned long g_buttonLastDebounceMs = 0;
-static unsigned long g_buttonPressStartMs = 0;
-static bool          g_buttonLongPressFired = false;
 
 static int           g_blinkTogglesRemaining = 0;
 static unsigned long g_blinkIntervalMs = 120UL;
@@ -240,6 +239,7 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
   if (!check.allowed) {
     return check;
   }
+  lcdPrepareForMotion();
 
   g_sweep = orbitscan::SweepRuntimeState{};
   g_sweep.plan = plan;
@@ -452,6 +452,7 @@ void startElevationHoming() {
     startArmMove(ARM_PARK_DEG);
     return;
   }
+  lcdPrepareForMotion();
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
   if (!isMotionActive() && !lcdIsOverrideActive()) {
     lcdShowImmediate("Homing Arm...", "Seeking 15 deg");
@@ -496,6 +497,7 @@ bool startArmProbe(float deltaDeg) {
     g_interlock.armMoving = false;
     return true;
   }
+  lcdPrepareForMotion();
   if (!isMotionActive() && !lcdIsOverrideActive()) {
     char probeBuf[17];
     snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
@@ -518,6 +520,7 @@ bool startArmProbe(float deltaDeg) {
 bool startArmMove(float targetDeg, float degPerSec) {
   if (!isfinite(targetDeg)) return false;
   targetDeg = constrain(targetDeg, ARM_MIN_DEG, ARM_MAX_DEG);
+  lcdPrepareForMotion();
 
   if (g_interlock.elevMode == 1) {
     // SAFETY INTERLOCK: Refuse unhomed stepper arm moves so a 3+ N·m planetary never crashes a hard stop!
@@ -602,6 +605,7 @@ void startTurntableMove(float targetDeg) {
     g_interlock.stepperMoving = false;
     return;
   }
+  lcdPrepareForMotion();
   if (!isMotionActive() && !lcdIsOverrideActive() &&
       static_cast<unsigned long>(millis() - lcdLastWriteMs()) >= LCD_MIN_UPDATE_MS) {
     char ttBuf[17];
@@ -1040,26 +1044,15 @@ void updateButton() {
   }
 
   if (static_cast<unsigned long>(now - g_buttonLastDebounceMs) >= BTN_DEBOUNCE_MS) {
-    if (raw != g_buttonStableState) {
-      g_buttonStableState = raw;
-      if (!g_buttonStableState) {
-        g_buttonPressStartMs = now;
-        g_buttonLongPressFired = false;
-      } else {
-        unsigned long heldMs = static_cast<unsigned long>(now - g_buttonPressStartMs);
-        if (!g_buttonLongPressFired && heldMs < BTN_SHORT_MAX_MS) {
-          dispatchButtonAction("start_scan", static_cast<uint32_t>(heldMs));
-        }
-      }
-    }
+    g_buttonStableState = raw;
   }
 
-  // Fire long-press abort immediately once held >= 1.5 s (no need to wait for release)
-  if (!g_buttonStableState && !g_buttonLongPressFired) {
-    unsigned long heldMs = static_cast<unsigned long>(now - g_buttonPressStartMs);
-    if (heldMs >= BTN_LONG_PRESS_MS) {
-      g_buttonLongPressFired = true;
-      dispatchButtonAction("abort_scan", static_cast<uint32_t>(heldMs));
-    }
+  // Two quick presses show the details that privacy mode hides. Holding stops at once, without waiting for release.
+  static orbitscan::KnobReader knob(BTN_SHORT_MAX_MS, BTN_LONG_PRESS_MS, BTN_SECOND_PRESS_MS);
+  switch (knob.update(!g_buttonStableState, static_cast<uint32_t>(now), lcdPrivacy() && lcdIsDetected())) {
+    case orbitscan::KNOB_ONCE: dispatchButtonAction("start_scan", knob.heldMs()); break;
+    case orbitscan::KNOB_HOLD: dispatchButtonAction("abort_scan", knob.heldMs()); break;
+    case orbitscan::KNOB_TWICE: lcdToggleDetails(); break;
+    default: break;
   }
 }
