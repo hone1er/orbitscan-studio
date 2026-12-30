@@ -329,6 +329,7 @@ export function createStudioShell({
 
     syncGhostControl();
     syncRigButton();
+    syncAimRigButton();
     if (typeof win?.requestAnimationFrame === "function") {
       win.requestAnimationFrame(() => {
         scanViewport?.resize?.();
@@ -349,6 +350,34 @@ export function createStudioShell({
     const on = Boolean(scanViewport?.isRigVisible?.());
     btn.setAttribute("aria-pressed", String(on));
     btn.classList.toggle("active", on);
+  }
+
+  function syncAimRigButton() {
+    const btn = $("btnStageAimRig");
+    if (!btn) return;
+    const connected = Boolean(lastState.rig?.connected);
+    const busy = Boolean(
+      lastState.rig?.busy
+      || lastState.autoScan?.status === "running"
+      || lastState.activeVision?.busy
+      || lastState.activeVision?.activity?.active
+    );
+    const hasSession = Boolean(lastState.session?.id && !setup.isDrafting());
+    const vp = activeLayer === "raw" ? scanViewport : cadViewport;
+    const hasMesh = Boolean(vp?.hasMesh?.());
+    const enabled = connected && !busy && hasSession && hasMesh;
+    btn.disabled = !enabled;
+    if (!connected) {
+      btn.title = "Connect the ESP32 rig (or Simulator) to aim at this view";
+    } else if (busy) {
+      btn.title = "Rig is currently busy — wait or stop active motion first";
+    } else if (!hasSession || !hasMesh) {
+      btn.title = "Load a 3D scan or CAD model to match its viewing angle";
+    } else if (lastState.rig?.elev_mode === "stepper" && !lastState.rig?.arm_homed) {
+      btn.title = "Home the elevation arm first before aiming to this view";
+    } else {
+      btn.title = "Move turntable and arm to match your current 3D viewing angle";
+    }
   }
 
   /** The Scan ↔ CAD blend belongs to the CAD viewport, and needs both models. */
@@ -762,6 +791,19 @@ export function createStudioShell({
       connectors.setAttribute("aria-expanded", String(Boolean($("cadConnectorsDrawer")?.open)));
       connectors.textContent = needsSetup ? "⚙ Set Up AI & CAD" : "⚙ API Key & MCP";
       connectors.className = needsSetup ? "sm amber" : "sm ghost";
+    }
+    const restartBtn = $("btnS3RestartJob");
+    if (restartBtn) {
+      const job = lastState.cadJob;
+      const st = String(job?.status || "").toLowerCase();
+      const uiSt = String(job?.ui_state || "").toLowerCase();
+      const sameScan = Boolean(job && lastState.session?.id && (!job.scan_id || job.scan_id === lastState.session.id));
+      const isLive = ["running", "queued", "waiting_input"].includes(st);
+      const canRestart = sameScan && !isLive && (
+        ["failed", "error", "cancelled"].includes(st)
+        || ["failed_setup", "failed_stopped"].includes(uiSt)
+      );
+      restartBtn.hidden = !canRestart;
     }
     syncAgentWork();
     syncBudgetControls();
@@ -1615,6 +1657,9 @@ export function createStudioShell({
       scanViewport.setRigVisible(next, { userOverride: true });
       syncRigButton();
     });
+    $("btnStageAimRig")?.addEventListener("click", () => {
+      callbacks.aimRigToCurrentView?.({ layer: activeLayer, btnEl: $("btnStageAimRig") });
+    });
     doc.querySelectorAll("#stageSectionGroup button[data-axis]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const axis = btn.dataset.axis || "off";
@@ -1697,6 +1742,7 @@ export function createStudioShell({
         src.value = e.target.value;
         src.dispatchEvent(new Event("change"));
       }
+      callbacks.onStage2AiChanged?.();
     });
     $("s3AiModelInput")?.addEventListener("input", (e) => {
       const src = $("cadAiModel");
@@ -1705,11 +1751,23 @@ export function createStudioShell({
         src.dispatchEvent(new Event("input"));
       }
     });
+    $("s3AiModelInput")?.addEventListener("change", (e) => {
+      const src = $("cadAiModel");
+      if (src) {
+        src.value = e.target.value;
+        src.dispatchEvent(new Event("change"));
+      }
+      callbacks.onStage2AiChanged?.();
+    });
     $("btnS3RefreshModels")?.addEventListener("click", () => {
       $("btnDetectLocalModels")?.click();
     });
     $("s3CadAdapterSelect")?.addEventListener("change", (e) => {
       callbacks.selectCadAdapter?.(e.target.value);
+      callbacks.onStage2AiChanged?.();
+    });
+    $("btnS3RestartJob")?.addEventListener("click", (e) => {
+      callbacks.restartCadJob?.(e.currentTarget);
     });
     $("btnS3OpenFullConnectors")?.addEventListener("click", () => setConnectorsOpen(!$("cadConnectorsDrawer")?.open));
     $("btnToggleCadConnectors")?.addEventListener("click", () => win?.setTimeout?.(syncStage2Panel, 0));
@@ -1827,6 +1885,7 @@ export function createStudioShell({
     syncPhonePipControls();
     syncGhostControl();
     syncRigButton();
+    syncAimRigButton();
     syncStagePanels();
     if (projectsDrawerOpen) renderProjectsDrawerList();
     if (rigDrawerOpen) renderRigDrawerContent();
@@ -1843,6 +1902,7 @@ export function createStudioShell({
     callbacks.refreshProjects?.();
     syncTopBarStatus();
     syncPinsUi();
+    syncAimRigButton();
   }
 
   return {
@@ -1874,6 +1934,7 @@ export function createStudioShell({
     syncStoppedScanCard,
     syncBudgetControls,
     syncRigButton,
+    syncAimRigButton,
     applyShotBudgetValue,
   };
 }

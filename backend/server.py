@@ -7445,6 +7445,237 @@ async def rig_jog(payload: Dict) -> Dict:
     return st
 
 
+def _parse_finite_vec3_payload(raw: Any, name: str) -> List[float]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise HTTPException(status_code=400, detail=f"{name} must be a 3-element numeric vector")
+    out: List[float] = []
+    for i, v in enumerate(raw):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise HTTPException(status_code=400, detail=f"{name}[{i}] must be a finite number")
+        fv = float(v)
+        if not math.isfinite(fv):
+            raise HTTPException(status_code=400, detail=f"{name}[{i}] must be a finite number")
+        out.append(fv)
+    return out
+
+
+def _parse_finite_mat4_payload(raw: Any, name: str) -> List[List[float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        raise HTTPException(status_code=400, detail=f"{name} must be a 4x4 numeric matrix")
+    rows: List[List[float]] = []
+    for r_idx, row in enumerate(raw):
+        if not isinstance(row, (list, tuple)) or len(row) != 4:
+            raise HTTPException(status_code=400, detail=f"{name}[{r_idx}] must have 4 finite numbers")
+        vals: List[float] = []
+        for c_idx, v in enumerate(row):
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise HTTPException(status_code=400, detail=f"{name}[{r_idx}][{c_idx}] must be a finite number")
+            fv = float(v)
+            if not math.isfinite(fv):
+                raise HTTPException(status_code=400, detail=f"{name}[{r_idx}][{c_idx}] must be a finite number")
+            vals.append(fv)
+        rows.append(vals)
+    return rows
+
+
+def _resolve_cad_to_scan_4x4(
+    sdir: Path,
+    session_data: Dict[str, Any],
+    cad_job_id: Optional[str],
+) -> Optional[List[List[float]]]:
+    """Resolve row-major 4x4 CAD-to-scan matrix from a job's saved deviation metadata."""
+    import numpy as np
+
+    raw_jid = str(cad_job_id or "").strip()
+    if not raw_jid:
+        rb = session_data.get("cad_rebuild")
+        if isinstance(rb, dict):
+            raw_jid = str(rb.get("job_id") or "").strip()
+    if not raw_jid or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", raw_jid):
+        return None
+    cad_job_dir = sdir / "cad_job"
+    if sdir.is_symlink() or cad_job_dir.is_symlink():
+        return None
+    jdir = cad_job_dir / raw_jid
+    jstate = jdir / "job_state.json"
+    if jdir.is_symlink() or jstate.is_symlink():
+        return None
+    try:
+        safe_jstate = ensure_within_dir(SCANS_DIR, jstate)
+    except ValueError:
+        return None
+    if not safe_jstate.is_file():
+        return None
+    try:
+        if safe_jstate.stat().st_size > 16 * 1024 * 1024:
+            return None
+        jd = json.loads(safe_jstate.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(jd, dict):
+        return None
+    dev = jd.get("deviation")
+    if not isinstance(dev, dict):
+        return None
+
+    va = dev.get("view_alignment")
+    if isinstance(va, dict):
+        for key in ("scan_to_cad_rigid", "scan_to_cad_rotation"):
+            cand = va.get(key)
+            if isinstance(cand, (list, tuple)) and len(cand) == 4:
+                try:
+                    mat = np.asarray(cand, dtype=np.float64)
+                    if mat.shape == (4, 4) and np.all(np.isfinite(mat)):
+                        inv = np.linalg.inv(mat)
+                        if np.all(np.isfinite(inv)):
+                            return [[float(x) for x in row] for row in inv.tolist()]
+                except (ValueError, TypeError, np.linalg.LinAlgError):
+                    pass
+
+    if str(dev.get("grade") or "").strip().upper() != "FAIL":
+        legacy = dev.get("cad_to_scan_transform")
+        if isinstance(legacy, (list, tuple)) and len(legacy) == 4:
+            try:
+                mat = np.asarray(legacy, dtype=np.float64)
+                if mat.shape == (4, 4) and np.all(np.isfinite(mat)):
+                    return [[float(x) for x in row] for row in mat.tolist()]
+            except (ValueError, TypeError):
+                pass
+    return None
+
+
+@app.post("/api/sessions/{session_id}/rig/aim-to-view")
+async def rig_aim_to_view(session_id: str, payload: Dict = Body(default={})) -> Dict:
+    """Solve (and optionally move) turntable & arm to match the user's current 3D viewport angle."""
+    from backend.active_vision import solve_rig_pose_for_view
+
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+
+    view_dir_stl = _parse_finite_vec3_payload(payload.get("view_dir_stl"), "view_dir_stl")
+    if math.sqrt(sum(c * c for c in view_dir_stl)) <= 1e-6:
+        raise HTTPException(status_code=400, detail="view_dir_stl must be a non-zero finite 3-element vector")
+
+    target_xyz_mm = (
+        _parse_finite_vec3_payload(payload.get("target_xyz_mm"), "target_xyz_mm")
+        if payload.get("target_xyz_mm") is not None
+        else [0.0, 0.0, 0.0]
+    )
+
+    mesh_space = str(payload.get("mesh_space") or "scan").strip().lower()
+    if mesh_space not in ("scan", "cad"):
+        raise HTTPException(status_code=400, detail="mesh_space must be 'scan' or 'cad'")
+
+    raw_cad_job_id = payload.get("cad_job_id")
+    cad_job_id = str(raw_cad_job_id).strip() if isinstance(raw_cad_job_id, str) and raw_cad_job_id.strip() else None
+
+    explicit_cad_to_scan = (
+        _parse_finite_mat4_payload(payload.get("cad_to_scan_4x4"), "cad_to_scan_4x4")
+        if payload.get("cad_to_scan_4x4") is not None
+        else None
+    )
+    move = _parse_strict_bool(payload, "move", True)
+    confirm_hardware = _parse_strict_bool(payload, "confirm_hardware", False)
+
+    data = await asyncio.to_thread(_load_session, session_id)
+    sdir = _session_dir(session_id)
+
+    cad_to_mat_4x4: Optional[List[List[float]]] = None
+    cad_alignment_used = False
+    if mesh_space == "cad":
+        if explicit_cad_to_scan is not None:
+            cad_to_mat_4x4 = explicit_cad_to_scan
+            cad_alignment_used = True
+        else:
+            resolved_xf = _resolve_cad_to_scan_4x4(sdir, data, cad_job_id)
+            if resolved_xf is not None:
+                cad_to_mat_4x4 = resolved_xf
+                cad_alignment_used = True
+
+    rig_cal = active_vision_routes._resolve_rig_calibration(data)
+    active_pass = 2 if data.get("active_scan_pass") == 2 else 1
+    pass_frames = _frames_for_pass(data.get("frames") or [], active_pass)
+    current_tt = float(hub.rig.turntable_deg) if hub.rig.connected else None
+
+    try:
+        solved = await asyncio.to_thread(
+            solve_rig_pose_for_view,
+            view_dir_stl,
+            target_xyz_mm=target_xyz_mm,
+            cad_to_mat_4x4=cad_to_mat_4x4,
+            rig_calibration=rig_cal,
+            session_frames=pass_frames,
+            arm_bounds_deg=(active_vision_routes.ARM_DEG_MIN, active_vision_routes.ARM_DEG_MAX),
+            current_turntable_deg=current_tt,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    warnings: List[str] = []
+    if solved.get("arm_clamped_reason") == "below_min":
+        warnings.append("View elevation is below the 15° arm limit; clamped to 15°. Flip the part to inspect the underside.")
+    elif solved.get("arm_clamped_reason") == "above_max":
+        warnings.append("View elevation is above the 65° arm limit; clamped to 65°.")
+    if mesh_space == "cad" and not cad_alignment_used:
+        warnings.append("No CAD-to-scan alignment transform found; assuming CAD orientation matches the scan.")
+    if data.get("dual_pass_stitch"):
+        warnings.append("This mesh was stitched from a 2-pass flip into Pass 1's upright frame; ensure the physical part orientation matches Pass 1.")
+
+    if not move:
+        return {
+            "ok": True,
+            "moved": False,
+            "solved": solved,
+            "cad_alignment_used": cad_alignment_used,
+            "warnings": warnings,
+        }
+
+    if not confirm_hardware:
+        raise HTTPException(status_code=400, detail="Set confirm_hardware=true to move the physical rig.")
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="Connect ESP32 rig (or Simulator) first")
+
+    active_sid = hub.active_autoscan_session()
+    if active_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot aim rig while Auto-Scan is running on session '{active_sid}'. Stop Auto-Scan first.",
+        )
+    av_busy_sid = active_vision_routes.get_busy_session()
+    if av_busy_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Cannot aim rig while AI Active Vision is controlling the rig on session '{av_busy_sid}'. "
+                "Press Emergency Stop first."
+            ),
+        )
+
+    hub.rig._stop_requested = False
+    try:
+        st = await hub.rig.move(
+            turntable_deg=solved["unwrapped_turntable_deg"],
+            arm_deg=solved["arm_deg"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RigNotHomedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return {
+        "ok": True,
+        "moved": True,
+        "solved": solved,
+        "cad_alignment_used": cad_alignment_used,
+        "warnings": warnings,
+        "rig": st,
+    }
+
+
 @app.post("/api/rig/leds")
 async def rig_leds(payload: Dict) -> Dict:
     """Control the 4-LED directional photometric stereo ring on the ESP32 rig."""

@@ -457,9 +457,15 @@ describe("stage_view.js", () => {
     assert.deepEqual([calls.resize, calls.pins], [4, 2]);
     view.setSwapped(true);
     view.setPipOpen(false);
-    assert.equal(view.isSwapped(), false, "closing the window brings the 3D view back to the stage");
-    assert.equal(stage.parentElement, host);
+    assert.equal(view.isSwapped(), true, "closing the 3D window leaves the phone view on the main stage");
+    assert.equal(view.isPipOpen(), false);
     assert.equal(pip.hidden, true);
+    assert.equal(frame.parentElement, doc.getElementById("studioStagePhoneFrameHost"));
+    assert.deepEqual(calls.live, [true], "live stream stays active while phone view is on the main stage");
+    view.setSwapped(false);
+    assert.equal(view.isSwapped(), false);
+    assert.equal(stage.parentElement, host);
+    assert.deepEqual(calls.live, [true, false], "returning 3D view with PIP closed turns live stream off");
   });
 
   it("maximizes and restores, together with a swapped view", () => {

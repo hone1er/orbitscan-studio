@@ -4627,6 +4627,82 @@ import { createStudioShell } from "./studio_shell.js";
       studioShellRef?.syncRigButton?.();
     }
 
+    async function aimRigToCurrentView({ layer = "raw", btnEl = null } = {}) {
+      const vp = layer === "raw" ? scanViewport : cadViewport;
+      const meshSpace = layer === "raw" ? "scan" : "cad";
+      const pose = vp?.getViewPoseStl?.();
+      if (!pose || !currentSession?.id) {
+        showToast("No 3D view available", "Load a scan or CAD model before aiming the rig.", "info");
+        return;
+      }
+      let cadJobId = null;
+      let cadToScan4x4 = null;
+      if (meshSpace === "cad") {
+        const cad = currentCadModel(currentSession);
+        cadJobId = cad?.jobId || null;
+        if (Array.isArray(cad?.scanToCadColMajor) && cad.scanToCadColMajor.length === 16) {
+          const cm = cad.scanToCadColMajor;
+          const rowMajor = [0, 1, 2, 3].map((r) => [0, 1, 2, 3].map((c) => cm[c * 4 + r]));
+          const inv = invertRigid4x4(rowMajor);
+          if (Array.isArray(inv) && inv.length === 4) {
+            cadToScan4x4 = inv;
+          }
+        }
+      }
+      const runAim = async () => {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/rig/aim-to-view`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            view_dir_stl: pose.view_dir_stl,
+            target_xyz_mm: pose.target_xyz_mm,
+            mesh_space: meshSpace,
+            cad_job_id: cadJobId,
+            cad_to_scan_4x4: cadToScan4x4,
+            move: true,
+            confirm_hardware: true,
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Could not aim rig", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
+          return;
+        }
+        const out = await res.json();
+        if (out?.rig) renderRigState(out.rig);
+        const hasPhone = (currentSession?.connected_devices || []).some(
+          (d) => d && d.connected !== false && d.role !== "studio"
+        );
+        if (hasPhone && !studioShellRef?.view?.isSwapped?.()) studioShellRef?.setPhonePipOpen?.(true);
+        const sv = out?.solved || {};
+        const warns = Array.isArray(out?.warnings) ? out.warnings : [];
+        const poseTxt = `Turntable ${Number(sv.turntable_deg ?? 0).toFixed(1)}° · Arm ${Number(sv.arm_deg ?? 0).toFixed(1)}° (${sv.pose_source || "nominal"})`;
+        const extra = warns.length ? ` — ${warns.join(" ")}` : "";
+        if (sv.arm_clamped_reason === "below_min") {
+          showToast(
+            "Rig matched azimuth (arm clamped to 15°)",
+            `Requested ${Number(sv.requested_elevation_deg ?? 0).toFixed(1)}° below arm limit. ${poseTxt}. Flip the part to inspect the underside.`,
+            "warn",
+            6500
+          );
+        } else if (sv.arm_clamped_reason === "above_max") {
+          showToast(
+            "Rig matched azimuth (arm clamped to 65°)",
+            `Requested ${Number(sv.requested_elevation_deg ?? 0).toFixed(1)}° above arm limit. ${poseTxt}.${extra}`,
+            "warn",
+            5500
+          );
+        } else {
+          showToast("Rig matched 3D view", `${poseTxt}${extra}`, warns.length ? "warn" : "ok");
+        }
+      };
+      if (btnEl) {
+        await withButtonBusy(btnEl, "Aiming…", runAim);
+      } else {
+        await runAim();
+      }
+    }
+
     function renderRigState(rig, autoScan) {
       const badge = document.getElementById("rigBadge");
       const box = document.getElementById("rigControlsBox");
@@ -11264,7 +11340,10 @@ import { createStudioShell } from "./studio_shell.js";
       const { input } = modelMenuEls(surface);
       cadConnectorFormDirty = true;
       if (input) input.value = id;
-      if (surface === "stage") document.getElementById("cadAiModel").value = id;
+      if (surface === "stage") {
+        document.getElementById("cadAiModel").value = id;
+        void persistStage2AiSelection({ saveGlobal: true });
+      }
       closeModelMenu(surface);
       markActiveModelChip(surface === "stage" ? "cad" : surface);
     }
@@ -12950,6 +13029,78 @@ import { createStudioShell } from "./studio_shell.js";
       }
     }
 
+    async function persistStage2AiSelection({ saveGlobal = true } = {}) {
+      const provEl = document.getElementById("cadAiProvider");
+      const modelEl = document.getElementById("cadAiModel");
+      const aiProvider = String(provEl?.value || "").trim();
+      const model = String(modelEl?.value || "").trim();
+      if (!aiProvider) return;
+      if (currentSession?.id) {
+        await persistAutopilotSettings({
+          cad_ai_provider: aiProvider,
+          cad_model: model,
+        });
+      }
+      if (!saveGlobal) return;
+      const isCloud = CLOUD_PROVIDERS.has(aiProvider);
+      const savedProv = String(cadAgentStatus?.config?.ai_provider || "").trim();
+      const hasSavedActiveKey = savedProv === aiProvider && Boolean(cadAgentStatus?.config?.api_key_configured);
+      if (isCloud && !hasSavedActiveKey) {
+        const dr = document.getElementById("cadConnectorsDrawer");
+        if (dr && !dr.open) dr.open = true;
+        return;
+      }
+      try {
+        const res = await fetch("/api/cad-agent/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ai_provider: aiProvider,
+            model,
+            cad_adapter: selectedCadAdapter,
+          }),
+        });
+        if (!res.ok) return;
+        const savedStatus = await res.json().catch(() => null);
+        if (savedStatus?.config && typeof savedStatus.config === "object") {
+          cadAgentStatus = savedStatus;
+        }
+        const curProvNow = String(document.getElementById("cadAiProvider")?.value || "").trim();
+        const curModelNow = String(document.getElementById("cadAiModel")?.value || "").trim();
+        if (curProvNow === aiProvider && curModelNow === model) {
+          cadConnectorFormDirty = false;
+        }
+        await fetchCadAgentStatus(false);
+      } catch (_) {}
+    }
+
+    async function restartCadJobWithCurrentSettings(job = activeCadJobObj, btnEl = null) {
+      const s3Prov = document.getElementById("s3AiProviderSelect");
+      const s3Model = document.getElementById("s3AiModelInput");
+      const cadProv = document.getElementById("cadAiProvider");
+      const cadModel = document.getElementById("cadAiModel");
+      if (s3Prov?.value && cadProv && cadProv.value !== s3Prov.value) {
+        cadProv.value = s3Prov.value;
+        cadProv.dispatchEvent(new Event("change"));
+      }
+      if (s3Model && cadModel && s3Model.value.trim()) {
+        cadModel.value = s3Model.value.trim();
+      }
+      const runRestart = async () => {
+        await persistStage2AiSelection({ saveGlobal: true });
+        cadContinuationMode = "fresh";
+        cadContinuationClearedJobId = job?.id || null;
+        cadContinuationUserPicked = true;
+        syncCadContinuationBar();
+        document.getElementById("btnRunCadAgent")?.click();
+      };
+      if (btnEl) {
+        await withButtonBusy(btnEl, "Restarting…", runRestart);
+      } else {
+        await runRestart();
+      }
+    }
+
     async function handleCadNextAction(actionId, job) {
       if (!job) return;
       const guidance = resolveCadFailureGuidance(job, { hasDraftStl: Boolean(cadJobStlUrl(job)) });
@@ -12984,7 +13135,7 @@ import { createStudioShell } from "./studio_shell.js";
       } else if (actionId === "print_raw_scan") {
         printCurrentModel();
       } else if (actionId === "start_new" || actionId === "retry") {
-        openCadFailureRefineNotes(guidance, "fresh");
+        await restartCadJobWithCurrentSettings(job);
       } else if (actionId === "open_setup") {
         openCadConnectSettings();
       } else if (actionId === "open_slicer") {
@@ -13677,6 +13828,12 @@ import { createStudioShell } from "./studio_shell.js";
       const dr = document.getElementById("cadConnectorsDrawer");
       if (dr) { dr.dataset.userToggled = "1"; dr.open = false; }
       await fetchCadAgentStatus(true);
+      if (currentSession?.id) {
+        await persistAutopilotSettings({
+          cad_ai_provider: payload.ai_provider,
+          cad_model: payload.model,
+        });
+      }
       refreshModelSurface("cad", { force: true });
       showToast("AI & CAD config saved", `${payload.ai_provider} (${payload.model || "default"}) → ${payload.cad_adapter} ready.`, "ok");
     }));
@@ -16641,12 +16798,17 @@ import { createStudioShell } from "./studio_shell.js";
               material: v.filament,
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
+              cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || "",
+              cad_model: document.getElementById("cadAiModel")?.value?.trim() || "",
               ...(v.manualShots ? { manual_shots_per_ring: Number(v.manualShots) } : {}),
             },
           });
           if (ok && v.dualPass) selectScanPreset("dual_flip");
           return ok;
         },
+        aimRigToCurrentView: ({ layer, btnEl }) => aimRigToCurrentView({ layer, btnEl }),
+        onStage2AiChanged: () => { void persistStage2AiSelection({ saveGlobal: true }); },
+        restartCadJob: (btnEl) => { void restartCadJobWithCurrentSettings(activeCadJobObj, btnEl); },
         saveProjectSetup: (patch) => persistAutopilotSettings(patch),
         isManualArm: () => isManualArmMode(),
         isDualPass: () => activeScanPresetId === "dual_flip",

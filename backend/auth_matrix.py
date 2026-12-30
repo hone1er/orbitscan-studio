@@ -206,6 +206,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/sessions/{session_id}/rescale", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/rescale-caliper", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/rescale-caliper/undo", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/sessions/{session_id}/rig/aim-to-view", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/settings", TIER_PAIRED_DEVICE),
     RoutePolicy("DELETE", "/api/sessions/{session_id}/stitch-flip", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/stitch-flip", TIER_PAIRED_DEVICE),

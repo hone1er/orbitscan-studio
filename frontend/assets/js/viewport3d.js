@@ -281,6 +281,56 @@ export const MAT_WORLD_TO_VIEW = Object.freeze([
 ]);
 
 /**
+ * Extract camera view direction & orbit target in STL/scan Z-up millimeters
+ * from a Three.js Y-up viewport camera & controls target.
+ */
+export function computeViewportViewVectorStl(cameraPos, targetPos, stlToView = MAT_WORLD_TO_VIEW) {
+  const toVec3 = (v) => {
+    if (Array.isArray(v) && v.length >= 3) {
+      return [Number(v[0]), Number(v[1]), Number(v[2])];
+    }
+    if (v && typeof v === "object") {
+      return [Number(v.x), Number(v.y), Number(v.z)];
+    }
+    return null;
+  };
+  const cam = toVec3(cameraPos);
+  const tgt = toVec3(targetPos);
+  if (!cam || !tgt) return null;
+  if (!cam.every(Number.isFinite) || !tgt.every(Number.isFinite)) return null;
+
+  const dx = cam[0] - tgt[0];
+  const dy = cam[1] - tgt[1];
+  const dz = cam[2] - tgt[2];
+  const dist = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(dist) || dist < 1e-6) return null;
+  const d = [dx / dist, dy / dist, dz / dist];
+
+  const m = (Array.isArray(stlToView) && stlToView.length === 16) || (stlToView && stlToView.length === 16)
+    ? stlToView
+    : MAT_WORLD_TO_VIEW;
+
+  const vx = m[0] * d[0] + m[1] * d[1] + m[2] * d[2];
+  const vy = m[4] * d[0] + m[5] * d[1] + m[6] * d[2];
+  const vz = m[8] * d[0] + m[9] * d[1] + m[10] * d[2];
+  const vLen = Math.hypot(vx, vy, vz);
+  if (!Number.isFinite(vLen) || vLen < 1e-6) return null;
+  const view_dir_stl = [vx / vLen, vy / vLen, vz / vLen];
+
+  const dt = [tgt[0] - m[12], tgt[1] - m[13], tgt[2] - m[14]];
+  const round4 = (n) => Number(n.toFixed(4));
+  const target_xyz_mm = [
+    round4(m[0] * dt[0] + m[1] * dt[1] + m[2] * dt[2]),
+    round4(m[4] * dt[0] + m[5] * dt[1] + m[6] * dt[2]),
+    round4(m[8] * dt[0] + m[9] * dt[1] + m[10] * dt[2]),
+  ];
+
+  const elevation_deg = (Math.asin(Math.max(-1, Math.min(1, view_dir_stl[2]))) * 180) / Math.PI;
+  const azimuth_deg = (((Math.atan2(view_dir_stl[1], view_dir_stl[0]) * 180) / Math.PI) + 360) % 360;
+  return { view_dir_stl, target_xyz_mm, elevation_deg, azimuth_deg };
+}
+
+/**
  * Resolve visual dimensions (mm) for the 3D turntable & swinging elevation arm overlay.
  */
 export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = "") {
@@ -2606,6 +2656,14 @@ export function createOrbit3DViewport({
     setRigVisible,
     isRigVisible: () => Boolean(rigLayer?.isVisible?.()),
     hasRigUserOverride: () => rigUserOverride !== null,
+    getViewPoseStl: () => {
+      if (!camera || !controls) return null;
+      return computeViewportViewVectorStl(
+        camera.position.toArray(),
+        controls.target.toArray(),
+        stlToView || Array.from(MAT_WORLD_TO_VIEW)
+      );
+    },
     isHeatmapActive: () => Boolean(heatmapMesh),
     hasScanGhost: () => Boolean(scanGhostMesh),
     hasLiveMesh: () => Boolean(liveMeshLayer?.isVisible?.()),

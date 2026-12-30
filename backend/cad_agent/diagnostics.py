@@ -284,7 +284,17 @@ def _raise_for_ai_response_status(resp: httpx.Response, provider_id: str, model:
             retry_after_seconds=ul["retry_after_seconds"],
             reset_hint=ul["reset_hint"],
         )
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        short_snip = snippet.strip()[:220]
+        if short_snip and short_snip not in str(exc):
+            raise httpx.HTTPStatusError(
+                f"{exc} — {short_snip}",
+                request=exc.request,
+                response=exc.response,
+            ) from exc
+        raise
 
 _FACE_HUMAN_LABELS: Dict[str, str] = {
     "top": "Top",
@@ -585,28 +595,32 @@ def _build_failure_guidance(
     # 6. Auth or config setup error (check before generic/connection)
     if (
         "api key is required" in low_err
+        or "api key not valid" in low_err
         or "invalid x-api-key" in low_err
         or "invalid api key" in low_err
         or "unknown ai_provider" in low_err
+        or "model not found" in low_err
+        or "not found for api version" in low_err
+        or "bad request" in low_err
         or "not found on path" in low_err
         or "cli ('claude') not found" in low_err
         or "cli ('opencode') not found" in low_err
         or "cli ('t3') not found" in low_err
-        or bool(re.search(r"\b(?:http\s*)?(?:401|403)\b", low_err))
+        or bool(re.search(r"\b(?:http\s*)?(?:400|401|403|404)\b", low_err))
     ):
         err_snip = f" ({clean_err[:180]})" if clean_err else ""
         return _result(
             category="auth_or_config",
             badge="NEEDS SETUP",
-            headline="AI provider or CLI setup needed to continue",
+            headline="AI provider, model, or CLI setup needs attention",
             explanation=(
-                f"OrbitScan could not authenticate or locate the configured AI provider{err_snip}. "
-                "Your scan analysis and workspace are saved — fix credentials or pick another ready provider to continue."
+                f"OrbitScan could not run with the configured AI provider/model{err_snip}. "
+                "Adjust the AI Provider, Model, or API key above, then click Restart Rebuild."
             ),
             steps=[
-                "Open Connect AI & CAD Settings and verify your API key or installed CLI path (Claude Code, OpenCode, or T3 Code).",
+                "Check the selected AI Provider, Model ID, and API key or CLI path in AI & CAD Setup.",
                 "Click Test Connection to confirm the provider is authenticated and reachable.",
-                "Return here and click Resume in Same Workspace (or switch to a provider that is already configured).",
+                "Click Restart Rebuild to run again with your updated settings.",
             ],
             can_iterate_cad=has_draft_stl,
             can_resume_workspace=True,
@@ -1138,6 +1152,12 @@ def compute_job_ui_state(job: Dict[str, Any]) -> str:
         cat = str(fg.get("category") or "").strip().lower()
         if cat in ("auth_or_config", "connection_error") or fg.get("needs_setup") is True:
             return "failed_setup"
+        if (
+            cat == "generic_error"
+            and not fg.get("has_draft_cad")
+            and not isinstance(job.get("deviation"), dict)
+        ):
+            return "failed_stopped"
         return "failed_iteratable"
 
     return "running" if job.get("process_alive") else "failed_iteratable"

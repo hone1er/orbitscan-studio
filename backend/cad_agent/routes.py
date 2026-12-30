@@ -1212,8 +1212,24 @@ async def start_cad_agent_job_internal(
     model = _sanitize_model_id(
         str(payload.get("model") or (cur["model"] if ai_provider == cur["ai_provider"] else p_spec.default_model))
     ) or p_spec.default_model
-    base_url = cur.get("base_url") if ai_provider == cur["ai_provider"] else p_spec.default_base_url
-    api_key = str(cur.get("api_key") or "") if ai_provider == cur["ai_provider"] else ""
+    if ai_provider == cur["ai_provider"]:
+        base_url = cur.get("base_url")
+        api_key = str(cur.get("api_key") or "")
+    else:
+        base_url = p_spec.default_base_url
+        api_key = ""
+        saved_cred = (cur.get("provider_credentials") or {}).get(ai_provider)
+        if isinstance(saved_cred, dict):
+            cred_key = str(saved_cred.get("api_key") or "").strip()
+            cred_url = str(saved_cred.get("base_url") or "").strip()
+            if cred_key and cred_url:
+                try:
+                    valid_cred_url = _validate_provider_url(ai_provider, cred_url)
+                except ValueError:
+                    valid_cred_url = ""
+                if valid_cred_url:
+                    base_url = valid_cred_url
+                    api_key = cred_key
 
     raw_req_adapter = str(payload.get("cad_adapter") or "").strip().lower()
     if raw_req_adapter == "auto":

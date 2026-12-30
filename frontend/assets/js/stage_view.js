@@ -9,6 +9,15 @@
  */
 
 const clampInt = (v, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(v) || 0)));
+const STAGE_HEIGHT_STORAGE_KEY = "orbitscan_stage_height_px";
+const DEFAULT_STAGE_HEIGHT_PX = 336;
+
+/** Clamp custom 3D viewport height in pixels to a safe usable range for the browser window. */
+export function clampStageHeightPx(rawPx, viewportHeightPx = 900) {
+  const minH = 200;
+  const maxH = Math.max(420, Math.min(920, Math.round((Number(viewportHeightPx) || 900) * 0.82)));
+  return clampInt(rawPx, minH, maxH);
+}
 
 export function createStageView({
   doc = typeof document !== "undefined" ? document : null,
@@ -23,7 +32,10 @@ export function createStageView({
   let swapped = false;
   let maximized = false;
   let crosshair = false;
+  let liveEnabled = false;
   let drag = null;
+  let resizeDrag = null;
+  let customStageHeightPx = null;
 
   const $ = (id) => doc?.getElementById(id) || null;
 
@@ -78,28 +90,47 @@ export function createStageView({
     $("studioStageHost")?.classList.toggle("is-swapped", swapped);
   }
 
+  function syncLiveAndButtons() {
+    const phoneActive = pipOpen || swapped;
+    const btn = $("btnStagePhonePip");
+    btn?.setAttribute("aria-pressed", String(phoneActive));
+    btn?.classList.toggle("active", phoneActive);
+    const closeBtn = $("btnClosePhonePip");
+    if (closeBtn) closeBtn.setAttribute("aria-label", swapped ? "Close 3D View window" : "Close Phone Live View");
+    if (phoneActive !== liveEnabled) {
+      liveEnabled = phoneActive;
+      setLiveViewEnabled(liveEnabled);
+    }
+  }
+
   function setPipOpen(open) {
     const next = Boolean(open);
-    if (!next && swapped) setSwapped(false);
-    const changed = next !== pipOpen;
+    const wasOpen = pipOpen;
     pipOpen = next;
     const pip = $("studioPhonePip");
     if (pip) pip.hidden = !pipOpen;
-    const btn = $("btnStagePhonePip");
-    btn?.setAttribute("aria-pressed", String(pipOpen));
-    btn?.classList.toggle("active", pipOpen);
-    if (changed) setLiveViewEnabled(pipOpen);
+    syncLiveAndButtons();
+    if (pipOpen && !wasOpen && swapped) refit();
     onChange();
   }
 
   /** Phone view on the main stage and the 3D view in the floating window, or the other way round. */
   function setSwapped(on) {
     const next = Boolean(on);
-    if (next && !pipOpen) setPipOpen(true);
-    if (next === swapped) return;
+    if (next && !pipOpen) {
+      pipOpen = true;
+      const pip = $("studioPhonePip");
+      if (pip) pip.hidden = false;
+    }
+    if (next === swapped) {
+      syncLiveAndButtons();
+      onChange();
+      return;
+    }
     swapped = next;
     pinManager?.closePopover?.();
     place();
+    syncLiveAndButtons();
     refit();
     onChange();
   }
@@ -160,14 +191,124 @@ export function createStageView({
     for (const type of ["pointerup", "pointercancel"]) head.addEventListener(type, () => { drag = null; });
   }
 
+  function saveStageHeight(px) {
+    try {
+      if (px === null) win?.localStorage?.removeItem?.(STAGE_HEIGHT_STORAGE_KEY);
+      else win?.localStorage?.setItem?.(STAGE_HEIGHT_STORAGE_KEY, String(px));
+    } catch {
+      // Ignore storage quota or private-browsing restrictions.
+    }
+  }
+
+  function applyStageHeight(px, { persist = false } = {}) {
+    const host = $("studioStageHost");
+    const num = Number(px);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    const h = clampStageHeightPx(num, win?.innerHeight);
+    customStageHeightPx = h;
+    if (host?.style?.setProperty) {
+      host.style.setProperty("--stage-h", `${h}px`);
+      host.style.setProperty("--pip-h", `${clampInt(h * 0.36, 96, 220)}px`);
+    }
+    if (persist) saveStageHeight(h);
+    keepPipInside();
+    refit();
+    return h;
+  }
+
+  function resetStageHeight() {
+    const host = $("studioStageHost");
+    customStageHeightPx = null;
+    if (host?.style?.removeProperty) {
+      host.style.removeProperty("--stage-h");
+      host.style.removeProperty("--pip-h");
+    }
+    saveStageHeight(null);
+    keepPipInside();
+    refit();
+  }
+
+  function restoreSavedStageHeight() {
+    try {
+      const raw = win?.localStorage?.getItem?.(STAGE_HEIGHT_STORAGE_KEY);
+      if (!raw) return;
+      const num = Number(raw);
+      if (Number.isFinite(num) && num > 0) applyStageHeight(num, { persist: false });
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
+
+  function bindResize() {
+    const handle = $("studioStageResizeHandle");
+    if (!handle) return;
+    handle.addEventListener("pointerdown", (ev) => {
+      if (maximized) return;
+      const activeSlot = swapped ? $("studioStagePhoneSlot") : $("studioStageViewportSlot");
+      const slotH = activeSlot?.getBoundingClientRect?.()?.height;
+      const startH = Number.isFinite(slotH) && slotH > 0 ? slotH : (customStageHeightPx ?? DEFAULT_STAGE_HEIGHT_PX);
+      resizeDrag = { startY: ev.clientY, startH };
+      handle.classList?.add("is-resizing");
+      if (doc?.body?.style) doc.body.style.userSelect = "none";
+      handle.setPointerCapture?.(ev.pointerId);
+      ev.preventDefault?.();
+    });
+    handle.addEventListener("pointermove", (ev) => {
+      if (!resizeDrag) return;
+      applyStageHeight(resizeDrag.startH + (ev.clientY - resizeDrag.startY), { persist: false });
+    });
+    const endResize = () => {
+      if (!resizeDrag) return;
+      resizeDrag = null;
+      handle.classList?.remove("is-resizing");
+      if (doc?.body?.style) doc.body.style.userSelect = "";
+      if (customStageHeightPx !== null) saveStageHeight(customStageHeightPx);
+    };
+    for (const type of ["pointerup", "pointercancel"]) handle.addEventListener(type, endResize);
+    handle.addEventListener("dblclick", () => {
+      if (!maximized) resetStageHeight();
+    });
+    handle.addEventListener("keydown", (ev) => {
+      if (maximized) return;
+      const activeSlot = swapped ? $("studioStagePhoneSlot") : $("studioStageViewportSlot");
+      const curH = customStageHeightPx ?? (activeSlot?.getBoundingClientRect?.()?.height || DEFAULT_STAGE_HEIGHT_PX);
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        applyStageHeight(curH + 24, { persist: true });
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        applyStageHeight(curH - 24, { persist: true });
+      } else if (ev.key === "Home" || ev.key === "Enter") {
+        ev.preventDefault();
+        resetStageHeight();
+      }
+    });
+  }
+
   function bind() {
-    $("btnStagePhonePip")?.addEventListener("click", () => setPipOpen(!pipOpen));
+    restoreSavedStageHeight();
+    $("btnStagePhonePip")?.addEventListener("click", () => {
+      if (swapped) {
+        swapped = false;
+        pipOpen = false;
+        const pip = $("studioPhonePip");
+        if (pip) pip.hidden = true;
+        pinManager?.closePopover?.();
+        place();
+        syncLiveAndButtons();
+        refit();
+        onChange();
+      } else {
+        setPipOpen(!pipOpen);
+      }
+    });
     $("btnClosePhonePip")?.addEventListener("click", () => setPipOpen(false));
     $("btnPipSwapView")?.addEventListener("click", () => setSwapped(!swapped));
     $("btnStageSwapView")?.addEventListener("click", () => setSwapped(!swapped));
     $("btnStageMaximize")?.addEventListener("click", () => setMaximized(!maximized));
     $("btnPipCrosshair")?.addEventListener("click", () => setCrosshair(!crosshair));
     bindDrag();
+    bindResize();
   }
 
   return {
@@ -178,6 +319,9 @@ export function createStageView({
     setSwapped,
     setMaximized,
     setCrosshair,
+    setStageHeight: (px) => applyStageHeight(px, { persist: true }),
+    resetStageHeight,
+    getStageHeight: () => customStageHeightPx,
     isPipOpen: () => pipOpen,
     isSwapped: () => swapped,
     isMaximized: () => maximized,

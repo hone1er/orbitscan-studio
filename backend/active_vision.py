@@ -598,6 +598,100 @@ def solve_aim_pose_for_feature(
     }
 
 
+def solve_rig_pose_for_view(
+    view_dir_stl: Sequence[float] | np.ndarray,
+    *,
+    target_xyz_mm: Optional[Sequence[float] | np.ndarray] = None,
+    cad_to_mat_4x4: Optional[Sequence[Sequence[float]] | np.ndarray] = None,
+    rig_calibration: Optional[Dict[str, Any]] = None,
+    session_frames: Optional[Sequence[Dict[str, Any]]] = None,
+    arm_bounds_deg: Tuple[float, float] = DEFAULT_ARM_BOUNDS_DEG,
+    current_turntable_deg: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Solve `(turntable_deg, unwrapped_turntable_deg, arm_deg)` matching a 3D viewport camera angle."""
+    d_raw = _validate_vec3(view_dir_stl, "view_dir_stl")
+    d_norm = float(np.linalg.norm(d_raw))
+    if d_norm <= 1e-6 or not math.isfinite(d_norm):
+        raise ValueError("view_dir_stl must be a non-zero finite 3-element vector")
+    d_unit = d_raw / d_norm
+
+    target = (
+        np.zeros(3, dtype=np.float64)
+        if target_xyz_mm is None
+        else _validate_vec3(target_xyz_mm, "target_xyz_mm")
+    )
+    arm_lo, arm_hi = _validate_arm_bounds(arm_bounds_deg)
+
+    if cad_to_mat_4x4 is not None:
+        M = _validate_mat4x4(cad_to_mat_4x4, "cad_to_mat_4x4")
+        R_lin = M[:3, :3]
+        target_mat = R_lin @ target + M[:3, 3]
+        try:
+            dir_raw = np.linalg.inv(R_lin).T @ d_unit
+        except np.linalg.LinAlgError:
+            dir_raw = R_lin @ d_unit
+        dir_norm = float(np.linalg.norm(dir_raw))
+        if dir_norm <= 1e-6 or not math.isfinite(dir_norm):
+            raise ValueError("Transformed view direction is degenerate")
+        dir_mat = dir_raw / dir_norm
+    else:
+        target_mat = target
+        dir_mat = d_unit
+
+    requested_elevation_deg = math.degrees(math.asin(max(-1.0, min(1.0, float(dir_mat[2])))))
+    requested_azimuth_deg = math.degrees(math.atan2(float(dir_mat[1]), float(dir_mat[0]))) % 360.0
+    arm_clamped_low = requested_elevation_deg < (arm_lo - 0.5)
+    arm_clamped_high = requested_elevation_deg > (arm_hi + 0.5)
+    arm_clamped = arm_clamped_low or arm_clamped_high
+    arm_clamped_reason = (
+        "below_min" if arm_clamped_low else ("above_max" if arm_clamped_high else None)
+    )
+
+    solved = solve_aim_pose_for_feature(
+        target_xyz_mm=target_mat,
+        normal_xyz=dir_mat,
+        rig_calibration=rig_calibration,
+        session_frames=session_frames,
+        arm_bounds_deg=(arm_lo, arm_hi),
+    )
+
+    if _is_valid_rig_calibration(rig_calibration):
+        pose_source = "rig_calibration"
+    elif _fit_orbit_model_from_frames(session_frames) is not None:
+        pose_source = "session_frames"
+    else:
+        pose_source = "nominal_orbit"
+
+    tgt_tt = float(solved["turntable_deg"])
+    if (
+        current_turntable_deg is not None
+        and not isinstance(current_turntable_deg, bool)
+        and math.isfinite(float(current_turntable_deg))
+    ):
+        cur = float(current_turntable_deg)
+        delta = ((tgt_tt - cur + 180.0) % 360.0) - 180.0
+        if abs(delta + 180.0) < 1e-9:
+            delta = 180.0
+        unwrapped_tt = round(cur + delta, 3)
+    else:
+        unwrapped_tt = round(tgt_tt, 3)
+
+    return {
+        "turntable_deg": round(tgt_tt, 3),
+        "unwrapped_turntable_deg": unwrapped_tt,
+        "arm_deg": round(float(solved["arm_deg"]), 3),
+        "requested_elevation_deg": round(float(requested_elevation_deg), 2),
+        "requested_azimuth_deg": round(float(requested_azimuth_deg), 2),
+        "arm_bounds_deg": [round(float(arm_lo), 2), round(float(arm_hi), 2)],
+        "arm_clamped": bool(arm_clamped),
+        "arm_clamped_reason": arm_clamped_reason,
+        "incidence_deg": round(float(solved["incidence_deg"]), 3),
+        "reachable": bool(solved["reachable"]),
+        "pose_source": pose_source,
+        "fallback_note": solved.get("fallback_note"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 2. Next-Best-View (NBV) Mesh Coverage Planner
 # ---------------------------------------------------------------------------

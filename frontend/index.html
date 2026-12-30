@@ -2368,6 +2368,24 @@
     }
     .studio-stage-heatmap-host:empty { display: none; }
     .studio-stage-heatmap-host .cad-heatmap-controls { margin: 6px 0; padding: 5px 10px; }
+    .studio-stage-resize-handle {
+      height: 12px; width: 100%; cursor: ns-resize;
+      display: flex; align-items: center; justify-content: center;
+      background: rgba(13, 19, 31, 0.96);
+      border-top: 1px solid var(--border);
+      touch-action: none; user-select: none; flex-shrink: 0;
+    }
+    .studio-stage-resize-grip {
+      width: 44px; height: 4px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.42);
+      transition: background 0.15s ease, width 0.15s ease;
+    }
+    .studio-stage-resize-handle:hover .studio-stage-resize-grip,
+    .studio-stage-resize-handle.is-resizing .studio-stage-resize-grip,
+    .studio-stage-resize-handle:focus-visible .studio-stage-resize-grip {
+      background: var(--cyan); width: 64px;
+    }
+    body.stage-maximized .studio-stage-resize-handle { display: none; }
 
     /* 3D Surface Pins & Inline Pin Note Popover */
     .studio-pin-layer {
@@ -3281,6 +3299,7 @@
             <button type="button" id="btnStageFlip" class="studio-stage-tool-btn" data-testid="stage-flip-btn">🔄 Flip</button>
             <button type="button" id="btnStageGrid" class="studio-stage-tool-btn active" aria-pressed="true">Grid</button>
             <button type="button" id="btnStageRig" class="studio-stage-tool-btn" data-testid="stage-rig-btn" aria-pressed="false" title="Show 3D turntable &amp; arm position">Rig</button>
+            <button type="button" id="btnStageAimRig" class="studio-stage-tool-btn" data-testid="stage-aim-rig-btn" title="Move turntable and arm to match your current 3D viewing angle" disabled>🎯 Aim Rig</button>
             <label id="stageGhostWrap" class="studio-stage-ghost" data-testid="stage-ghost-wrap" title="Lay the raw scan over the rebuilt CAD" hidden>
               <span>CAD</span>
               <input type="range" id="stageGhostSlider" data-testid="stage-ghost-slider" min="0" max="100" step="5" value="0" aria-label="Scan over CAD opacity percent" />
@@ -3299,6 +3318,9 @@
             <button type="button" id="btnStageMaximize" class="studio-stage-tool-btn" data-testid="stage-maximize-btn" aria-pressed="false" title="Fill the workspace with this view (Esc restores)">⤢ Maximize</button>
             </div>
           </div>
+        </div>
+        <div id="studioStageResizeHandle" class="studio-stage-resize-handle" data-testid="stage-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize 3D viewport height" tabindex="0" title="Drag up or down to resize the 3D viewport (double-click to reset)">
+          <span class="studio-stage-resize-grip" aria-hidden="true"></span>
         </div>
       </section>
 
@@ -4517,6 +4539,7 @@
             <select id="s3CadAdapterSelect" data-testid="s3-cad-adapter-select" aria-label="CAD Adapter for the rebuild"></select>
           </div>
           <button type="button" id="btnS3OpenFullConnectors" class="sm ghost" style="height:38px;" aria-expanded="false" aria-controls="cadConnectorsDrawer">⚙ API Key &amp; MCP</button>
+          <button type="button" id="btnS3RestartJob" class="sm emerald" data-testid="s3-restart-job-btn" style="height:38px;" hidden>↻ Restart Rebuild</button>
         </div>
         <div id="s2BriefStrip" class="s2-brief-strip" data-testid="s2-brief-strip" role="note">
           <span class="s2-brief-kicker">Run brief</span>

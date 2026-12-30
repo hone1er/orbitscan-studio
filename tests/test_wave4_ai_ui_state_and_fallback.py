@@ -1084,3 +1084,47 @@ def test_saved_fallback_key_in_provider_credentials_redacted_from_failure_guidan
     dumped = json.dumps(guidance)
     assert unprefixed_fallback_secret not in dumped
     assert "[redacted]" in dumped
+
+
+def test_http_400_bad_request_classifies_failed_setup_and_includes_error_snippet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP 400 from Gemini :generateContent must preserve the error snippet and classify as failed_setup."""
+    import httpx
+
+    _reset_cad_jobs(monkeypatch, tmp_path)
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent")
+    resp = httpx.Response(
+        400,
+        request=req,
+        json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "Model not supported on this endpoint"}},
+    )
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        diag._raise_for_ai_response_status(resp, "google_gemini", "gemini-4-neon")
+    assert "INVALID_ARGUMENT" in str(exc_info.value)
+    assert "Model not supported" in str(exc_info.value)
+
+    err_txt = (
+        "Client error '400 Bad Request' for url "
+        "'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent'"
+    )
+    fg = diag._build_failure_guidance({"id": "cad_400"}, error_text=err_txt)
+    assert fg["category"] == "auth_or_config"
+    assert fg["needs_setup"] is True
+    assert diag.compute_job_ui_state({"status": "failed", "error": err_txt}) == "failed_setup"
+
+    # Early generic triage crash with no draft STL should map to failed_stopped (not failed_iteratable)
+    assert (
+        diag.compute_job_ui_state(
+            {"status": "failed", "error": "Unexpected internal triage crash"},
+        )
+        == "failed_stopped"
+    )
+    # Compile error still maps to failed_iteratable
+    assert (
+        diag.compute_job_ui_state(
+            {"status": "failed", "error": "OpenSCAD compile error: syntax error on line 4"},
+        )
+        == "failed_iteratable"
+    )
+

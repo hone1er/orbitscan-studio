@@ -21,7 +21,10 @@ import {
   resolveRigVisualDimensions,
   createScanRigLayer,
   computeFrustumOrbitPosition,
+  computeViewportViewVectorStl,
 } from "../../frontend/assets/js/viewport3d.js";
+
+import { clampStageHeightPx, createStageView } from "../../frontend/assets/js/stage_view.js";
 
 import {
   buildCapabilitiesPatch,
@@ -867,5 +870,103 @@ describe("Live AI Rig Control UI helpers", () => {
 
     rig.dispose();
     assert.equal(rig.group.children.length, 1);
+  });
+
+  it("extracts exact STL view direction and target from Three.js camera pose", () => {
+    const overhead = computeViewportViewVectorStl([0, 200, 0], [0, 0, 0]);
+    assert.ok(overhead);
+    assert.ok(Math.hypot(overhead.view_dir_stl[0], overhead.view_dir_stl[1], overhead.view_dir_stl[2] - 1) < 1e-6);
+    assert.ok(Math.abs(overhead.elevation_deg - 90) < 1e-6);
+
+    const front = computeViewportViewVectorStl([200, 0, 0], [0, 0, 0]);
+    assert.ok(Math.hypot(front.view_dir_stl[0] - 1, front.view_dir_stl[1], front.view_dir_stl[2]) < 1e-6);
+    assert.ok(Math.abs(front.azimuth_deg - 0) < 1e-6);
+
+    const right = computeViewportViewVectorStl([0, 0, -200], [0, 0, 0]);
+    assert.ok(Math.hypot(right.view_dir_stl[0], right.view_dir_stl[1] - 1, right.view_dir_stl[2]) < 1e-6);
+    assert.ok(Math.abs(right.azimuth_deg - 90) < 1e-6);
+
+    const underside = computeViewportViewVectorStl([0, -150, 0], [0, 0, 0]);
+    assert.ok(Math.abs(underside.elevation_deg + 90) < 1e-6);
+
+    // Offset stlToViewMatrix: (x, y, z) -> (x - 10, z - 5, 20 - y)
+    const offsetTf = [
+      1, 0, 0, 0,
+      0, 0, -1, 0,
+      0, 1, 0, 0,
+      -10, -5, 20, 1,
+    ];
+    const offPose = computeViewportViewVectorStl([5, 35, -3], [5, 10, -3], offsetTf);
+    assert.deepEqual(offPose.target_xyz_mm, [15, 23, 15]);
+    assert.ok(Math.abs(offPose.view_dir_stl[2] - 1) < 1e-6);
+    assert.equal(computeViewportViewVectorStl([1, 2, 3], [1, 2, 3]), null);
+  });
+
+  it("clamps and persists resizable 3D stage height with pointer drag and double-click reset", () => {
+    assert.equal(clampStageHeightPx(50, 900), 200);
+    assert.equal(clampStageHeightPx(520, 900), 520);
+    assert.equal(clampStageHeightPx(2000, 900), Math.round(900 * 0.82));
+
+    const listeners = new Map();
+    const mkEl = (id) => {
+      const styleMap = new Map();
+      const classes = new Set();
+      return {
+        id,
+        style: {
+          setProperty: (k, v) => styleMap.set(k, v),
+          removeProperty: (k) => styleMap.delete(k),
+          getPropertyValue: (k) => styleMap.get(k) || "",
+          userSelect: "",
+        },
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c),
+        },
+        addEventListener: (t, fn) => listeners.set(`${id}:${t}`, fn),
+        getBoundingClientRect: () => ({ height: 336 }),
+        setPointerCapture: () => {},
+      };
+    };
+    const els = {
+      studioStageHost: mkEl("studioStageHost"),
+      studioStageViewportSlot: mkEl("studioStageViewportSlot"),
+      studioStageResizeHandle: mkEl("studioStageResizeHandle"),
+      studioPhonePip: mkEl("studioPhonePip"),
+    };
+    const store = new Map();
+    let resizeCalls = 0;
+    const sv = createStageView({
+      doc: {
+        getElementById: (id) => els[id] || null,
+        body: { classList: { toggle: () => {} }, style: { userSelect: "" } },
+      },
+      win: {
+        innerHeight: 900,
+        requestAnimationFrame: (cb) => cb(),
+        localStorage: {
+          getItem: (k) => store.get(k) ?? null,
+          setItem: (k, v) => store.set(k, v),
+          removeItem: (k) => store.delete(k),
+        },
+      },
+      scanViewport: { resize: () => { resizeCalls += 1; } },
+      cadViewport: { resize: () => {} },
+    });
+    sv.bind();
+    listeners.get("studioStageResizeHandle:pointerdown")({ clientY: 400, pointerId: 1, preventDefault: () => {} });
+    listeners.get("studioStageResizeHandle:pointermove")({ clientY: 564 });
+    listeners.get("studioStageResizeHandle:pointerup")({});
+    assert.equal(sv.getStageHeight(), 500);
+    assert.equal(els.studioStageHost.style.getPropertyValue("--stage-h"), "500px");
+    assert.equal(store.get("orbitscan_stage_height_px"), "500");
+    assert.ok(resizeCalls >= 2);
+
+    listeners.get("studioStageResizeHandle:dblclick")({});
+    assert.equal(sv.getStageHeight(), null);
+    assert.equal(els.studioStageHost.style.getPropertyValue("--stage-h"), "");
+    assert.equal(store.has("orbitscan_stage_height_px"), false);
   });
 });

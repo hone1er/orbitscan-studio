@@ -602,15 +602,20 @@ export function buildNextActionCardSpec(job, ctx = {}) {
         techDetails,
       };
     }
-    case "failed_stopped":
+    case "failed_stopped": {
+      const isFailed = String(job?.status || "").toLowerCase() === "failed";
+      const title = isFailed && fg.headline ? fg.headline : "CAD rebuild stopped";
+      const body = isFailed && fg.summary
+        ? fg.summary
+        : "Stopped before finishing. Your scan and previous accepted CAD (if any) are unchanged.";
       return {
         uiState,
         borderVar: "var(--muted)",
         badgeCls: "b-muted",
         badgeText: "Stopped",
-        title: "CAD rebuild stopped",
-        body: "Stopped before finishing. Your scan and previous accepted CAD (if any) are unchanged.",
-        primaryCta: { id: "start_new", label: "Start New Rebuild", cls: "sm primary" },
+        title,
+        body,
+        primaryCta: { id: "start_new", label: "↻ Restart Rebuild", cls: "sm primary" },
         secondaryCta: null,
         showProgress: false,
         showResumeSwitcher: false,
@@ -618,6 +623,7 @@ export function buildNextActionCardSpec(job, ctx = {}) {
         capabilities,
         techDetails,
       };
+    }
     case "failed_setup": {
       const title = String(job?.failure_guidance?.title || job?.failure_guidance?.headline || "AI or CAD tool could not start");
       const summary = String(job?.failure_guidance?.summary || job?.failure_guidance?.explanation || fg.summary || "");
@@ -629,7 +635,7 @@ export function buildNextActionCardSpec(job, ctx = {}) {
         title,
         body: summary,
         primaryCta: { id: "open_setup", label: "Open AI & CAD Setup", cls: "sm primary" },
-        secondaryCta: { id: "retry", label: "Retry", cls: "sm ghost" },
+        secondaryCta: { id: "retry", label: "↻ Restart Rebuild", cls: "sm emerald" },
         showProgress: false,
         showResumeSwitcher: false,
         telemetryText,

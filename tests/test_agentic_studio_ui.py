@@ -1075,8 +1075,12 @@ def test_swap_puts_the_phone_on_the_main_stage_and_back(live_studio_url: str) ->
         page.click('[data-testid="stage-maximize-btn"]')
         page.click('[data-testid="pip-swap-view-btn"]')
         page.click("#btnClosePhonePip")
-        assert page.evaluate(where) == {"phoneInPip": True, "modelInPip": False}
+        assert page.evaluate(where) == {"phoneInPip": False, "modelInPip": True}
         assert not page.locator('[data-testid="phone-live-view-pip"]').is_visible()
+        assert page.locator("#liveViewCanvas").is_visible()
+        page.click('[data-testid="stage-swap-view-btn"]')
+        assert page.evaluate(where) == {"phoneInPip": True, "modelInPip": False}
+        assert page.locator("#viewer3d canvas").is_visible()
 
 
 def test_mouse_wheel_scrolls_over_every_card(live_studio_url: str) -> None:
@@ -1253,3 +1257,168 @@ def test_each_project_setting_has_one_visible_home(live_studio_url: str) -> None
                 assert page.locator("#cadNotesLabel").inner_text() == "Follow-Up Refinement Instructions"
                 del elsewhere["notes"]
             assert not elsewhere, f"Stage {stage} repeats settings that live in Stage 1: {elsewhere}"
+
+
+def test_stage_aim_rig_button_and_resize_handle(live_studio_url: str) -> None:
+    sid = _seed_scanned_project(live_studio_url, "Aim & Resize Part")
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        aim_btn = page.locator('[data-testid="stage-aim-rig-btn"]')
+        assert aim_btn.is_visible()
+        assert aim_btn.is_disabled(), "Aim Rig must start disabled while rig is disconnected"
+
+        # Enable simulated rig state in UI and verify Aim Rig sends POST .../rig/aim-to-view
+        aim_calls: list[dict] = []
+
+        def handle_aim(route: Any) -> None:
+            aim_calls.append(json.loads(route.request.post_data or "{}"))
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "ok": True,
+                        "moved": True,
+                        "solved": {
+                            "turntable_deg": 45.0,
+                            "unwrapped_turntable_deg": 45.0,
+                            "arm_deg": 35.0,
+                            "requested_elevation_deg": 35.0,
+                            "arm_clamped": False,
+                            "arm_clamped_reason": None,
+                            "pose_source": "nominal_orbit",
+                        },
+                        "warnings": [],
+                        "rig": {"connected": True, "busy": False, "arm_homed": True, "turntable_deg": 45.0, "arm_deg": 35.0},
+                    }
+                ),
+            )
+
+        page.route(f"**/api/sessions/{sid}/rig/aim-to-view", handle_aim)
+        page.evaluate(
+            """() => {
+              window.__orbitscanStudio.syncState({
+                rig: { connected: true, busy: false, arm_homed: true, elev_mode: "servo", turntable_deg: 0, arm_deg: 25 },
+              });
+            }"""
+        )
+        assert aim_btn.is_enabled()
+        aim_btn.click()
+        page.wait_for_timeout(200)
+        assert len(aim_calls) == 1
+        assert aim_calls[0]["confirm_hardware"] is True
+        assert aim_calls[0]["move"] is True
+        assert aim_calls[0]["mesh_space"] == "scan"
+        assert len(aim_calls[0]["view_dir_stl"]) == 3
+
+        # Aim Rig stays visible on Stage 2 (CAD) and Stage 3 (Heatmap)
+        for stage in (2, 3):
+            page.click(f'[data-testid="stage-tab-{stage}"]')
+            assert aim_btn.is_visible()
+
+        # Drag the bottom resize handle down, verify taller slot, then double-click to reset
+        handle = page.locator('[data-testid="stage-resize-handle"]')
+        slot = page.locator("#studioStageViewportSlot")
+        page.click('[data-testid="stage-tab-1"]')
+        h_before = slot.bounding_box()["height"]
+        hb = handle.bounding_box()
+        page.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + hb["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + hb["height"] / 2 + 120)
+        page.mouse.up()
+        page.wait_for_timeout(150)
+        h_after = slot.bounding_box()["height"]
+        assert h_after > h_before + 90, f"Expected viewport resize > +90px, got {h_before} -> {h_after}"
+        handle.dblclick()
+        page.wait_for_timeout(150)
+        h_reset = slot.bounding_box()["height"]
+        assert abs(h_reset - h_before) < 4, f"Expected double-click reset to ~{h_before}, got {h_reset}"
+
+
+def test_triage_setup_failure_shows_restart_button_and_uses_updated_model(live_studio_url: str) -> None:
+    sid = _seed_scanned_project(live_studio_url, "Triage Retry Part", with_cad=False)
+    runs: list[dict] = []
+    failed_job = {
+        "id": "job_fail_400",
+        "scan_id": sid,
+        "status": "failed",
+        "ui_state": "failed_setup",
+        "stage": "error",
+        "ai_provider": "google_gemini",
+        "model": "gemini-4-neon",
+        "error": "Client error '400 Bad Request'",
+        "failure_guidance": {
+            "category": "auth_or_config",
+            "needs_setup": True,
+            "headline": "AI provider, model, or CLI setup needs attention",
+            "summary": "Adjust settings and click Restart Rebuild.",
+        },
+        "artifacts": [],
+        "log": [],
+    }
+
+    def handle_run(route: Any) -> None:
+        runs.append(json.loads(route.request.post_data or "{}"))
+        job = {"id": "job_restarted_01", "scan_id": sid, "status": "queued", "stage": "inspect", "log": [], "artifacts": []}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "job_id": job["id"], "job": job}))
+
+    def handle_job(route: Any) -> None:
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(failed_job))
+
+    def handle_jobs(route: Any) -> None:
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"jobs": [failed_job]}))
+
+    saved_cfg: dict[str, Any] = {
+        "ai_provider": "google_gemini",
+        "model": "gemini-4-neon",
+        "cad_adapter": "solidcraft",
+    }
+
+    def handle_cfg(route: Any) -> None:
+        body = json.loads(route.request.post_data or "{}")
+        saved_cfg.update({k: v for k, v in body.items() if v is not None})
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"ok": True, "config": dict(saved_cfg), "configured": True}),
+        )
+
+    def handle_status(route: Any) -> None:
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"ok": True, "config": dict(saved_cfg), "configured": True}),
+        )
+
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page, cad=False)
+        page.route("**/api/cad-agent/run", handle_run)
+        page.route("**/api/cad-agent/jobs/job_fail_400", handle_job)
+        page.route("**/api/cad-agent/jobs*", handle_jobs)
+        page.route("**/api/cad-agent/config", handle_cfg)
+        page.route("**/api/cad-agent/status*", handle_status)
+        page.click('[data-testid="stage-tab-2"]')
+        page.evaluate(
+            """(job) => {
+              window.__orbitscanStudio.syncState({ cadJob: job });
+            }""",
+            failed_job,
+        )
+        restart_btn = page.locator('[data-testid="s3-restart-job-btn"]')
+        assert restart_btn.is_visible()
+        page.select_option('[data-testid="s3-ai-provider-select"]', "t3_code")
+        page.fill('[data-testid="s3-ai-model-input"]', "claudeAgent:claude-opus-5-6")
+        page.locator('[data-testid="s3-ai-model-input"]').dispatch_event("change")
+        page.wait_for_timeout(150)
+        page.evaluate(
+            """(job) => {
+              window.__orbitscanStudio.syncState({ cadJob: job });
+            }""",
+            failed_job,
+        )
+        restart_btn.click()
+        page.wait_for_timeout(400)
+        assert runs, "Expected Restart Rebuild to POST /api/cad-agent/run"
+        assert runs[-1]["ai_provider"] == "t3_code"
+        assert runs[-1]["model"] == "claudeAgent:claude-opus-5-6"
+
