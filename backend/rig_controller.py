@@ -1557,6 +1557,16 @@ class RigController:
             return ""
         raw = str(text)
         cleaned = "".join(ch if 0x20 <= ord(ch) <= 0x7E else " " for ch in raw)
+
+        def cuts_a_number(line: str) -> bool:
+            return re.fullmatch(r"[\d/]{2}", line[15:17]) is not None
+
+        if cuts_a_number(cleaned):
+            # "Ring 1/4  100/240" is one too long; cut there, the count would read "100/24"
+            cleaned = re.sub(r" {2,}", " ", cleaned)
+        if cuts_a_number(cleaned):
+            # Still too long: rather no count than one with its last digits missing
+            return re.sub(r"[\d/]+$", "", cleaned[:16]).rstrip()
         return cleaned[:16]
 
     async def set_display(

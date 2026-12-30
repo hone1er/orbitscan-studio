@@ -119,6 +119,17 @@ def test_sanitize_display_line_ascii_and_16_char_clamping() -> None:
     assert all(0x20 <= ord(ch) <= 0x7E for ch in sanitized)
 
 
+def test_sanitize_display_line_never_cuts_a_number_short() -> None:
+    clean = RigController._sanitize_display_line
+    assert clean("Ring 1/4  12/96") == "Ring 1/4  12/96"
+    assert clean("Ring 1/4  12/240") == "Ring 1/4  12/240"
+    assert clean("Ring 1/4  100/240") == "Ring 1/4 100/240"
+    assert clean("Ring 10/12  100/720") == "Ring 10/12"
+    assert clean("Ring 1/4  1000/1200") == "Ring 1/4"
+    assert clean("4LED R1 Q1 12/384") == "4LED R1 Q1"
+    assert clean("Paused  Wait 40s") == "Paused  Wait 40s"
+
+
 def test_set_display_noops_when_disconnected_simulated_or_undetected() -> None:
     async def _run() -> None:
         rig = RigController()
