@@ -21,11 +21,3 @@ The files are unmodified copies from that package:
 | `LICENSE` | `LICENSE` | `4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454` |
 
 To update, replace these files with the ones from the new package, then update the version, integrity and SHA-256 values above. `tests/test_offline_frontend_assets.py` checks that they match.
-
-## Ubuntu Mono (modified)
-
-- **Used for:** the text on the rig's color screen, after the optional memory card step.
-- **Location:** `firmware/esp32_orbitscan_rig/screen_card/truefont/font.ttf`
-- **License:** Ubuntu Font Licence 1.0, Copyright 2011 Canonical Ltd. Full text: [`LICENCE.txt`](firmware/esp32_orbitscan_rig/screen_card/truefont/LICENCE.txt)
-- **Source:** <https://github.com/google/fonts/tree/main/ufl/ubuntumono>
-- **Changes:** only the basic letters are kept, the line height is changed, and the font is called "Ubuntu Mono derivative OrbitScan", as the licence asks. `tools/generate_screen_art.py` makes it. The letters have the original shapes.

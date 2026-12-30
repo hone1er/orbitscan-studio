@@ -7,7 +7,6 @@
 
 #include "config.h"
 #include "display_privacy.h"
-#include "dwin_link.h"
 #include "http_api.h"
 #include "motion_controller.h"
 #include "safety_interlocks.h"
@@ -36,10 +35,14 @@ static bool          g_lcdBannerActive = false;
 static unsigned long g_lcdBannerUntilMs = 0UL;
 static char          g_lcdBannerLines[2][17] = {"                ", "                "};
 
-static constexpr unsigned long SCREEN_PAGE_MS = 100UL;   // How often the color page is put together again
-static constexpr unsigned long SCREEN_FLUSH_MS = 40UL;   // Longest wait for the color screen before a motion
+static constexpr unsigned long SCREEN_PAGE_MS = 100UL;     // How often the page for the screen is put together
+static constexpr unsigned long SCREEN_FLUSH_MS = 40UL;     // Longest wait for the screen before a motion
 static constexpr unsigned long SCREEN_SIGNAL_MS = 3000UL;  // Slow, so that the Wi-Fi bars do not flicker
+static orbitscan::Screens    g_screens;
 static orbitscan::ScreenPage g_page;
+static char                  g_screenChoice[SCREEN_CHOICE_SIZE] = "auto";
+static bool                  g_screenChanged = false;  // Another screen was chosen, so start again with that one
+static bool                  g_serialPinsFree = false;
 
 static constexpr unsigned long DETAILS_MS = 20000UL;        // How long two presses show the hidden details
 static constexpr unsigned long DETAILS_SETUP_MS = 60000UL;  // Typing a password into a phone takes longer
@@ -128,7 +131,7 @@ static void lcdFlushNow() {
   g_lcdLastWriteMs = millis();
 }
 
-// Everything on the color page except the status lines. Private details only go in when they may be seen.
+// Everything on the page of the screen except the status lines. Private details only go in when they may be seen.
 static void fillPage(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
   static unsigned long lastSignalMs = 0UL;
   const unsigned long now = millis();
@@ -167,12 +170,39 @@ static void fillPage(bool apMode, bool wifiConnected, const char* ipStr, const c
 }
 
 static void fillPageAndFlush() {
-  if (!dwinLinkIsReady()) return;
+  if (!g_screens.ready()) return;
   const String ip = httpApiCurrentIpString();
   const String ssid = httpApiWifiSsid();
   fillPage(httpApiIsApMode(), httpApiWifiRssi() != 0, ip.c_str(), ssid.c_str());
-  dwinLinkFlush(g_page, SCREEN_FLUSH_MS);
+  g_screens.flush(g_page, SCREEN_FLUSH_MS);
 }
+
+bool lcdSetScreen(const char* choice) {
+  if (!orbitscan::Screens::validChoice(choice) || strlen(choice) >= sizeof(g_screenChoice)) return false;
+  g_screenChanged = g_screenChanged || strcmp(choice, g_screenChoice) != 0;
+  orbitscan::screenCopyText(g_screenChoice, sizeof(g_screenChoice), choice);
+  return true;
+}
+
+const char* lcdScreen() { return g_screenChoice; }
+
+void lcdStartScreen(bool serialPinsFree) {
+  g_serialPinsFree = serialPinsFree;
+  g_screenChanged = false;
+  orbitscan::ScreenPins pins;
+  if (serialPinsFree) {
+    pins.tx = PIN_SCREEN_TX;
+    pins.rx = PIN_SCREEN_RX;
+  }
+  pins.sda = PIN_LCD_SDA;
+  pins.scl = PIN_LCD_SCL;
+  snprintf(g_page.version, sizeof(g_page.version), "v%s", FW_VERSION);
+  g_screens.begin(pins, g_screenChoice);
+}
+
+void lcdStopScreen() { g_screens.end(); }
+const orbitscan::ScreenEntry* lcdScreenInUse() { return g_screens.current(); }
+bool lcdScreenAnswers() { return g_screens.answers(); }
 
 void lcdShowImmediate(const char* line1, const char* line2) {
   // Only flush immediately when no stepper/homing motion is active!
@@ -248,6 +278,9 @@ void lcdInit(const char* bootTitle) {
   g_lcdDetected = false;
   g_lcdAddr = 0x00;
 
+  const orbitscan::ScreenEntry* screen = orbitscan::findScreen(g_screenChoice);
+  if (screen != nullptr && screen->usesI2cPins) return;  // That screen needs the pins for itself
+
   Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL);
   Wire.setClock(100000);
   Wire.setTimeOut(20);  // Short timeout so a loose SDA/SCL wire never stalls setup() or loop()
@@ -321,7 +354,7 @@ static void lcdComposeLocalState(bool apMode,
 }
 
 // Same priority as on the 1602: a banner, then text from Studio, then the state of the rig itself
-static void serviceColorScreen(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
+static void serviceScreen(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
   static unsigned long lastPageMs = 0UL;
   const unsigned long now = millis();
   if (static_cast<unsigned long>(now - lastPageMs) >= SCREEN_PAGE_MS) {
@@ -338,22 +371,31 @@ static void serviceColorScreen(bool apMode, bool wifiConnected, const char* ipSt
       orbitscan::screenSetStatus(g_page, "Ready", "Press to scan");
     }
     fillPage(apMode, wifiConnected, ipStr, wifiSsid);
-    dwinLinkSetBacklight(g_lcdBannerActive || !g_lcdOverrideActive || g_lcdOverrideBacklight);
-    dwinLinkSetIntroText(apMode ? "Wi-Fi setup" : (wifiConnected ? "Connected" : "No Wi-Fi yet"));
-    if (g_lcdBannerActive || g_lcdOverrideActive) dwinLinkSkipIntro();
+    g_page.starting = false;
+    g_page.backlight = g_lcdBannerActive || !g_lcdOverrideActive || g_lcdOverrideBacklight;
+    g_page.urgent = g_lcdBannerActive || g_lcdOverrideActive;
+    const char* note = apMode ? "Wi-Fi setup" : (wifiConnected ? "Connected" : "No Wi-Fi yet");
+    orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), note);
   }
-  dwinLinkService(g_page, false);
+  g_screens.service(g_page);
 }
 
 void lcdServiceWhileConnecting(const char* wifiSsid) {
   fillPage(false, false, "", wifiSsid);
-  dwinLinkSetIntroText("Connecting to Wi-Fi");
-  dwinLinkService(g_page, true);
+  g_page.starting = true;
+  orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), "Connecting to Wi-Fi");
+  g_screens.service(g_page);
 }
 
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
   // Never write to a display while any stepper/homing is active!
   if (isMotionActive()) return;
+
+  if (g_screenChanged) {
+    lcdStopScreen();
+    lcdInit(nullptr);
+    lcdStartScreen(g_serialPinsFree);
+  }
 
   unsigned long now = millis();
   if (g_lcdBannerActive && (long)(now - g_lcdBannerUntilMs) >= 0) {
@@ -366,7 +408,7 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
     g_lcdDirty = true;
   }
 
-  serviceColorScreen(apMode, wifiConnected, ipStr, wifiSsid);
+  serviceScreen(apMode, wifiConnected, ipStr, wifiSsid);
   if (!g_lcdDetected) return;  // Zero I2C writes when no 1602 is attached
 
   if (g_lcdBannerActive) {
@@ -385,8 +427,12 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
   lcdFlushNow();
 }
 
-bool lcdIsDetected() { return g_lcdDetected || dwinLinkIsReady(); }
-const char* lcdTypeName() { return dwinLinkIsReady() ? "dwin_serial" : (g_lcdDetected ? "lcd1602_i2c" : "none"); }
+bool lcdIsDetected() { return g_lcdDetected || g_screens.ready(); }
+
+const char* lcdTypeName() {
+  const orbitscan::ScreenEntry* screen = g_screens.current();
+  return screen != nullptr ? screen->id : (g_lcdDetected ? "lcd1602_i2c" : "none");
+}
 uint8_t lcdAddress() { return g_lcdAddr; }
 bool lcdIsOverrideActive() { return g_lcdOverrideActive; }
 bool lcdOverrideHasExpiry() { return g_lcdOverrideHasExpiry; }

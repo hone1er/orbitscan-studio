@@ -14,7 +14,6 @@
 
 #include "config.h"
 #include "diagnostics.h"
-#include "dwin_link.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 #include "ota_security.h"
@@ -168,6 +167,7 @@ void loadConfigFromNvs() {
       prefs.getFloat("elev_ratio", ORBITSCAN_DEFAULT_ELEVATION_GEAR_RATIO));
   g_interlock.elevDirInvert = prefs.getBool("elev_inv", false);
   lcdSetPrivacy(prefs.getBool("privacy", true));
+  lcdSetScreen(prefs.getString("screen", "auto").c_str());
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -223,6 +223,7 @@ void saveConfigToNvs() {
   prefs.putFloat("elev_ratio", clampElevationGearRatio(g_interlock.elevationGearRatio));
   prefs.putBool("elev_inv", g_interlock.elevDirInvert);
   prefs.putBool("privacy", lcdPrivacy());
+  prefs.putString("screen", lcdScreen());
   prefs.end();
 }
 
@@ -368,10 +369,10 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   displayObj["privacy_mode"] = lcdPrivacy();
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
-  if (dwinLinkIsReady()) {
-    displayObj["tx_pin"] = PIN_SCREEN_TX;
-    displayObj["rx_pin"] = PIN_SCREEN_RX;
-    displayObj["answered"] = dwinLinkHasAnswered();
+  displayObj["screen"] = lcdScreen();
+  if (lcdScreenInUse() != nullptr) {
+    displayObj["title"] = lcdScreenInUse()->title;
+    displayObj["answered"] = lcdScreenAnswers();
   }
 
   size_t otaPubKeyLen = 0;
@@ -445,6 +446,14 @@ static void handleConfig() {
 
   bool changed = false;
   bool motorChanged = false;
+
+  if (doc["screen"].is<const char*>()) {
+    if (!lcdSetScreen(doc["screen"].as<const char*>())) {
+      sendJsonError(400, "This rig does not know that screen. GET /screens lists the ones it knows");
+      return;
+    }
+    changed = true;
+  }
 
   if (doc["studio_callback_url"].is<const char*>()) {
     String raw = doc["studio_callback_url"].as<const char*>();
@@ -602,6 +611,22 @@ static void handleConfig() {
   populateStatusJson(resp, true);
   String out;
   serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+// Every screen this version knows, for the list in OrbitScan Studio
+static void handleScreens() {
+  sendCorsHeaders(false);
+  JsonDocument doc;
+  doc["screen"] = lcdScreen();
+  JsonArray list = doc["screens"].to<JsonArray>();
+  for (int i = 0; i < orbitscan::SCREEN_COUNT; i++) {
+    JsonObject one = list.add<JsonObject>();
+    one["id"] = orbitscan::SCREENS[i].id;
+    one["title"] = orbitscan::SCREENS[i].title;
+  }
+  String out;
+  serializeJson(doc, out);
   server.send(200, "application/json", out);
 }
 
@@ -1281,6 +1306,21 @@ static void handleSetupPage() {
             "<input name='host' maxlength='32' value='");
   html += htmlEscape(g_hostname);
   html += F("' placeholder='orbitscan-rig'>"
+            "<label>Screen</label>"
+            "<select name='screen'>"
+            "<option value='auto'");
+  if (strcmp(lcdScreen(), "auto") == 0) html += F(" selected");
+  html += F(">Find it automatically (recommended)</option>");
+  for (int i = 0; i < orbitscan::SCREEN_COUNT; i++) {
+    html += F("<option value='");
+    html += orbitscan::SCREENS[i].id;
+    html += strcmp(lcdScreen(), orbitscan::SCREENS[i].id) == 0 ? F("' selected>") : F("'>");
+    html += orbitscan::SCREENS[i].title;
+    html += F("</option>");
+  }
+  html += F("<option value='off'");
+  if (strcmp(lcdScreen(), "off") == 0) html += F(" selected");
+  html += F(">None, or only the small 1602 text display</option></select>"
             "<label>Privacy Mode</label>"
             "<select name='privacy'>"
             "<option value='1'");
@@ -1384,6 +1424,9 @@ static void handleSetupSave() {
                               (server.arg("elev_inv") == "1" || server.arg("elev_inv") == "true" || server.arg("elev_inv") == "on");
   if (server.hasArg("host")) {
     g_hostname = sanitizeHostname(server.arg("host"));
+  }
+  if (server.hasArg("screen")) {
+    lcdSetScreen(server.arg("screen").c_str());
   }
   if (server.hasArg("privacy")) {
     lcdSetPrivacy(server.arg("privacy") != "0");
@@ -1557,6 +1600,7 @@ void httpApiRegisterRoutes() {
 
   // Core Rig REST API
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/screens", HTTP_GET, handleScreens);
   server.on("/move", HTTP_POST, handleMove);
   server.on("/step", HTTP_POST, handleStep);
   server.on("/sweep", HTTP_POST, handleSweep);

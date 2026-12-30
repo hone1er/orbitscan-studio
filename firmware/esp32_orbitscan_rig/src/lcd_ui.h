@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * Status text for the optional displays: a 1602A (16x2) I2C character LCD (PCF8574A 0x3F / PCF8574 0x27),
- * and the 4.3-inch color screen of an Ender 3 V2 (see dwin_link.h).
+ * Status text for the optional displays: a 1602A (16x2) I2C character LCD (PCF8574A 0x3F / PCF8574 0x27), and a
+ * screen from the OrbitScan Screens library (https://github.com/hone1er/orbitscan-screens).
  *
  * Performs zero writes to a display that is not there, and pauses all writes while stepper/homing motion is
  * active so pulse timing stays jitter-free.
@@ -10,7 +10,16 @@
 #pragma once
 
 #include <Arduino.h>
+#include <OrbitScanScreens.h>
 #include <stdint.h>
+
+// Which screen of the library to use: "auto" finds it by itself, "off" uses none, or the id of a screen
+bool lcdSetScreen(const char* choice);  // False when this version does not know it, and then nothing changes
+const char* lcdScreen();
+void lcdStartScreen(bool serialPinsFree);
+void lcdStopScreen();                              // Lets go of its pins
+const orbitscan::ScreenEntry* lcdScreenInUse();    // nullptr while no screen is found
+bool lcdScreenAnswers();
 
 void lcdInit(const char* bootTitle);
 void lcdShowImmediate(const char* line1, const char* line2);
@@ -31,7 +40,7 @@ void lcdToggleDetails();     // Shows them for a short time, or hides them again
 void lcdPrepareForMotion();  // Hides them before a motor starts, because nothing is drawn while it moves
 
 bool lcdIsDetected();       // Either display
-const char* lcdTypeName();  // "lcd1602_i2c", "dwin_serial" or "none"
+const char* lcdTypeName();  // "lcd1602_i2c", the id of the screen, or "none"
 uint8_t lcdAddress();       // I2C address of the 1602, or 0
 bool lcdIsOverrideActive();
 bool lcdOverrideHasExpiry();
