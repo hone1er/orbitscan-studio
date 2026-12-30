@@ -204,3 +204,123 @@ def test_session_cad_view_alignment_endpoint_caches_and_blocks_traversal(
     for bad_file in ("../secret.stl", "sub/rebuilt_cad_mm.stl", "rebuilt_cad_mm.txt", ".hidden.stl"):
         r_bad = client.get(f"/api/sessions/{sid}/cad-view-alignment", params={"cad_file": bad_file})
         assert r_bad.status_code == 400, f"Expected 400 for cad_file={bad_file!r}, got {r_bad.status_code}"
+
+
+def _make_hollow_shell_and_capped_scan() -> tuple[trimesh.Trimesh, trimesh.Trimesh]:
+    """Build an asymmetric hollow thin-wall shell CAD and a matching closed-bottom capped scan."""
+    outer_body = m3d.Manifold.cube([130.0, 58.0, 38.0]).translate([-65.0, -29.0, 0.0])
+    outer_dome = m3d.Manifold.cylinder(28.0, 26.0, 22.0, 36).translate([34.0, 4.0, 38.0])
+    outer_tab = m3d.Manifold.cube([26.0, 22.0, 18.0]).translate([-58.0, -43.0, 8.0])
+    outer_bezel = m3d.Manifold.cylinder(14.0, 15.0, 13.0, 32).translate([-26.0, 10.0, 38.0])
+    outer_solid = m3d.Manifold.batch_boolean([outer_body, outer_dome, outer_tab, outer_bezel], m3d.OpType.Add)
+
+    # Carve hollow cavity open at the bottom (wall thickness ~3.0 mm)
+    inner_body = m3d.Manifold.cube([124.0, 52.0, 36.0]).translate([-62.0, -26.0, -1.0])
+    inner_dome = m3d.Manifold.cylinder(26.0, 23.0, 19.0, 36).translate([34.0, 4.0, 35.0])
+    hollow = outer_solid - inner_body - inner_dome
+
+    def _to_trimesh(solid: m3d.Manifold) -> trimesh.Trimesh:
+        mm = solid.to_mesh()
+        return trimesh.Trimesh(
+            vertices=np.asarray(mm.vert_properties[:, :3], dtype=np.float64),
+            faces=np.asarray(mm.tri_verts, dtype=np.int64),
+            process=True,
+        )
+
+    return _to_trimesh(hollow), _to_trimesh(outer_solid)
+
+
+@pytest.mark.parametrize("yaw_deg", [0.0, 57.0])
+def test_compute_cad_view_alignment_hollow_shell_vs_capped_scan(tmp_path: Path, yaw_deg: float) -> None:
+    """Hollow thin-wall CAD aligns cleanly against a watertight capped scan at identity and 57° yaw."""
+    cad, capped_scan = _make_hollow_shell_and_capped_scan()
+    r_cad_to_scan = trimesh.transformations.rotation_matrix(math.radians(yaw_deg), [0, 0, 1])[:3, :3]
+    r_true_scan_to_cad = r_cad_to_scan.T
+
+    scan = capped_scan.copy()
+    tf = np.eye(4, dtype=np.float64)
+    tf[:3, :3] = r_cad_to_scan
+    if abs(yaw_deg) > 1e-3:
+        tf[:3, 3] = np.array([18.0, -11.0, 4.0])
+    scan.apply_transform(tf)
+
+    scan_p = tmp_path / f"capped_scan_{int(yaw_deg)}.stl"
+    cad_p = tmp_path / f"hollow_cad_{int(yaw_deg)}.stl"
+    scan.export(str(scan_p))
+    cad.export(str(cad_p))
+
+    res = mcp_mesh_tools.compute_cad_view_alignment(str(scan_p), str(cad_p), sample_count=3000)
+    assert res["alignment_version"] == 2
+    assert res["same_scale"] is True
+    assert res["scan_to_cad_rigid"] is not None
+
+    rigid = np.asarray(res["scan_to_cad_rigid"], dtype=np.float64)
+    ang_err = _rotation_error_deg(rigid[:3, :3], r_true_scan_to_cad)
+    assert ang_err < 2.0, f"Rotation error too high at yaw={yaw_deg}: {ang_err:.2f} deg"
+
+    # Outer-skin distance (points above the synthetic bottom cap) must be sub-0.5 mm median
+    moved_scan = scan.copy()
+    moved_scan.apply_transform(rigid)
+    pts, fidx = trimesh.sample.sample_surface(moved_scan, 1500, seed=11)
+    outer_pts = pts[moved_scan.face_normals[fidx, 2] > -0.85]
+    _, dists, _ = trimesh.proximity.closest_point(cad, outer_pts)
+    assert float(np.median(dists)) < 0.5, f"Outer-skin median error too high: {np.median(dists):.3f} mm"
+
+    # Deviation mesh returns matching v2 alignment metadata
+    meta, _, _ = mcp_mesh_tools.compute_cad_deviation_mesh(str(scan_p), str(cad_p))
+    assert meta["alignment_version"] == 2
+    assert isinstance(meta.get("view_alignment"), dict)
+    assert meta["view_alignment"]["alignment_version"] == 2
+    va_rig = np.asarray(meta["view_alignment"]["scan_to_cad_rigid"], dtype=np.float64)
+    assert _rotation_error_deg(va_rig[:3, :3], r_true_scan_to_cad) < 2.0
+
+
+def test_session_cad_view_alignment_invalidates_stale_v1_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Stale cache entries lacking alignment_version=2 are recomputed automatically."""
+    import json
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    client = TestClient(server.app)
+
+    sid = client.post("/api/sessions", json={"name": "Cache Bust Test"}).json()["id"]
+    out_dir = scans_dir / sid / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cad = _make_asymmetric_taillight_mesh()
+    scan_p = out_dir / "calibrated_part_mm.stl"
+    cad_p = out_dir / "rebuilt_cad_mm.stl"
+    cad.export(str(scan_p))
+    cad.export(str(cad_p))
+
+    s_st = scan_p.stat()
+    c_st = cad_p.stat()
+    eye = np.eye(4, dtype=np.float64).tolist()
+    stale_entry = {"scan_to_cad_rotation": eye, "scan_to_cad_rigid": eye, "same_scale": True}
+    unversioned_key = f"output/calibrated_part_mm.stl|{s_st.st_mtime_ns}|{s_st.st_size}|output/rebuilt_cad_mm.stl|{c_st.st_mtime_ns}|{c_st.st_size}"
+    v2_key_stale = f"v2|{unversioned_key}"
+    (out_dir / "_cad_view_alignment_cache.json").write_text(
+        json.dumps({"entries": {unversioned_key: stale_entry, v2_key_stale: stale_entry}}),
+        encoding="utf-8",
+    )
+
+    calls = 0
+    orig_compute = server.compute_cad_view_alignment
+
+    def _counting_compute(scan_path: str, cad_path: str, sample_count: int = 3000):
+        nonlocal calls
+        calls += 1
+        return orig_compute(scan_path, cad_path, sample_count=sample_count)
+
+    monkeypatch.setattr(server, "compute_cad_view_alignment", _counting_compute)
+
+    r1 = client.get(f"/api/sessions/{sid}/cad-view-alignment")
+    assert r1.status_code == 200
+    assert calls == 1
+    assert r1.json()["view_alignment"]["alignment_version"] == 2
+
+    r2 = client.get(f"/api/sessions/{sid}/cad-view-alignment")
+    assert r2.status_code == 200
+    assert calls == 1

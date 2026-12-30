@@ -2338,6 +2338,17 @@ import { createStudioShell } from "./studio_shell.js";
           if (scanKey) cadViewAlignmentCache.set(cadViewAlignmentCacheKey(sid, cad.key, ""), va);
           if (va && currentSession?.id === sid) {
             syncCadViewportFromSession(currentSession);
+            if (cadViewport.isHeatmapActive() || cadViewport.hasScanGhost()) {
+              const pct = cadViewport.isHeatmapActive()
+                ? Number(document.getElementById("cadScanOpacitySlider")?.value ?? 35)
+                : (studioShellRef?.getScanBlend?.() ?? 0);
+              const plan = scanBlendPlan(pct);
+              if (plan?.enabled) {
+                cadViewport.setScanGhost(plan.url, { opacity: plan.opacity, preTransform: plan.preTransform });
+              } else {
+                cadViewport.setScanGhost("", { opacity: 0 });
+              }
+            }
           }
         } catch (_) {
           // Silent on 404/network/ProjectChanged; never disrupt the 3D viewer
@@ -2411,6 +2422,18 @@ import { createStudioShell } from "./studio_shell.js";
       return null;
     }
 
+    function cadViewAlignmentVersionFor(s, cad, scanKey) {
+      if (!s?.id || !cad?.key) return 0;
+      const cachedVa = typeof cachedViewAlignmentFor === "function"
+        ? cachedViewAlignmentFor(s.id, cad.key, scanKey || "")
+        : null;
+      const job = lastDisplayedCadJob?.scan_id === s.id ? lastDisplayedCadJob : null;
+      const dev = (job && job.id === cad.jobId ? job.deviation : null)
+        || (s?.cad_rebuild?.job_id === cad.jobId ? s.cad_rebuild?.deviation : null);
+      const devVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
+      return Math.max(Number(cachedVa?.alignment_version || 0), Number(devVa?.alignment_version || 0));
+    }
+
     function syncCadViewportFromSession(s, force = false) {
       if (!s) return;
       const cad = currentCadModel(s);
@@ -2423,7 +2446,7 @@ import { createStudioShell } from "./studio_shell.js";
       if (!force && activeTab !== "cad-agent" && !cadViewport.hasMesh()) return;
       const scan = scanModel(s);
       const scanKeyBase = scan?.key || scan?.url || "";
-      if (cad.needsViewAlignmentFetch && scan) {
+      if (scan && (cad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, cad, scanKeyBase) < 2)) {
         ensureCadViewAlignment(s, cad, scanKeyBase);
       }
       const hasMesh = cadViewport.hasMesh();
@@ -3980,9 +4003,14 @@ import { createStudioShell } from "./studio_shell.js";
         const updated = await res.json();
         currentSession = updated;
         if (updated.name) {
+          const topName = document.getElementById("studioTopProjectName");
+          if (topName) topName.textContent = updated.name;
           document.getElementById("activeSessionTitle").textContent = updated.name;
           document.getElementById("navProjectName").textContent = updated.name;
-          if (payload.name) document.getElementById("cadPartName").value = updated.name;
+          if (payload.name) {
+            document.getElementById("cadPartName").value = updated.name;
+            if (typeof fetchProjects === "function") void fetchProjects();
+          }
         }
         renderAutopilotUI(updated);
         syncStudioShellState();
@@ -5410,19 +5438,36 @@ import { createStudioShell } from "./studio_shell.js";
       return opened ? showProject(opened.id) : false;
     }
 
+    const UNTITLED_PROJECT_NAME = "Untitled Part";
+    let createProjectSeq = 0;
+
     async function createProject(name, matPreset, extraPayload = {}) {
+      const seq = ++createProjectSeq;
       const extra = extraPayload && typeof extraPayload === "object" ? extraPayload : {};
-      const payload = { name, mat_preset: matPreset, ...extra };
+      const resolvedName = String(name || "").trim() || UNTITLED_PROJECT_NAME;
+      const resolvedMat = matPreset || studioDefaults?.default_mat_preset || "standard";
+      const payload = { name: resolvedName, mat_preset: resolvedMat, ...extra };
       const created = await projectRequest("/api/projects/new", payload);
-      if (!created) return false;
+      if (!created || seq !== createProjectSeq) return false;
       // The old part leaves the screen now, not when the new project has finished loading. Its connection closes
       // too, so a late frame or live mesh of the old project cannot come back.
       const sameProject = created.id === currentSession?.id;
+      const nextName = created.name || resolvedName;
       disconnectStudioWS();
       clearProjectScreen({ preserveCadContext: sameProject && cadContextDirty });
-      if (!sameProject) currentSession = null;
+      if (!sameProject) {
+        currentSession = null;
+        const topName = document.getElementById("studioTopProjectName");
+        if (topName) topName.textContent = nextName;
+        const activeTitle = document.getElementById("activeSessionTitle");
+        if (activeTitle) activeTitle.textContent = nextName;
+        const navName = document.getElementById("navProjectName");
+        if (navName) navName.textContent = nextName;
+        studioShellRef?.setPendingProjectName?.(nextName);
+      }
       studioShellRef?.setStage?.(1);
       const shown = await showProject(created.id);
+      if (seq !== createProjectSeq) return false;
       if (typeof fetchProjects === "function") void fetchProjects();
       if (!shown && !currentSession) await openCurrentOrLatestProject();
       return shown;
@@ -15499,6 +15544,18 @@ import { createStudioShell } from "./studio_shell.js";
       chip.hidden = false;
     }
 
+    function seedCadViewAlignmentFromMeta(meta) {
+      const va = meta?.view_alignment;
+      if (!meta?.available || !va || typeof va !== "object" || !currentSession?.id) return;
+      const cad = currentCadModel(currentSession);
+      if (!cad?.key) return;
+      const scan = scanModel(currentSession);
+      const scanKeyBase = scan?.key || scan?.url || "";
+      const exactKey = cadViewAlignmentCacheKey(currentSession.id, cad.key, scanKeyBase);
+      cadViewAlignmentCache.set(exactKey, va);
+      if (scanKeyBase) cadViewAlignmentCache.set(cadViewAlignmentCacheKey(currentSession.id, cad.key, ""), va);
+    }
+
     async function refreshCadHeatmapAvailability(job) {
       const btn = document.getElementById("btnCadHeatmapToggle");
       if (!btn || !currentSession?.id) return;
@@ -15510,6 +15567,18 @@ import { createStudioShell } from "./studio_shell.js";
         const meta = await res.json();
         if (meta && meta.available) {
           cadHeatmapMeta = meta;
+          seedCadViewAlignmentFromMeta(meta);
+          if (cadViewport.isHeatmapActive() || cadViewport.hasScanGhost()) {
+            const pct = cadViewport.isHeatmapActive()
+              ? Number(document.getElementById("cadScanOpacitySlider")?.value ?? 35)
+              : (studioShellRef?.getScanBlend?.() ?? 0);
+            const plan = scanBlendPlan(pct);
+            if (plan?.enabled) {
+              cadViewport.setScanGhost(plan.url, { opacity: plan.opacity, preTransform: plan.preTransform });
+            } else {
+              cadViewport.setScanGhost("", { opacity: 0 });
+            }
+          }
           btn.disabled = false;
           btn.title = "Toggle 3D signed deviation heatmap overlay (H)";
         } else {
@@ -15562,6 +15631,7 @@ import { createStudioShell } from "./studio_shell.js";
           tolMm: cadHeatmapTolMm,
           resetOrigin: prevMode !== "cad",
         });
+        seedCadViewAlignmentFromMeta(cadHeatmapMeta);
         const cadModel = currentCadModel(currentSession);
         const scanUrl = scanModel(currentSession)?.url;
         const opacitySlider = document.getElementById("cadScanOpacitySlider");
@@ -16486,6 +16556,10 @@ import { createStudioShell } from "./studio_shell.js";
         },
         deleteProject: (p) => deleteProjects([p], `Delete "${p.name}" with all its photos, 3D models and CAD files? This cannot be undone.`),
         saveCurrentAsDefaults: () => document.getElementById("btnSaveCadAsDefault")?.click(),
+        createUntitledProject: async () => {
+          const matPreset = studioDefaults?.default_mat_preset || "standard";
+          return createProject(UNTITLED_PROJECT_NAME, matPreset, {});
+        },
         createProjectFromStage1: async (v) => {
           const ok = await createProject(v.name, v.matPreset, {
             surface_mode: v.surfaceMode,

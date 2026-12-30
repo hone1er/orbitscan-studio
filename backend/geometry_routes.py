@@ -25,7 +25,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Body, HTTPException, Request, Response
 
 from backend import joint_recon
-from backend.mcp_mesh_tools import compute_cad_deviation_mesh
+from backend.mcp_mesh_tools import _CAD_VIEW_ALIGNMENT_VERSION, compute_cad_deviation_mesh
 from backend.mesh_metrology import rescale_session_mesh_caliper, undo_caliper_rescale
 from backend.mesh_preview import etag_matches_request
 from backend.printer_profiles import check_part_fit
@@ -144,6 +144,7 @@ async def _get_or_build_deviation_bundle(
     scan_rel = scan_path.relative_to(sdir).as_posix()
     cad_rel = cad_path.relative_to(sdir).as_posix()
     cache_key = (
+        f"v{_CAD_VIEW_ALIGNMENT_VERSION}|"
         f"{scan_rel}|{scan_st.st_mtime_ns}|{scan_st.st_size}|"
         f"{cad_rel}|{cad_st.st_mtime_ns}|{cad_st.st_size}|{expected_scale:.6f}"
     )
@@ -158,7 +159,11 @@ async def _get_or_build_deviation_bundle(
             entries = {}
 
     cached_meta = entries.get(cache_key)
-    if isinstance(cached_meta, dict) and isinstance(cached_meta.get("mesh_hash"), str):
+    if (
+        isinstance(cached_meta, dict)
+        and isinstance(cached_meta.get("mesh_hash"), str)
+        and cached_meta.get("alignment_version") == _CAD_VIEW_ALIGNMENT_VERSION
+    ):
         mhash = cached_meta["mesh_hash"]
         geom_p = ensure_within_dir(out_dir, out_dir / f"_cad_deviation_mesh_cache.{mhash}.geom.bin")
         vals_p = ensure_within_dir(out_dir, out_dir / f"_cad_deviation_mesh_cache.{mhash}.vals.bin")

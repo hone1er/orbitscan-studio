@@ -544,7 +544,14 @@ def test_flow_6_slicer_launch_btn_handles_403_and_200_cleanly(live_server: Dict[
         page.route(f"**/api/sessions/{sid}/open-in-slicer", _mock_open_in_slicer)
 
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
-        slicer_btn = page.get_by_test_id("slicer-launch-btn")
+        page.wait_for_function("() => Boolean(window.__orbitscanStudio)", timeout=10000)
+        page.wait_for_function(
+            "() => document.getElementById('studioTopProjectName')?.textContent === 'Slicer Launch Flow'",
+            timeout=10000,
+        )
+        assert not page.locator("#scanNextStepBar").is_visible()
+        page.get_by_test_id("stage-tab-3").click()
+        slicer_btn = page.get_by_test_id("s4-open-slicer-btn")
         slicer_btn.wait_for(state="visible", timeout=10000)
 
         # 1. Mocked HTTP 403 -> clean download fallback toast, button re-enabled, no crash

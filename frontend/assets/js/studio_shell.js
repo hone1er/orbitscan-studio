@@ -173,6 +173,8 @@ export function createStudioShell({
   let projectsSearch = "";
   let inlineRenameId = null;
   let discardConfirming = false;
+  let pendingProjectName = null;
+  let creatingNewProject = false;
   let lastState = {
     session: null,
     projects: [],
@@ -372,6 +374,9 @@ export function createStudioShell({
   function resetForProject() {
     ghostPct = 0;
     activeLayer = "raw";
+    setup.endDraft();
+    doc?.body?.classList?.remove("s1-drafting");
+    if ($("studioStageDraftNote")) $("studioStageDraftNote").hidden = true;
     stageView.setSwapped(false);
     pressSection("off");
     applyStageLayerVisibility();
@@ -392,11 +397,26 @@ export function createStudioShell({
     if (drafting) pinManager?.closePopover?.();
   }
 
-  function startNewProject() {
+  async function startNewProject() {
+    if (creatingNewProject) return;
     setProjectsDrawerOpen(false);
     setRigDrawerOpen(false);
     stageView.setMaximized(false);
+    setup.endDraft();
     setStage(1);
+    if (typeof callbacks.createUntitledProject === "function") {
+      creatingNewProject = true;
+      try {
+        const ok = await callbacks.createUntitledProject();
+        if (ok !== false) {
+          setup.openForCurrentProject();
+          win?.scrollTo?.({ top: 0, behavior: "smooth" });
+        }
+      } finally {
+        creatingNewProject = false;
+      }
+      return;
+    }
     setup.startNew();
     win?.scrollTo?.({ top: 0, behavior: "smooth" });
   }
@@ -916,7 +936,7 @@ export function createStudioShell({
     bindExport("s4ExportStl", stlUrl);
     bindExport("s4ExportZip", zipUrl);
 
-    // Card 3: Independent Reviewer
+    // Card 2: Independent Reviewer
     const revBadge = $("s4ReviewerBadge");
     const revSummary = $("s4ReviewerSummary");
     if (revBadge && revSummary) {
@@ -1102,7 +1122,10 @@ export function createStudioShell({
         openBtn.appendChild(nameB);
         openBtn.appendChild(meta);
         openBtn.addEventListener("click", async () => {
-          if (!isCurrent) {
+          setup.endDraft();
+          const needsReload = !isCurrent
+            || ((p.has_model || p.has_cad_rebuild) && !scanViewport?.hasMesh?.() && !cadViewport?.hasMesh?.());
+          if (needsReload) {
             await callbacks.openProject?.(p.id);
           }
           setProjectsDrawerOpen(false);
@@ -1478,7 +1501,7 @@ export function createStudioShell({
 
     const nameEl = $("studioTopProjectName");
     if (nameEl) {
-      nameEl.textContent = lastState.session?.name || "Loading…";
+      nameEl.textContent = pendingProjectName || lastState.session?.name || "Loading…";
     }
   }
 
@@ -1771,9 +1794,15 @@ export function createStudioShell({
     agentChat?.syncPins?.();
   }
 
+  function setPendingProjectName(name) {
+    pendingProjectName = name ? String(name) : null;
+    syncTopBarStatus();
+  }
+
   function updateState(patch = {}) {
     const hadCad = hasRebuiltCad();
     lastState = { ...lastState, ...patch };
+    if (patch.session?.name) pendingProjectName = null;
     // The first CAD of a project takes the place of the raw scan as soon as it exists
     if (!hadCad && hasRebuiltCad() && activeStage !== 1 && activeLayer === "raw") setStageLayer(defaultLayerFor(activeStage));
     syncTopBarStatus();
@@ -1808,6 +1837,7 @@ export function createStudioShell({
     getActiveViewport: getActiveViewportInstance,
     onExternalTabSwitch,
     resetForProject,
+    setPendingProjectName,
     showDefaultLayer: () => setStageLayer(defaultLayerFor(activeStage)),
     startNewProject,
     focusProjectNotes: () => { setStage(1); setup.focusNotes(); },

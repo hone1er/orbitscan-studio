@@ -433,15 +433,21 @@
 
     /* Filmstrip */
     .drop-active { outline: 2px dashed var(--cyan); outline-offset: -4px; background: rgba(34, 211, 238, 0.06) !important; }
+    #filmstripPanel { display: flex; flex-direction: column; min-height: 0; }
     .filmstrip {
       display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
       grid-auto-rows: max-content; align-content: start;
-      gap: 14px; max-height: 410px; overflow-y: auto; padding-right: 4px;
+      gap: 14px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px;
+    }
+    @media (min-width: 861px) {
+      #filmstripPanel { height: 0; min-height: 100%; }
+      #filmstripPanel .filmstrip { flex: 1 1 0; min-height: 0; max-height: none; }
     }
     .filmstrip-empty {
       grid-column: 1 / -1; text-align: center; padding: 64px 24px;
       color: var(--muted); border: 1px dashed var(--border-hi); border-radius: 14px;
       background: rgba(10, 16, 27, 0.45);
+      min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center;
     }
     .frame-card {
       background: var(--input); border: 1px solid var(--border); border-radius: 12px;
@@ -859,6 +865,8 @@
       .sidebar, .ext-sidebar { max-height: none; position: static; border-right: none; border-bottom: 1px solid var(--border); }
       .ext-list { max-height: 320px; }
       .grid-2, .recon-grid, .pro-grid, .event-check-grid { grid-template-columns: 1fr; }
+      #filmstripPanel { height: auto; min-height: 0; }
+      #filmstripPanel .filmstrip { flex: 0 1 auto; max-height: 460px; }
     }
 
     /* Mobile-First Polish (iPhone 375px–740px; preserves full labels on iPad 768px) */
@@ -2624,6 +2632,7 @@
     body[data-studio-stage] #cadAdaptersGrid,
     body[data-studio-stage] #cadViewportCardTitle,
     body[data-studio-stage] #cadScanOpacityGroup,
+    body[data-studio-stage] #scanNextStepBar,
     body[data-studio-stage] #cadSectionGroup > .cad-hm-label,
     body[data-studio-stage] #cadSectionGroup > .seg-group { display: none !important; }
     /* The notes box belongs to Scan & Mesh. In "Continue Current CAD" it is a change request, so it shows here too. */
@@ -2861,7 +2870,8 @@
       font-size: 12.5px; color: #cbd5e1;
     }
     .s2-brief-kicker { font-weight: 700; color: var(--text); flex: 0 0 auto; }
-    .s2-brief-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .s2-brief-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #btnS2EditBrief { flex: 0 0 auto; }
     .s3-connector-bar .field { position: relative; min-width: 0; }
     .s3-connector-bar .field > label { display: flex; justify-content: space-between; align-items: center; min-height: 20px; }
     .s3-refresh-link { padding: 0; border: 0; min-height: 0; background: transparent; color: var(--cyan); font-size: 11.5px; font-weight: 600; }
@@ -4540,11 +4550,26 @@
             </div>
           </div>
 
-          <!-- Card 2: Print & Export Readiness -->
+          <!-- Card 2: Independent Reviewer (AI provider and model are set in Stage 2) -->
+          <div class="stage4-card" data-testid="s4-card-reviewer">
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div class="panel-title">
+                <span>2. Independent Reviewer</span>
+                <span id="s4ReviewerBadge" class="badge b-muted">Ready</span>
+              </div>
+              <div id="s4ReviewerSummary" style="font-size:12px;color:var(--muted);line-height:1.45;">Change the AI for a second pass, or discuss findings in Agent Chat.</div>
+            </div>
+            <div class="row-auto" style="gap:6px;">
+              <button type="button" id="btnS4SwitchModelRun" class="sm" style="flex:1;" data-testid="s4-change-model-btn">Change AI or Model</button>
+              <button type="button" id="btnS4DiscussChat" class="sm ghost">💬 Agent Chat</button>
+            </div>
+          </div>
+
+          <!-- Card 3: Print & Export Readiness -->
           <div class="stage4-card" data-testid="s4-card-print">
             <div style="display:flex;flex-direction:column;gap:10px;">
               <div class="panel-title">
-                <span>2. Print &amp; Export Readiness</span>
+                <span>3. Print &amp; Export Readiness</span>
                 <span class="badge b-pass">1:1 mm</span>
               </div>
               <div id="s4PrintMeta" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">Ready for slicing &amp; export.</div>
@@ -4559,21 +4584,6 @@
                 <summary>All rebuild files</summary>
                 <div id="s4AllFilesHost"></div>
               </details>
-            </div>
-          </div>
-
-          <!-- Card 3: Independent Reviewer (AI provider and model are set in Stage 2) -->
-          <div class="stage4-card" data-testid="s4-card-reviewer">
-            <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="panel-title">
-                <span>3. Independent Reviewer</span>
-                <span id="s4ReviewerBadge" class="badge b-muted">Ready</span>
-              </div>
-              <div id="s4ReviewerSummary" style="font-size:12px;color:var(--muted);line-height:1.45;">Change the AI for a second pass, or discuss findings in Agent Chat.</div>
-            </div>
-            <div class="row-auto" style="gap:6px;">
-              <button type="button" id="btnS4SwitchModelRun" class="sm" style="flex:1;" data-testid="s4-change-model-btn">Change AI or Model</button>
-              <button type="button" id="btnS4DiscussChat" class="sm ghost">💬 Agent Chat</button>
             </div>
           </div>
         </div>

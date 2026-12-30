@@ -11,6 +11,9 @@
  */
 
 const SAVE_DELAY_MS = 500;
+const UNTITLED_NAME = "Untitled Part";
+
+const displayNameForInput = (name) => (!name || name === UNTITLED_NAME ? "" : name);
 
 /** Scan Quality choices: whole-scan recipes with a motorized arm, photos per ring when the arm is moved by hand. */
 export const SCAN_RECIPES = Object.freeze([
@@ -155,10 +158,10 @@ export function createSetupPanel({
     const switched = sid !== lastSessionId;
     lastSessionId = sid;
     if (switched) {
-      setValue($("s1PartName"), s?.name || "");
+      setValue($("s1PartName"), displayNameForInput(s?.name));
       setValue($("s1ScaleSelect"), s?.mat_preset || "standard");
     } else {
-      setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : s?.name || "");
+      setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : displayNameForInput(s?.name));
       const scale = $("s1ScaleSelect");
       if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
     }
@@ -201,7 +204,7 @@ export function createSetupPanel({
     const create = $("btnS1CreateAndScan");
     create.hidden = !(draft || empty);
     create.disabled = creating;
-    $("s1PartName").placeholder = !draft && empty && s?.name ? s.name : "e.g. Clamp Bracket v2";
+    $("s1PartName").placeholder = !draft && empty ? (s?.name || UNTITLED_NAME) : "e.g. Clamp Bracket v2";
 
     const armed = Boolean(state.activeVision?.session_armed || s?.active_vision_armed);
     const chips = open ? [] : summarizeSetup({
@@ -322,8 +325,7 @@ export function createSetupPanel({
     dropPendingSave();
     const ap = { ...autopilotState() };
     const budget = draft?.budget ?? null;
-    const name = $("s1PartName").value.trim()
-      || `Part ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    const name = $("s1PartName").value.trim() || UNTITLED_NAME;
     const scale = $("s1ScaleSelect").value;
     const dualPass = $("s1DualPass").checked;
     const manual = $("s1ScanQuality").dataset.kind === "manual";
@@ -398,10 +400,13 @@ export function createSetupPanel({
     on("btnS1CalibrateRig", "click", () => $("btnOpenRigCalWizard")?.click());
     on("btnS1ArmAiRig", "click", (e) => callbacks.toggleArmAiRig?.(e.currentTarget));
 
-    on("s1PartName", "change", (e) => {
-      const name = e.target.value.trim();
-      if (!draft && name && name !== session()?.name) saveSoon({ name });
-    });
+    const handleNameEdit = (e) => {
+      if (draft || !session()?.id) return;
+      const nextName = e.target.value.trim() || UNTITLED_NAME;
+      if (nextName !== session()?.name) saveSoon({ name: nextName });
+    };
+    on("s1PartName", "input", handleNameEdit);
+    on("s1PartName", "change", handleNameEdit);
     on("s1ScaleSelect", "change", (e) => {
       if (e.target.value === "rig_cal" && !draft) $("btnOpenRigCalWizard")?.click();
       if (MAT_PRESETS.includes(e.target.value)) saveSoon({ mat_preset: e.target.value });
@@ -468,11 +473,19 @@ export function createSetupPanel({
     el?.focus?.();
   }
 
+  function openForCurrentProject() {
+    endDraft();
+    openChoice = { id: session()?.id || null, open: true };
+    sync();
+    setTimeout(() => $("s1PartName")?.focus?.(), 20);
+  }
+
   return {
     mount,
     bind,
     sync,
     startNew,
+    openForCurrentProject,
     endDraft,
     focusNotes,
     isDrafting: () => Boolean(draft),

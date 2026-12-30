@@ -482,13 +482,25 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         page.wait_for_timeout(250)
         assert not jump_btn.is_visible()
 
-        # 5. Stage 3: Review & Print 3-Card Dock
+        # 5. Stage 3: Review & Print 3-Card Dock (Reviewer BEFORE Print & Export)
         page.click('[data-testid="stage-tab-3"]')
         assert page.locator('[data-testid="stage-4-panel"]').is_visible()
         assert page.locator('[data-testid="s4-card-deviation"]').is_visible()
-        assert page.locator('[data-testid="s4-card-print"]').is_visible()
         assert page.locator('[data-testid="s4-card-reviewer"]').is_visible()
+        assert page.locator('[data-testid="s4-card-print"]').is_visible()
         assert page.locator('[data-testid="s4-open-slicer-btn"]').is_visible()
+        card_order = page.evaluate(
+            """() => [...document.querySelectorAll('#stage4Panel .stage4-grid > .stage4-card')].map((el) => ({
+              testid: el.dataset.testid,
+              title: el.querySelector('.panel-title span')?.textContent?.trim() || '',
+            }))"""
+        )
+        assert card_order == [
+            {"testid": "s4-card-deviation", "title": "1. Per-Face Deviation & Pins"},
+            {"testid": "s4-card-reviewer", "title": "2. Independent Reviewer"},
+            {"testid": "s4-card-print", "title": "3. Print & Export Readiness"},
+        ]
+        assert not page.locator("#scanNextStepBar").is_visible()
 
         # 6. Stage 4: Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
         page.click('[data-testid="stage-tab-4"]')
@@ -662,26 +674,50 @@ def _strip_problems(page: Any, selector: str) -> list[str]:
     )
 
 
+def _seed_frames(sid: str, count: int = 12) -> None:
+    """Attach tiny JPEG frames + thumbnails so #filmstrip scrolls and fills #filmstripPanel."""
+    from PIL import Image
+
+    sdir = server.SCANS_DIR / sid
+    frames_dir = sdir / "frames"
+    thumbs_dir = sdir / "thumbs"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = sdir / "session.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    frames = []
+    for i in range(count):
+        fid = f"frame_{i:03d}"
+        img = Image.new("RGB", (64, 48), (40 + (i * 15) % 180, 90, 140))
+        img.save(frames_dir / f"{fid}.jpg", "JPEG")
+        img.save(thumbs_dir / f"{fid}.jpg", "JPEG")
+        frames.append({
+            "id": fid,
+            "pair_id": f"auto_r1_{i:03d}",
+            "thumb_url": f"/api/sessions/{sid}/thumbs/{fid}.jpg",
+            "analysis": {"verdict": "pass", "quality_score": 95, "pose": {"detected_markers": 8, "elevation_deg": 25}},
+        })
+    meta["frames"] = frames
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
 def test_new_project_clears_scan_and_cad_meshes_from_both_viewports_at_once(live_studio_url: str) -> None:
-    """The old part leaves the screen when the new project is created, not when the new one has loaded."""
+    """Clicking + New immediately creates/selects Untitled Part and clears both viewports before session load finishes."""
     old = _seed_scanned_project(live_studio_url, "Old Part")
     with _open_studio(live_studio_url) as page:
         _wait_for_meshes(page)
+        assert not page.locator("#scanNextStepBar").is_visible()
         page.click('[data-testid="stage-tab-2"]')
         page.evaluate("() => window.__orbitscanStudio.pins.addPin({ stlPoint: [30, 20, 12], note: 'old pin' })")
         assert page.locator("#studioStageHost.has-surface-pins").count() == 1
 
-        # Hold back the new project's data, so only the immediate clearing can empty the viewports
+        # Hold back the new project's GET /api/sessions/<new_id>, so only immediate clearing empties the viewports
         held: list[Any] = []
         page.route(
             "**/api/sessions/*",
             lambda route: route.continue_() if old in route.request.url else held.append(route),
         )
         page.click('[data-testid="top-new-project-btn"]')
-        assert page.locator('[data-testid="stage-1-panel"]').is_visible()
-        assert page.locator('[data-testid="stage-draft-note"]').is_visible()
-        page.fill('[data-testid="s1-part-name"]', "Fresh Part")
-        page.click('[data-testid="s1-create-scan-btn"]')
         page.wait_for_function(
             """() => {
               const { scanViewport, cadViewport } = window.__orbitscanStudio;
@@ -693,14 +729,19 @@ def test_new_project_clears_scan_and_cad_meshes_from_both_viewports_at_once(live
         while not held and time.time() < deadline:
             page.wait_for_timeout(50)
         assert held, "The new project was still loading when both viewports were already empty"
+        assert page.locator("#studioTopProjectName").inner_text() == "Untitled Part"
+        assert not page.locator('[data-testid="stage-draft-note"]').is_visible()
         assert page.locator("#studioStageHost.has-surface-pins").count() == 0
         assert page.locator('[data-testid^="surface-pin-"]').count() == 0
+        cur = _api(live_studio_url, "/api/projects/current")
+        assert cur["id"] and cur["id"] != old
+        assert cur["name"] == "Untitled Part"
 
         for route in held:
             route.continue_()
         page.unroute("**/api/sessions/*")
-        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Fresh Part'", timeout=10000)
-        page.wait_for_timeout(500)
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Untitled Part'", timeout=10000)
+        page.wait_for_timeout(400)
         state = page.evaluate(
             """() => {
               const { scanViewport, cadViewport } = window.__orbitscanStudio;
@@ -713,22 +754,51 @@ def test_new_project_clears_scan_and_cad_meshes_from_both_viewports_at_once(live
         )
         assert state == {"meshes": False, "layer": "raw", "raw": True}, "Nothing of the old project comes back late"
 
+        # Typing a part name updates header and saves onto the Untitled Part project
+        page.fill('[data-testid="s1-part-name"]', "Fresh Part")
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Fresh Part'", timeout=5000)
+        page.wait_for_timeout(800)
+        assert _api(live_studio_url, "/api/projects/current")["name"] == "Fresh Part"
 
-def test_cancelling_a_new_project_leaves_the_open_one_untouched(live_studio_url: str) -> None:
+
+def test_new_project_creates_untitled_and_reopening_old_project_restores_mesh(live_studio_url: str) -> None:
+    """Clicking + New creates a saved Untitled Part without leaving draft overlay stuck when reopening an old project."""
     sid = _seed_scanned_project(live_studio_url, "Keep Me")
-    with _open_studio(live_studio_url) as page:
+    _seed_frames(sid, count=12)
+    with _open_studio(live_studio_url, width=1440, height=900) as page:
         _wait_for_meshes(page)
+        assert not page.locator("#scanNextStepBar").is_visible()
+        # Verify #filmstrip fills #filmstripPanel cleanly at 1440x900 with zero dead bottom void
+        gap_px = page.evaluate(
+            """() => {
+              const panel = document.getElementById("filmstripPanel");
+              const strip = document.getElementById("filmstrip");
+              const padB = parseFloat(getComputedStyle(panel).paddingBottom) || 0;
+              return (panel.getBoundingClientRect().bottom - padB) - strip.getBoundingClientRect().bottom;
+            }"""
+        )
+        assert gap_px < 32, f"Expected #filmstrip to fill #filmstripPanel, got {gap_px:.1f}px bottom gap"
+
         page.click('[data-testid="top-new-project-btn"]')
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Untitled Part'", timeout=10000)
+        cur = _api(live_studio_url, "/api/projects/current")
+        assert cur["id"] != sid and cur["name"] == "Untitled Part"
+        assert not page.evaluate("() => window.__orbitscanStudio.scanViewport.hasMesh()")
+        assert not page.locator('[data-testid="stage-draft-note"]').is_visible()
+
         page.select_option('[data-testid="s1-filament-select"]', "TPU")
         page.fill('[data-testid="s1-agent-notes"]', "only for the next part")
-        page.click('[data-testid="s1-cancel-new-btn"]')
         page.wait_for_timeout(900)  # longer than the setup's save delay
-        assert not page.locator('[data-testid="stage-draft-note"]').is_visible()
-        assert page.locator("#studioTopProjectName").inner_text() == "Keep Me"
-        assert page.evaluate("() => window.__orbitscanStudio.scanViewport.hasMesh()")
-        assert page.locator("#cadNotes").input_value() == ""
         saved = _api(live_studio_url, f"/api/sessions/{sid}")
         assert "only for the next part" not in json.dumps(saved)
+
+        # Reopen "Keep Me" via Projects drawer -> mesh returns and draft overlay stays hidden
+        page.click('[data-testid="top-projects-btn"]')
+        page.locator('[data-testid="projects-drawer"] .studio-proj-open-btn', has_text="Keep Me").click()
+        page.wait_for_function("() => document.getElementById('studioTopProjectName').textContent === 'Keep Me'", timeout=10000)
+        _wait_for_meshes(page)
+        assert not page.locator('[data-testid="stage-draft-note"]').is_visible()
+        assert page.locator("#cadNotes").input_value() == ""
 
 
 @pytest.mark.parametrize("width", [1440, 1280, 1024, 375])
@@ -835,6 +905,14 @@ def test_notes_are_saved_with_the_project_and_reach_the_agent_and_the_chat(live_
         page.route("**/api/cad-agent/run", handle_run)
         page.click('[data-testid="stage-tab-2"]')
         assert final in page.locator('[data-testid="s2-brief-strip"]').inner_text()
+        brief_gap = page.evaluate(
+            """() => {
+              const text = document.getElementById("s2BriefText").getBoundingClientRect();
+              const btn = document.getElementById("btnS2EditBrief").getBoundingClientRect();
+              return btn.left - text.right;
+            }"""
+        )
+        assert 0 <= brief_gap <= 28, f"Expected Edit in Scan & Mesh close to Run brief, got gap={brief_gap:.1f}px"
         page.evaluate("() => document.getElementById('btnRunCadAgent').click()")
         page.wait_for_function("() => document.querySelector('[data-testid=chat-run-brief]')", timeout=5000)
         assert runs and runs[0]["notes"] == final

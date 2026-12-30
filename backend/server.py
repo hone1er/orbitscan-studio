@@ -153,7 +153,7 @@ from backend import active_vision_routes
 from backend import geometry_routes
 from backend.guides import router as guides_router
 from backend.lens_calibration import calibrate_lens_from_mat_images
-from backend.mcp_mesh_tools import compute_cad_view_alignment
+from backend.mcp_mesh_tools import _CAD_VIEW_ALIGNMENT_VERSION, compute_cad_view_alignment
 from backend import mesh_edit_sessions
 from backend.mesh_metrology import calibrate_and_export_mesh, rescale_session_mesh
 from backend.metrology_pro_engine import check_metrology_pro_tools, run_colmap_metrology_pipeline
@@ -4102,8 +4102,7 @@ async def current_project() -> Dict:
 async def new_project(payload: Dict) -> Dict:
     """Start a project and open it everywhere. Reuses the open project only if it is completely empty."""
     _require_rig_idle_for_switch(None)
-    now = datetime.now()
-    payload = {**payload, "name": str(payload.get("name") or "").strip() or f"Project {now:%b} {now.day}, {now:%H:%M}"}
+    payload = {**payload, "name": str(payload.get("name") or "").strip() or "Untitled Part"}
     current = _open_project_id()
     if current:
         reused = False
@@ -4458,6 +4457,7 @@ async def get_session_cad_view_alignment(
     scan_rel = scan_path.relative_to(sdir).as_posix()
     cad_rel = cad_path.relative_to(sdir).as_posix()
     cache_key = (
+        f"v{_CAD_VIEW_ALIGNMENT_VERSION}|"
         f"{scan_rel}|{scan_st.st_mtime_ns}|{scan_st.st_size}|"
         f"{cad_rel}|{cad_st.st_mtime_ns}|{cad_st.st_size}"
     )
@@ -4472,7 +4472,11 @@ async def get_session_cad_view_alignment(
             entries = {}
 
     cached = entries.get(cache_key)
-    if isinstance(cached, dict) and "scan_to_cad_rotation" in cached:
+    if (
+        isinstance(cached, dict)
+        and "scan_to_cad_rotation" in cached
+        and cached.get("alignment_version") == _CAD_VIEW_ALIGNMENT_VERSION
+    ):
         return {"ok": True, "available": True, "view_alignment": cached}
 
     view_alignment = await asyncio.to_thread(compute_cad_view_alignment, str(scan_path), str(cad_path))

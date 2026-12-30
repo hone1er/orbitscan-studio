@@ -1030,8 +1030,10 @@ export function cachedViewAlignmentFor(sessionId, cadKey, scanKey) {
 export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
   const { parseRigid4x4, invertRigid4x4, rowMajorToColMajor } = matrixOps;
   const dev = deviationObj && typeof deviationObj === "object" ? deviationObj : null;
-  const viewAlignment =
-    dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : cachedVa || null;
+  const devVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
+  const devVer = Number(devVa?.alignment_version || 0);
+  const cachedVer = Number(cachedVa?.alignment_version || 0);
+  const viewAlignment = (cachedVa && (!devVa || cachedVer > devVer)) ? cachedVa : (devVa || cachedVa || null);
 
   const rigidFromVa = viewAlignment?.same_scale ? parseRigid4x4(viewAlignment.scan_to_cad_rigid) : null;
   const rotFromVa = viewAlignment ? parseRigid4x4(viewAlignment.scan_to_cad_rotation) : null;
