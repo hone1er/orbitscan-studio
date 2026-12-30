@@ -121,12 +121,16 @@ def _resolve_expected_scale(
 async def _get_or_build_deviation_bundle(
     session_id: str,
     cad_job_id: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> Optional[Tuple[Dict[str, Any], bytes, bytes]]:
     """Compute or load the cached indexed deviation mesh + Float32 signed mm values."""
     scans_dir = Path(_require_ctx("get_scans_dir")())
     data = _require_ctx("load_session")(session_id)
     sdir = _require_ctx("session_dir")(session_id)
-    scan_path, cad_path = _require_ctx("resolve_cad_paths")(sdir, data, cad_job_id=cad_job_id, cad_file=None)
+    resolve_kw: Dict[str, Any] = {"cad_job_id": cad_job_id, "cad_file": None}
+    if scan_file is not None and str(scan_file).strip():
+        resolve_kw["scan_file"] = scan_file
+    scan_path, cad_path = _require_ctx("resolve_cad_paths")(sdir, data, **resolve_kw)
     if scan_path is None or cad_path is None or not scan_path.is_file() or not cad_path.is_file():
         return None
     _reject_symlink(scan_path, "scan STL")
@@ -255,14 +259,20 @@ async def start_joint_reconstruction(
 async def get_cad_deviation_mesh_meta(
     session_id: str,
     cad_job_id: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Return metadata and binary wire layout for the per-vertex signed CAD deviation overlay."""
-    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id)
+    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id, scan_file=scan_file)
     if bundle is None:
         return {"ok": True, "available": False}
     meta, _, _ = bundle
 
-    q_suffix = f"?cad_job_id={quote(cad_job_id.strip(), safe='')}" if cad_job_id and cad_job_id.strip() else ""
+    q_parts = []
+    if cad_job_id and cad_job_id.strip():
+        q_parts.append(f"cad_job_id={quote(cad_job_id.strip(), safe='')}")
+    if scan_file and scan_file.strip():
+        q_parts.append(f"scan_file={quote(scan_file.strip(), safe='')}")
+    q_suffix = f"?{'&'.join(q_parts)}" if q_parts else ""
     sid_enc = quote(session_id, safe="")
     return {
         "ok": True,
@@ -278,9 +288,10 @@ async def get_cad_deviation_mesh_geometry(
     session_id: str,
     request: Request,
     cad_job_id: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> Response:
     """Return packed little-endian indexed mesh binary (`uint32 V, uint32 F, float32[3V], uint32[3F]`)."""
-    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id)
+    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id, scan_file=scan_file)
     if bundle is None:
         raise HTTPException(status_code=404, detail="Scan or CAD STL not available for deviation mesh")
     meta, geom_bytes, _ = bundle
@@ -308,9 +319,10 @@ async def get_cad_deviation_mesh_values(
     session_id: str,
     request: Request,
     cad_job_id: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> Response:
     """Return packed little-endian `float32[V]` signed deviation values in mm (`+` proud, `-` recessed)."""
-    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id)
+    bundle = await _get_or_build_deviation_bundle(session_id, cad_job_id=cad_job_id, scan_file=scan_file)
     if bundle is None:
         raise HTTPException(status_code=404, detail="Scan or CAD STL not available for deviation values")
     meta, _, vals_bytes = bundle

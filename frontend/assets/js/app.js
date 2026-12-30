@@ -32,6 +32,8 @@ import {
   createOrbit3DViewport,
   resolveRigVisualDimensions,
   transformViewDirectionBetweenSpaces,
+  transformViewSyncStateBetweenSpaces,
+  isViewAlignmentUsableForScan,
   invalidateViewportMeshCache,
   parseDeviationBinary,
   resolveHeatmapGhostOverlay,
@@ -1321,6 +1323,7 @@ import { createStudioShell } from "./studio_shell.js";
       onMeasureStart: () => setMeshEditTool(null),
       onMeshLoaded: onScanModelShown,
       onFrame: checkMeshEditView,
+      onUserOrbit: () => { pendingAlignmentCameraSync = null; },
       enableRigOverlay: true,
     });
     const cadViewport = createOrbit3DViewport({
@@ -1331,6 +1334,7 @@ import { createStudioShell } from "./studio_shell.js";
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
       onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
+      onUserOrbit: () => { pendingAlignmentCameraSync = null; },
       enableRigOverlay: true,
       rigPlatterOnly: true,
       onMeshLoaded: () => {
@@ -2269,6 +2273,41 @@ import { createStudioShell } from "./studio_shell.js";
 
     let viewerModelMode = "cad"; // what the CAD viewport shows: "cad" (rebuilt CAD) | "scan" (raw scan)
     let selectedCadPreviewViewName = null;
+    let pendingAlignmentCameraSync = null;
+
+    function scanBasename(scanObj) {
+      const raw = scanObj?.url;
+      if (!raw || typeof raw !== "string") return "";
+      try {
+        const p = new URL(raw, location.origin).pathname;
+        return p.split("/").pop() || "";
+      } catch {
+        return raw.split("?")[0].split("/").pop() || "";
+      }
+    }
+
+    function applyPendingAlignmentCameraSync() {
+      const p = pendingAlignmentCameraSync;
+      if (!p || !currentSession || p.sessionId !== currentSession.id) return;
+      const curLayer = studioShellRef?.getStageLayer?.() || "raw";
+      if (curLayer !== p.toLayer) {
+        pendingAlignmentCameraSync = null;
+        return;
+      }
+      const cad = currentCadModel(currentSession);
+      if (!cad || cad.key !== p.cadKey || !cad.scanToCadColMajor) return;
+      const toVp = p.toLayer === "raw" ? scanViewport : cadViewport;
+      const dir = p.fromLayer === "raw" ? "scan_to_cad" : "cad_to_scan";
+      const nextPose = transformViewSyncStateBetweenSpaces(
+        p.viewState,
+        cad.scanToCadColMajor,
+        { direction: dir, alignedPair: Boolean(cad.alignedPair) }
+      );
+      if (nextPose) {
+        toVp?.syncViewPoseState?.(nextPose);
+      }
+      pendingAlignmentCameraSync = null;
+    }
 
     function syncViewerModelToggleUI(hasCad, revCount = 0) {
       document.getElementById("viewerModelToggle").style.display = hasCad ? "inline-flex" : "none";
@@ -2322,13 +2361,16 @@ import { createStudioShell } from "./studio_shell.js";
         || ["queued", "running", "waiting_input", "handoff_ready", "waiting_for_agent"].includes(String(job.status || "").toLowerCase());
     }
 
-    function ensureCadViewAlignment(s, cad, scanKey) {
+    function ensureCadViewAlignment(s, cad, scanKey, scanFileName = "") {
       if (!s?.id || !cad?.key) return;
       const exactKey = cadViewAlignmentCacheKey(s.id, cad.key, scanKey || "");
       if (cadViewAlignmentCache.has(exactKey) || cadViewAlignmentInflight.has(exactKey)) return;
       const sid = s.id;
       const jobId = cad.jobId || "";
-      const url = `/api/sessions/${encodeURIComponent(sid)}/cad-view-alignment${jobId ? `?cad_job_id=${encodeURIComponent(jobId)}` : ""}`;
+      const qParts = [];
+      if (jobId) qParts.push(`cad_job_id=${encodeURIComponent(jobId)}`);
+      if (scanFileName) qParts.push(`scan_file=${encodeURIComponent(scanFileName)}`);
+      const url = `/api/sessions/${encodeURIComponent(sid)}/cad-view-alignment${qParts.length ? `?${qParts.join("&")}` : ""}`;
       const req = (async () => {
         try {
           const fetcher = typeof projectFetch === "function" ? projectFetch : fetch;
@@ -2345,6 +2387,9 @@ import { createStudioShell } from "./studio_shell.js";
           if (scanKey) cadViewAlignmentCache.set(cadViewAlignmentCacheKey(sid, cad.key, ""), va);
           if (va && currentSession?.id === sid) {
             syncCadViewportFromSession(currentSession);
+            if (typeof applyPendingAlignmentCameraSync === "function") {
+              applyPendingAlignmentCameraSync();
+            }
             if (cadViewport.isHeatmapActive() || cadViewport.hasScanGhost()) {
               const pct = cadViewport.isHeatmapActive()
                 ? Number(document.getElementById("cadScanOpacitySlider")?.value ?? 35)
@@ -2378,6 +2423,7 @@ import { createStudioShell } from "./studio_shell.js";
       const jobUrl = job && !isAcceptedJob && !isCadJobBusy(job) ? cadJobStlUrl(job) : null;
       const scan = typeof scanModel === "function" ? scanModel(s) : null;
       const scanKey = scan?.key || scan?.url || "";
+      const scanFileName = typeof scanBasename === "function" ? scanBasename(scan) : "";
       const toModel = (url, jobId, rev, dims, note, deviationObj, outputScale = 1.0) => {
         const key = `cad:${jobId}:${rev}`;
         const dev = deviationObj && typeof deviationObj === "object" ? deviationObj : null;
@@ -2386,7 +2432,7 @@ import { createStudioShell } from "./studio_shell.js";
           : null;
         const alignment = computeCadModelAlignment(dev, cachedVa, {
           parseRigid4x4, invertRigid4x4, rowMajorToColMajor,
-        });
+        }, { scanFileName });
         const {
           scanToCadColMajor, alignedPair, keepCamera, keepAngle, needsViewAlignmentFetch,
         } = alignment;
@@ -2429,7 +2475,7 @@ import { createStudioShell } from "./studio_shell.js";
       return null;
     }
 
-    function cadViewAlignmentVersionFor(s, cad, scanKey) {
+    function cadViewAlignmentVersionFor(s, cad, scanKey, scanFileName = "") {
       if (!s?.id || !cad?.key) return 0;
       const cachedVa = typeof cachedViewAlignmentFor === "function"
         ? cachedViewAlignmentFor(s.id, cad.key, scanKey || "")
@@ -2437,8 +2483,10 @@ import { createStudioShell } from "./studio_shell.js";
       const job = lastDisplayedCadJob?.scan_id === s.id ? lastDisplayedCadJob : null;
       const dev = (job && job.id === cad.jobId ? job.deviation : null)
         || (s?.cad_rebuild?.job_id === cad.jobId ? s.cad_rebuild?.deviation : null);
-      const devVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
-      return Math.max(Number(cachedVa?.alignment_version || 0), Number(devVa?.alignment_version || 0));
+      const rawDevVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
+      const devVa = isViewAlignmentUsableForScan(rawDevVa, scanFileName) ? rawDevVa : null;
+      const validCached = isViewAlignmentUsableForScan(cachedVa, scanFileName) ? cachedVa : null;
+      return Math.max(Number(validCached?.alignment_version || 0), Number(devVa?.alignment_version || 0));
     }
 
     function syncCadViewportFromSession(s, force = false) {
@@ -2453,13 +2501,14 @@ import { createStudioShell } from "./studio_shell.js";
       if (!force && activeTab !== "cad-agent" && !cadViewport.hasMesh()) return;
       const scan = scanModel(s);
       const scanKeyBase = scan?.key || scan?.url || "";
-      if (scan && (cad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, cad, scanKeyBase) < 2)) {
-        ensureCadViewAlignment(s, cad, scanKeyBase);
+      const scanFileName = scanBasename(scan);
+      if (scan && (cad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, cad, scanKeyBase, scanFileName) < 2)) {
+        ensureCadViewAlignment(s, cad, scanKeyBase, scanFileName);
       }
-      const hasMesh = cadViewport.hasMesh();
+      const hasMesh = Boolean(cadViewport.hasFramedModel?.() ?? cadViewport.hasMesh());
       const scanToCad = cad.scanToCadColMajor || null;
       const alignedPair = Boolean(cad.alignedPair && scanToCad);
-      const keepCamera = Boolean(hasMesh && cad.keepCamera);
+      const keepCamera = Boolean(hasMesh && (cad.keepCamera || viewerModelMode !== "scan"));
       const keepAngle = Boolean(hasMesh && cad.keepAngle);
       const activeScan = viewerModelMode === "scan" ? scan : null;
       document.getElementById("cadViewerDimsHud").textContent = (activeScan || cad).label;
@@ -3178,11 +3227,18 @@ import { createStudioShell } from "./studio_shell.js";
       renderDevices(s.connected_devices || [], { liveView: s.live_view });
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
+      pendingAlignmentCameraSync = null;
       syncScanViewportRigOverlay(s.rig, s.auto_scan);
       const preCad = currentCadModel(s);
       const preScan = scanModel(s);
-      if (preCad && preScan && (preCad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, preCad, preScan.key || preScan.url || "") < 2)) {
-        ensureCadViewAlignment(s, preCad, preScan.key || preScan.url || "");
+      const preScanFile = scanBasename(preScan);
+      if (preCad && preScan) {
+        if (preCad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, preCad, preScan.key || preScan.url || "", preScanFile) < 2) {
+          ensureCadViewAlignment(s, preCad, preScan.key || preScan.url || "", preScanFile);
+        }
+        if (typeof refreshCadHeatmapAvailability === "function") {
+          refreshCadHeatmapAvailability({ id: preCad.jobId });
+        }
       }
       if (switchedSession && Array.isArray(s.frames) && s.frames.length > 0 && !scanModel(s)) {
         const radiusMm = resolveRigVisualDimensions(s.mat_preset, (s.rig || lastRigSnapshot)?.rig_profile).armRadiusMm;
@@ -15817,13 +15873,18 @@ import { createStudioShell } from "./studio_shell.js";
       const exactKey = cadViewAlignmentCacheKey(currentSession.id, cad.key, scanKeyBase);
       cadViewAlignmentCache.set(exactKey, va);
       if (scanKeyBase) cadViewAlignmentCache.set(cadViewAlignmentCacheKey(currentSession.id, cad.key, ""), va);
+      applyPendingAlignmentCameraSync();
     }
 
     async function refreshCadHeatmapAvailability(job) {
       const btn = document.getElementById("btnCadHeatmapToggle");
       if (!btn || !currentSession?.id) return;
       const jobId = job?.id || activeCadJobId || "";
-      const q = jobId ? `?cad_job_id=${encodeURIComponent(jobId)}` : "";
+      const scanFileName = scanBasename(scanModel(currentSession));
+      const qParts = [];
+      if (jobId) qParts.push(`cad_job_id=${encodeURIComponent(jobId)}`);
+      if (scanFileName) qParts.push(`scan_file=${encodeURIComponent(scanFileName)}`);
+      const q = qParts.length ? `?${qParts.join("&")}` : "";
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/cad-deviation-mesh${q}`);
         if (!res.ok) return;
@@ -16773,23 +16834,32 @@ import { createStudioShell } from "./studio_shell.js";
         switchTab: (tab, opts) => switchTab(tab, opts),
         showToast,
         syncLayerCameraAngle: ({ fromLayer, toLayer }) => {
+          pendingAlignmentCameraSync = null;
           const fromVp = fromLayer === "raw" ? scanViewport : cadViewport;
           const toVp = toLayer === "raw" ? scanViewport : cadViewport;
           const viewState = fromVp?.getViewSyncState?.();
           if (viewState?.dirStl) {
             const cad = currentSession ? currentCadModel(currentSession) : null;
             const scan = currentSession ? scanModel(currentSession) : null;
-            if (cad && scan && !cad.scanToCadColMajor) {
-              ensureCadViewAlignment(currentSession, cad, scan.key || scan.url || "");
+            const scanFileName = scanBasename(scan);
+            if (cad && scan && (cad.needsViewAlignmentFetch || !cad.scanToCadColMajor)) {
+              ensureCadViewAlignment(currentSession, cad, scan.key || scan.url || "", scanFileName);
+              pendingAlignmentCameraSync = {
+                sessionId: currentSession.id,
+                cadKey: cad.key,
+                fromLayer,
+                toLayer,
+                viewState,
+              };
             }
             const dir = fromLayer === "raw" ? "scan_to_cad" : "cad_to_scan";
-            const nextDirStl = transformViewDirectionBetweenSpaces(
-              viewState.dirStl,
+            const nextPose = transformViewSyncStateBetweenSpaces(
+              viewState,
               cad?.scanToCadColMajor || null,
-              dir
+              { direction: dir, alignedPair: Boolean(cad?.alignedPair) }
             );
-            if (nextDirStl) {
-              toVp?.syncViewDirectionStl?.(nextDirStl, viewState.relDist);
+            if (nextPose) {
+              toVp?.syncViewPoseState?.(nextPose);
             }
           }
           if (toLayer === "cad" && currentSession && !cadViewport.hasMesh()) {

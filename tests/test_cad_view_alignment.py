@@ -324,3 +324,50 @@ def test_session_cad_view_alignment_invalidates_stale_v1_cache(
     r2 = client.get(f"/api/sessions/{sid}/cad-view-alignment")
     assert r2.status_code == 200
     assert calls == 1
+
+
+def test_cad_view_alignment_honors_explicit_scan_file_and_rejects_canonical(tmp_path, monkeypatch):
+    """Explicit scan_file selects the exact displayed raw scan STL and rejects scan_canonical.stl / traversal."""
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    client = TestClient(server.app)
+
+    sid = client.post("/api/sessions", json={"name": "Explicit Scan"}).json()["id"]
+    out_dir = scans_dir / sid / "output"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cad = _make_asymmetric_taillight_mesh()
+    ang = math.radians(16.5)
+    tf = np.array(
+        [
+            [math.cos(ang), -math.sin(ang), 0.0, 6.0],
+            [math.sin(ang), math.cos(ang), 0.0, -5.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+    cal = cad.copy()
+    cal.apply_transform(tf)
+
+    # Both print_ready_cad_mm.stl and calibrated_part_mm.stl exist; scan_file=calibrated_part_mm.stl must win
+    cad.export(str(out_dir / "rebuilt_cad_mm.stl"))
+    cad.export(str(out_dir / "print_ready_cad_mm.stl"))
+    cal.export(str(out_dir / "calibrated_part_mm.stl"))
+
+    r = client.get(
+        f"/api/sessions/{sid}/cad-view-alignment",
+        params={"scan_file": "calibrated_part_mm.stl"},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["available"] is True
+    assert body["view_alignment"]["scan_file"] == "calibrated_part_mm.stl"
+    R = np.asarray(body["view_alignment"]["scan_to_cad_rotation"], dtype=np.float64)[:3, :3]
+    yaw_deg = math.degrees(math.atan2(R[1, 0], R[0, 0]))
+    assert abs(abs(yaw_deg) - 16.5) < 1.5
+
+    for bad_sf in ("scan_canonical.stl", "../secret.stl", "a/b.stl", "bad\\file.stl"):
+        r_bad = client.get(f"/api/sessions/{sid}/cad-view-alignment", params={"scan_file": bad_sf})
+        assert r_bad.status_code == 400, f"expected 400 for scan_file={bad_sf!r}, got {r_bad.status_code}"

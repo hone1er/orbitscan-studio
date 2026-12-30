@@ -23,7 +23,10 @@ import {
   computeFrustumOrbitPosition,
   computeViewportViewVectorStl,
   transformViewDirectionBetweenSpaces,
+  transformViewSyncStateBetweenSpaces,
   computeCameraPoseFromStlDirection,
+  computeCameraPoseFromSyncState,
+  isViewAlignmentUsableForScan,
   shouldShowRigCameraIndicator,
 } from "../../frontend/assets/js/viewport3d.js";
 
@@ -1018,6 +1021,180 @@ describe("Raw Scan <-> Rebuilt CAD cross-viewport angle sync", () => {
     const readBack = computeViewportViewVectorStl(pose.position, pose.target, MAT_WORLD_TO_VIEW);
     for (let i = 0; i < 3; i += 1) {
       assert.ok(Math.abs(readBack.view_dir_stl[i] - cadDir[i]) < 1e-5);
+    }
+  });
+
+  it("rejects scan_canonical.stl dev.view_alignment and prefers cachedVa when alignment_version ties (v2 vs v2)", () => {
+    const parseRigid4x4 = (m) => (Array.isArray(m) && m.length === 4 ? m : null);
+    const invertRigid4x4 = (m) => m;
+    const rowMajorToColMajor = (m) => {
+      const out = [];
+      for (let c = 0; c < 4; c += 1) for (let r = 0; r < 4; r += 1) out.push(m[r][c]);
+      return out;
+    };
+    const eye = [
+      [1, 0, 0, 0],
+      [0, 1, 0, 0],
+      [0, 0, 1, 0],
+      [0, 0, 0, 1],
+    ];
+    const ang = (-16.31 * Math.PI) / 180;
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const trueRigid = [
+      [c, -s, 0, 7.56],
+      [s, c, 0, -6.43],
+      [0, 0, 1, 0.36],
+      [0, 0, 0, 1],
+    ];
+
+    assert.equal(isViewAlignmentUsableForScan({ scan_file: "scan_canonical.stl" }, "calibrated_part_mm.stl"), false);
+    assert.equal(isViewAlignmentUsableForScan({ scan_file: "calibrated_part_mm.stl" }, "calibrated_part_mm.stl"), true);
+
+    // Without cachedVa: scan_canonical.stl devVa AND its cad_to_scan_transform must be rejected and trigger fetch
+    const devCanonical = {
+      grade: "PASS",
+      scan_path: "/tmp/work/scan_canonical.stl",
+      cad_to_scan_transform: eye,
+      view_alignment: {
+        alignment_version: 2,
+        same_scale: true,
+        scan_file: "scan_canonical.stl",
+        scan_to_cad_rotation: eye,
+        scan_to_cad_rigid: eye,
+      },
+    };
+    const beforeFetch = computeCadModelAlignment(
+      devCanonical,
+      null,
+      { parseRigid4x4, invertRigid4x4, rowMajorToColMajor },
+      { scanFileName: "calibrated_part_mm.stl" }
+    );
+    assert.equal(beforeFetch.scanToCadColMajor, null);
+    assert.equal(beforeFetch.needsViewAlignmentFetch, true);
+
+    // Once cachedVa (v2) arrives for calibrated_part_mm.stl, it MUST beat devVa (also v2!)
+    const cachedTrue = {
+      alignment_version: 2,
+      same_scale: true,
+      scan_file: "calibrated_part_mm.stl",
+      scan_to_cad_rotation: trueRigid,
+      scan_to_cad_rigid: trueRigid,
+    };
+    const afterFetch = computeCadModelAlignment(
+      devCanonical,
+      cachedTrue,
+      { parseRigid4x4, invertRigid4x4, rowMajorToColMajor },
+      { scanFileName: "calibrated_part_mm.stl" }
+    );
+    assert.deepEqual(afterFetch.scanToCadColMajor, rowMajorToColMajor(trueRigid));
+    assert.equal(afterFetch.alignedPair, true);
+    assert.equal(afterFetch.needsViewAlignmentFetch, false);
+  });
+
+  it("preserves exact camera-space projection across Top, Bottom, Front, Side, and panned oblique views for rigid pairs", () => {
+    // Realistic -16.3° yaw + translation rigid scan->CAD transform (Test part geometry)
+    const ang = (-16.31 * Math.PI) / 180;
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    // Column-major 4x4: p_cad = R * p_scan + t
+    const scanToCad = [
+      c, s, 0, 0,
+      -s, c, 0, 0,
+      0, 0, 1, 0,
+      7.56, -6.43, 0.36, 1,
+    ];
+    const stlToViewScan = [
+      1, 0, 0, 0,
+      0, 0, -1, 0,
+      0, 1, 0, 0,
+      15.36, 0, -1.01, 1,
+    ];
+    const stlToViewCad = [
+      1, 0, 0, 0,
+      0, 0, -1, 0,
+      0, 1, 0, 0,
+      -0.55, 0, 0.45, 1,
+    ];
+    const applyM = (m, p) => [
+      m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+      m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+      m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ];
+    const invM = (m, p) => {
+      const dx = p[0] - m[12];
+      const dy = p[1] - m[13];
+      const dz = p[2] - m[14];
+      return [
+        m[0] * dx + m[1] * dy + m[2] * dz,
+        m[4] * dx + m[5] * dy + m[6] * dz,
+        m[8] * dx + m[9] * dy + m[10] * dz,
+      ];
+    };
+    const cross = (a, b) => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const norm = (v) => {
+      const l = Math.hypot(v[0], v[1], v[2]) || 1;
+      return [v[0] / l, v[1] / l, v[2] / l];
+    };
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const lookBasis = (pos, tgt) => {
+      const z = norm([pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]]);
+      const x = norm(cross([0, 1, 0], z));
+      const y = cross(z, x);
+      return { x, y, z };
+    };
+    const projectInCam = (ptView, pos, tgt) => {
+      const { x, y, z } = lookBasis(pos, tgt);
+      const d = [ptView[0] - pos[0], ptView[1] - pos[1], ptView[2] - pos[2]];
+      return [dot(d, x), dot(d, y), dot(d, z)];
+    };
+
+    // Sample asymmetric 3D feature point on scan and its aligned twin on CAD
+    const pScanStl = [82.0, -41.5, 63.0];
+    const pCadStl = applyM(scanToCad, pScanStl);
+    const pScanView = applyM(stlToViewScan, pScanStl);
+    const pCadView = applyM(stlToViewCad, pCadStl);
+
+    const testViews = [
+      { name: "Top (pole)", pos: [0, 645, 1.2], tgt: [0, 45, 0] },
+      { name: "Bottom (pole)", pos: [0, -555, 1.2], tgt: [0, 45, 0] },
+      { name: "Front", pos: [0, 45, 580], tgt: [0, 45, 0] },
+      { name: "Right", pos: [580, 45, 0], tgt: [0, 45, 0] },
+      { name: "Oblique panned", pos: [290, 260, 410], tgt: [22, 58, -14] },
+    ];
+
+    for (const tv of testViews) {
+      const { y: upView } = lookBasis(tv.pos, tv.tgt);
+      const dirView = norm([tv.pos[0] - tv.tgt[0], tv.pos[1] - tv.tgt[1], tv.pos[2] - tv.tgt[2]]);
+      const mapDirStl = (m, v) => norm([
+        m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+        m[4] * v[0] + m[5] * v[1] + m[6] * v[2],
+        m[8] * v[0] + m[9] * v[1] + m[10] * v[2],
+      ]);
+      const cadState = {
+        dirStl: mapDirStl(stlToViewCad, dirView),
+        upStl: mapDirStl(stlToViewCad, upView),
+        camPosStl: invM(stlToViewCad, tv.pos),
+        targetStl: invM(stlToViewCad, tv.tgt),
+        relDist: 2.0,
+      };
+      const syncedScan = transformViewSyncStateBetweenSpaces(cadState, scanToCad, {
+        direction: "cad_to_scan",
+        alignedPair: true,
+      });
+      const scanPose = computeCameraPoseFromSyncState(syncedScan, stlToViewScan, [311.5, 190.9, 90.7]);
+      const projCad = projectInCam(pCadView, tv.pos, tv.tgt);
+      const projScan = projectInCam(pScanView, scanPose.position, scanPose.target);
+      for (let k = 0; k < 3; k += 1) {
+        assert.ok(
+          Math.abs(projCad[k] - projScan[k]) < 0.05,
+          `${tv.name} axis ${k} mismatch: cad=${projCad[k]} scan=${projScan[k]}`
+        );
+      }
     }
   });
 });

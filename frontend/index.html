@@ -2980,12 +2980,12 @@
     /* Interactive 3D ViewCube orientation gizmo + Home/Reset button at bottom-left of viewport */
     .viewport-viewcube {
       position: absolute;
-      left: 8px;
-      bottom: 26px;
+      left: 12px;
+      bottom: 52px;
       z-index: 6;
       display: flex;
       align-items: flex-end;
-      gap: 2px;
+      gap: 4px;
       pointer-events: none;
       user-select: none;
       -webkit-user-select: none;
@@ -3006,7 +3006,8 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     .viewport-viewcube-svg .viewcube-axis {
-      pointer-events: none;
+      pointer-events: auto;
+      cursor: pointer;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     .viewport-viewcube-home {
@@ -3015,7 +3016,7 @@
       height: 28px;
       min-height: 28px;
       padding: 0;
-      margin-bottom: 8px;
+      margin-bottom: 10px;
       border-radius: 999px;
       display: inline-flex;
       align-items: center;
@@ -3031,6 +3032,14 @@
       background: rgba(30, 41, 59, 0.95);
       border-color: rgba(34, 211, 238, 0.65);
       color: #f8fafc;
+    }
+    @media (max-width: 640px) {
+      .viewport-viewcube {
+        left: 6px;
+        bottom: 48px;
+        transform: scale(0.8);
+        transform-origin: bottom left;
+      }
     }
     .studio-phone-pip-stage .studio-3d-pin .studio-pin-note-preview { display: none; }
     .studio-phone-pip.is-swapped .studio-phone-pip-meta { visibility: hidden; } /* it is about the phone, not the 3D view */

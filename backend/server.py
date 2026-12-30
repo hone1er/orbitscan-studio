@@ -4364,6 +4364,7 @@ def _resolve_cad_view_alignment_paths(
     *,
     cad_job_id: Optional[str] = None,
     cad_file: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> tuple[Optional[Path], Optional[Path]]:
     """Resolve active displayed scan STL and CAD STL inside `sdir` with strict containment checks."""
     clean_job_id: Optional[str] = None
@@ -4392,11 +4393,30 @@ def _resolve_cad_view_alignment_paths(
             raise HTTPException(status_code=400, detail="Invalid cad_file")
         clean_cad_file = raw_cf
 
+    clean_scan_file: Optional[str] = None
+    if scan_file is not None and str(scan_file).strip():
+        raw_sf = str(scan_file).strip()
+        if (
+            ".." in raw_sf
+            or "/" in raw_sf
+            or "\\" in raw_sf
+            or "\x00" in raw_sf
+            or raw_sf.lower() == "scan_canonical.stl"
+            or not _SAFE_CAD_STL_FILE_RE.fullmatch(raw_sf)
+        ):
+            raise HTTPException(status_code=400, detail="Invalid scan_file")
+        clean_scan_file = raw_sf
+
     out_dir = ensure_within_dir(SCANS_DIR, sdir / "output")
-    picked_scan = pick_part_model(out_dir, include_cad=False, include_edit=True)
     scan_path: Optional[Path] = None
-    if picked_scan is not None and picked_scan.path.is_file():
-        scan_path = ensure_within_dir(out_dir, picked_scan.path)
+    if clean_scan_file is not None:
+        explicit_scan = ensure_within_dir(out_dir, out_dir / clean_scan_file)
+        if explicit_scan.is_file():
+            scan_path = explicit_scan
+    if scan_path is None:
+        picked_scan = pick_part_model(out_dir, include_cad=False, include_edit=True)
+        if picked_scan is not None and picked_scan.path.is_file():
+            scan_path = ensure_within_dir(out_dir, picked_scan.path)
 
     cad_rb = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
     rb_job_raw = str(cad_rb.get("job_id") or "").strip()
@@ -4446,12 +4466,13 @@ async def get_session_cad_view_alignment(
     session_id: str,
     cad_job_id: Optional[str] = None,
     cad_file: Optional[str] = None,
+    scan_file: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Return scale-invariant scan-to-CAD viewer alignment (cached by file mtime+size)."""
     data = _load_session(session_id)
     sdir = _session_dir(session_id)
     scan_path, cad_path = _resolve_cad_view_alignment_paths(
-        sdir, data, cad_job_id=cad_job_id, cad_file=cad_file
+        sdir, data, cad_job_id=cad_job_id, cad_file=cad_file, scan_file=scan_file
     )
     if scan_path is None or cad_path is None or not scan_path.is_file() or not cad_path.is_file():
         return {"ok": True, "available": False}

@@ -22,9 +22,9 @@ export const VIEWCUBE_FACES = Object.freeze([
 
 /** STL XYZ axes in Three.js Y-up view space anchored at the bottom-left-front cube corner (-1, -1, +1). */
 export const VIEWCUBE_AXES = Object.freeze([
-  { key: "x", label: "X", dir: [1, 0, 0], color: "#d97c7c" },
-  { key: "y", label: "Y", dir: [0, 0, -1], color: "#7ab87a" },
-  { key: "z", label: "Z", dir: [0, 1, 0], color: "#818cf8" },
+  { key: "x", label: "X", faceKey: "right", dir: [1, 0, 0], color: "#d97c7c" },
+  { key: "y", label: "Y", faceKey: "back", dir: [0, 0, -1], color: "#7ab87a" },
+  { key: "z", label: "Z", faceKey: "top", dir: [0, 1, 0], color: "#818cf8" },
 ]);
 
 /** Rotate 3D vector v by the inverse of unit quaternion q = [x, y, z, w]. */
@@ -207,6 +207,10 @@ export function createViewCubeWidget({
   container.appendChild(wrap);
 
   let lastQuat = [0, 0, 0, 1];
+  let lastPaintedQuat = null;
+  let lastFacesOrderSig = "";
+  let lastBackAxesSig = "";
+  let lastFrontAxesSig = "";
   let hoveredFace = null;
 
   // Pre-build reusable face groups & axis groups so update() never allocates DOM nodes per frame
@@ -230,12 +234,12 @@ export function createViewCubeWidget({
 
     g.addEventListener("pointerenter", () => {
       hoveredFace = face.key;
-      paint();
+      paint({ force: true });
     });
     g.addEventListener("pointerleave", () => {
       if (hoveredFace === face.key) {
         hoveredFace = null;
-        paint();
+        paint({ force: true });
       }
     });
     g.addEventListener("pointerdown", (ev) => ev.stopPropagation());
@@ -248,8 +252,18 @@ export function createViewCubeWidget({
 
   const axisNodes = new Map();
   for (const ax of VIEWCUBE_AXES) {
-    const g = svgEl(doc, "g", { class: "viewcube-axis" });
-    const line = svgEl(doc, "line", { stroke: ax.color, "stroke-width": "1.6", "stroke-linecap": "round" });
+    const g = svgEl(doc, "g", {
+      class: "viewcube-axis",
+      "data-axis": ax.key,
+      "data-testid": `${testIdPrefix}-axis-${ax.key}`,
+    });
+    const title = doc.createElementNS(SVG_NS, "title");
+    title.textContent = `${ax.label} axis (${ax.faceKey} view)`;
+    const hitDot = svgEl(doc, "circle", {
+      r: "8",
+      fill: "transparent",
+    });
+    const line = svgEl(doc, "line", { stroke: ax.color, "stroke-width": "1.6", "stroke-linecap": "round", "pointer-events": "none" });
     const head = svgEl(doc, "polygon", { fill: ax.color });
     const text = svgEl(doc, "text", {
       fill: ax.color,
@@ -259,8 +273,13 @@ export function createViewCubeWidget({
       "dominant-baseline": "central",
     });
     text.textContent = ax.label;
-    g.append(line, head, text);
-    axisNodes.set(ax.key, { g, line, head, text });
+    g.append(title, hitDot, line, head, text);
+    g.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    g.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      onSelectFace(ax.faceKey);
+    });
+    axisNodes.set(ax.key, { g, hitDot, line, head, text });
   }
 
   function clearChildren(node) {
@@ -286,6 +305,8 @@ export function createViewCubeWidget({
     const headLen = Math.min(6, len * 0.35);
     const headW = 2.8;
 
+    nodes.hitDot.setAttribute("cx", (x1 + ux * 4.5).toFixed(1));
+    nodes.hitDot.setAttribute("cy", (y1 + uy * 4.5).toFixed(1));
     nodes.line.setAttribute("x1", ox.toFixed(1));
     nodes.line.setAttribute("y1", oy.toFixed(1));
     nodes.line.setAttribute("x2", (x1 - ux * headLen * 0.65).toFixed(1));
@@ -301,7 +322,19 @@ export function createViewCubeWidget({
     return nodes.g;
   }
 
-  function paint() {
+  function paint({ force = false } = {}) {
+    if (
+      !force
+      && lastPaintedQuat
+      && Math.abs(lastQuat[0] - lastPaintedQuat[0]) < 1e-5
+      && Math.abs(lastQuat[1] - lastPaintedQuat[1]) < 1e-5
+      && Math.abs(lastQuat[2] - lastPaintedQuat[2]) < 1e-5
+      && Math.abs(lastQuat[3] - lastPaintedQuat[3]) < 1e-5
+    ) {
+      return;
+    }
+    lastPaintedQuat = [...lastQuat];
+
     const originRot = rotateVecByInvQuat(AXIS_ORIGIN, lastQuat);
     const ox = CENTER_X + originRot[0] * SCALE;
     const oy = CENTER_Y - originRot[1] * SCALE;
@@ -322,16 +355,28 @@ export function createViewCubeWidget({
     });
     axesProj.sort((a, b) => a.depth - b.depth);
 
-    clearChildren(backAxesGroup);
-    clearChildren(facesGroup);
-    clearChildren(frontAxesGroup);
-
+    const backAxes = [];
+    const frontAxes = [];
     for (const ax of axesProj) {
-      const g = updateAxisNode(ax, ox, oy, ax.x1, ax.y1);
-      if (ax.depth < 0) backAxesGroup.appendChild(g);
+      updateAxisNode(ax, ox, oy, ax.x1, ax.y1);
+      if (ax.depth < 0) backAxes.push(ax.key);
+      else frontAxes.push(ax.key);
+    }
+    const backSig = backAxes.join(",");
+    if (backSig !== lastBackAxesSig) {
+      clearChildren(backAxesGroup);
+      for (const k of backAxes) backAxesGroup.appendChild(axisNodes.get(k).g);
+      lastBackAxesSig = backSig;
     }
 
     const projectedFaces = projectViewCubeFaces(lastQuat, { centerX: CENTER_X, centerY: CENTER_Y, scale: SCALE });
+    const facesSig = projectedFaces.map((f) => f.key).join(",");
+    if (facesSig !== lastFacesOrderSig) {
+      clearChildren(facesGroup);
+      for (const face of projectedFaces) facesGroup.appendChild(faceNodes.get(face.key).g);
+      lastFacesOrderSig = facesSig;
+    }
+
     for (const face of projectedFaces) {
       const nodes = faceNodes.get(face.key);
       const isHover = face.key === hoveredFace;
@@ -362,13 +407,13 @@ export function createViewCubeWidget({
       } else {
         nodes.label.setAttribute("visibility", "hidden");
       }
-      facesGroup.appendChild(nodes.g);
     }
 
-    for (const ax of axesProj) {
-      if (ax.depth >= 0) {
-        frontAxesGroup.appendChild(axisNodes.get(ax.key).g);
-      }
+    const frontSig = frontAxes.join(",");
+    if (frontSig !== lastFrontAxesSig) {
+      clearChildren(frontAxesGroup);
+      for (const k of frontAxes) frontAxesGroup.appendChild(axisNodes.get(k).g);
+      lastFrontAxesSig = frontSig;
     }
   }
 

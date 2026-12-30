@@ -408,6 +408,156 @@ export function computeCameraPoseFromStlDirection(dirStl, stlToView = MAT_WORLD_
   };
 }
 
+function applyRigid4x4Point(m, p, inverse = false) {
+  if (!inverse) {
+    return [
+      m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+      m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+      m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ];
+  }
+  const dx = p[0] - m[12];
+  const dy = p[1] - m[13];
+  const dz = p[2] - m[14];
+  return [
+    m[0] * dx + m[1] * dy + m[2] * dz,
+    m[4] * dx + m[5] * dy + m[6] * dz,
+    m[8] * dx + m[9] * dy + m[10] * dz,
+  ];
+}
+
+/**
+ * Transform a full viewport camera sync state (`camPosStl`, `targetStl`, `dirStl`, `upStl`, `relDist`)
+ * between Raw Scan and Rebuilt CAD STL coordinate spaces.
+ * When `alignedPair` is true (same-scale rigid SE(3)), transforms both 3D camera/target points and
+ * basis vectors so switching tabs keeps exact framing, pan, zoom, angle, and top/bottom roll.
+ */
+export function transformViewSyncStateBetweenSpaces(
+  state,
+  scanToCadColMajor = null,
+  { direction = "scan_to_cad", alignedPair = false } = {}
+) {
+  if (!state || !Array.isArray(state.dirStl) || state.dirStl.length < 3) return null;
+  const nextDir = transformViewDirectionBetweenSpaces(state.dirStl, scanToCadColMajor, direction);
+  if (!nextDir) return null;
+  const nextUp = Array.isArray(state.upStl) && state.upStl.length >= 3
+    ? transformViewDirectionBetweenSpaces(state.upStl, scanToCadColMajor, direction)
+    : null;
+
+  const hasTf = (Array.isArray(scanToCadColMajor) || ArrayBuffer.isView(scanToCadColMajor))
+    && scanToCadColMajor.length === 16;
+  const inv = direction === "cad_to_scan";
+  const canUseRigidPoints = Boolean(
+    alignedPair
+    && hasTf
+    && Array.isArray(state.camPosStl) && state.camPosStl.length >= 3
+    && Array.isArray(state.targetStl) && state.targetStl.length >= 3
+    && state.camPosStl.every(Number.isFinite)
+    && state.targetStl.every(Number.isFinite)
+  );
+
+  if (canUseRigidPoints) {
+    return {
+      dirStl: nextDir,
+      upStl: nextUp,
+      camPosStl: applyRigid4x4Point(scanToCadColMajor, state.camPosStl, inv),
+      targetStl: applyRigid4x4Point(scanToCadColMajor, state.targetStl, inv),
+      relDist: state.relDist,
+      useRigidPoints: true,
+    };
+  }
+  return {
+    dirStl: nextDir,
+    upStl: nextUp,
+    camPosStl: null,
+    targetStl: null,
+    relDist: state.relDist,
+    useRigidPoints: false,
+  };
+}
+
+/**
+ * Compute Three.js Y-up camera position & orbit target from a synced STL camera state.
+ * Preserves exact azimuth/roll even at straight Top / Bottom poles using `upStl`,
+ * and uses exact rigid point mapping (`camPosStl`, `targetStl`) for same-scale aligned pairs.
+ */
+export function computeCameraPoseFromSyncState(syncedState, stlToView = MAT_WORLD_TO_VIEW, size = [80, 80, 80]) {
+  if (!syncedState || !Array.isArray(syncedState.dirStl) || syncedState.dirStl.length < 3) return null;
+  const m = (Array.isArray(stlToView) || ArrayBuffer.isView(stlToView)) && stlToView.length === 16
+    ? stlToView
+    : MAT_WORLD_TO_VIEW;
+
+  const mapVec = (v) => {
+    const vx = m[0] * v[0] + m[4] * v[1] + m[8] * v[2];
+    const vy = m[1] * v[0] + m[5] * v[1] + m[9] * v[2];
+    const vz = m[2] * v[0] + m[6] * v[1] + m[10] * v[2];
+    const len = Math.hypot(vx, vy, vz);
+    if (!Number.isFinite(len) || len < 1e-6) return null;
+    return [vx / len, vy / len, vz / len];
+  };
+
+  let dirView = mapVec(syncedState.dirStl);
+  if (!dirView) return null;
+
+  // Near Top or Bottom poles, preserve exact 360° screen roll/azimuth from transformed camera screen-up vector
+  const horizLen = Math.hypot(dirView[0], dirView[2]);
+  if (horizLen < 0.015 && Array.isArray(syncedState.upStl) && syncedState.upStl.length >= 3) {
+    const upView = mapVec(syncedState.upStl);
+    if (upView) {
+      const sign = dirView[1] >= 0 ? -1 : 1;
+      const hx = sign * upView[0];
+      const hz = sign * upView[2];
+      const hNorm = Math.hypot(hx, hz);
+      if (hNorm > 1e-4) {
+        const eps = Math.max(horizLen, 0.002);
+        const rx = (hx / hNorm) * eps;
+        const ry = dirView[1] >= 0 ? Math.sqrt(Math.max(0, 1 - eps * eps)) : -Math.sqrt(Math.max(0, 1 - eps * eps));
+        const rz = (hz / hNorm) * eps;
+        dirView = [rx, ry, rz];
+      }
+    }
+  }
+
+  if (
+    syncedState.useRigidPoints
+    && Array.isArray(syncedState.camPosStl) && syncedState.camPosStl.length >= 3
+    && Array.isArray(syncedState.targetStl) && syncedState.targetStl.length >= 3
+  ) {
+    const target = applyRigid4x4Point(m, syncedState.targetStl, false);
+    const rawPos = applyRigid4x4Point(m, syncedState.camPosStl, false);
+    const dist = Math.max(
+      Math.hypot(rawPos[0] - target[0], rawPos[1] - target[1], rawPos[2] - target[2]),
+      10
+    );
+    return {
+      position: [
+        target[0] + dirView[0] * dist,
+        target[1] + dirView[1] * dist,
+        target[2] + dirView[2] * dist,
+      ],
+      target,
+    };
+  }
+
+  const s0 = Math.max(0, Number(size?.[0]) || 0);
+  const s1 = Math.max(0, Number(size?.[1]) || 0);
+  const s2 = Math.max(0, Number(size?.[2]) || 0);
+  const maxDim = Math.max(s0, s1, s2, 30);
+  const clampedRel = Number.isFinite(Number(syncedState.relDist))
+    ? Math.max(0.6, Math.min(8, Number(syncedState.relDist)))
+    : 2.0;
+  const dist = Math.max(maxDim * clampedRel, 45);
+  const target = [0, s2 * 0.45, 0];
+  return {
+    position: [
+      target[0] + dirView[0] * dist,
+      target[1] + dirView[1] * dist,
+      target[2] + dirView[2] * dist,
+    ],
+    target,
+  };
+}
+
 /**
  * Decide whether the rig's phone camera head + elevation angle arc should be shown.
  * Hides them once the scan mesh is complete unless the rig is actively scanning, moving, or under AI control.
@@ -1535,18 +1685,46 @@ export function cachedViewAlignmentFor(sessionId, cadKey, scanKey) {
 }
 
 /**
- * Pure alignment decision for CAD vs Raw Scan switching:
- * - Prefers `view_alignment` (`same_scale: true` -> rigid + alignedPair + keepCamera;
- *   `same_scale: false` -> pure SO(3) rotation + keepAngle).
- * - Ignores crooked legacy `grade === "FAIL"` `cad_to_scan_transform`.
+ * Return true when a `view_alignment` payload applies to the raw scan STL displayed in the viewer.
+ * Rejects `scan_canonical.stl` (an internal rotated CAD-agent working copy never displayed in the browser).
  */
-export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
+export function isViewAlignmentUsableForScan(va, expectedScanFile = "") {
+  if (!va || typeof va !== "object") return false;
+  const sf = String(va.scan_file || "").trim().toLowerCase();
+  if (sf === "scan_canonical.stl") return false;
+  const exp = String(expectedScanFile || "").trim().toLowerCase();
+  if (exp && sf && sf !== exp) {
+    // Allow legacy cached print_ready_cad_mm/calibrated_part_mm pair only if not explicitly canonical
+    const sameRawFamily = new Set(["calibrated_part_mm.stl", "print_ready_cad_mm.stl"]);
+    if (!(sameRawFamily.has(sf) && sameRawFamily.has(exp))) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure alignment decision for CAD vs Raw Scan switching:
+ * - Never trusts `scan_canonical.stl` alignment (which is already rotated into CAD space).
+ * - Prefers live `/cad-view-alignment` / `/cad-deviation-mesh` `cachedVa` whenever `cachedVer >= devVer`
+ *   or when `devVa` does not match the displayed raw scan file.
+ * - Ignores crooked legacy `grade === "FAIL"` `cad_to_scan_transform` and canonical-space transforms.
+ */
+export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps, { scanFileName = "" } = {}) {
   const { parseRigid4x4, invertRigid4x4, rowMajorToColMajor } = matrixOps;
   const dev = deviationObj && typeof deviationObj === "object" ? deviationObj : null;
-  const devVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
+  const rawDevVa = dev?.view_alignment && typeof dev.view_alignment === "object" ? dev.view_alignment : null;
+  const devUsedCanonical =
+    String(rawDevVa?.scan_file || "").trim().toLowerCase() === "scan_canonical.stl"
+    || String(dev?.scan_path || "").trim().toLowerCase().endsWith("scan_canonical.stl");
+  const devVa = isViewAlignmentUsableForScan(rawDevVa, scanFileName) ? rawDevVa : null;
+  const usableCachedVa = isViewAlignmentUsableForScan(cachedVa, scanFileName)
+    ? cachedVa
+    : (isViewAlignmentUsableForScan(cachedVa, "") ? cachedVa : null);
+
   const devVer = Number(devVa?.alignment_version || 0);
-  const cachedVer = Number(cachedVa?.alignment_version || 0);
-  const viewAlignment = (cachedVa && (!devVa || cachedVer > devVer)) ? cachedVa : (devVa || cachedVa || null);
+  const cachedVer = Number(usableCachedVa?.alignment_version || 0);
+  const viewAlignment = (usableCachedVa && (!devVa || cachedVer >= devVer))
+    ? usableCachedVa
+    : (devVa || usableCachedVa || null);
 
   const rigidFromVa = viewAlignment?.same_scale ? parseRigid4x4(viewAlignment.scan_to_cad_rigid) : null;
   const rotFromVa = viewAlignment ? parseRigid4x4(viewAlignment.scan_to_cad_rotation) : null;
@@ -1569,14 +1747,16 @@ export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
     };
   }
   const gradeUpper = String(dev?.grade || "").trim().toUpperCase();
-  const parsedLegacy = gradeUpper !== "FAIL" ? parseRigid4x4(dev?.cad_to_scan_transform) : null;
+  const parsedLegacy = !devUsedCanonical && gradeUpper !== "FAIL"
+    ? parseRigid4x4(dev?.cad_to_scan_transform)
+    : null;
   if (parsedLegacy) {
     return {
       scanToCadColMajor: rowMajorToColMajor(invertRigid4x4(parsedLegacy)),
       alignedPair: true,
       keepCamera: true,
       keepAngle: false,
-      needsViewAlignmentFetch: !viewAlignment,
+      needsViewAlignmentFetch: !usableCachedVa,
     };
   }
   return {
@@ -1584,7 +1764,7 @@ export function computeCadModelAlignment(deviationObj, cachedVa, matrixOps) {
     alignedPair: false,
     keepCamera: false,
     keepAngle: true,
-    needsViewAlignmentFetch: !viewAlignment,
+    needsViewAlignmentFetch: !usableCachedVa,
   };
 }
 
@@ -1611,6 +1791,7 @@ export function createOrbit3DViewport({
   onHeatmapHover = null,
   onHeatmapPick = null,
   onFrame = null,
+  onUserOrbit = null,
   enableRigOverlay = false,
   rigPlatterOnly = false,
   enableViewCube = true,
@@ -2117,18 +2298,15 @@ export function createOrbit3DViewport({
     heatmapData = { values, meshHash };
     if ((Boolean(resetOrigin) || !hadActive) && Array.isArray(shownSize) && camera && controls) {
       const synced = pendingSyncedView
-        ? computeCameraPoseFromStlDirection(
-            pendingSyncedView.dirStl,
+        ? computeCameraPoseFromSyncState(
+            pendingSyncedView,
             stlToView || Array.from(MAT_WORLD_TO_VIEW),
-            shownSize,
-            pendingSyncedView.relDist
+            shownSize
           )
         : null;
       if (synced) {
         pendingSyncedView = null;
-        camera.position.set(...synced.position);
-        controls.target.set(...synced.target);
-        controls.update();
+        snapCameraPose(synced.position, synced.target);
       } else {
         const maxDim = Math.max(...shownSize, 30);
         camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
@@ -2390,6 +2568,10 @@ export function createOrbit3DViewport({
     camera.position.set(...DEFAULT_CAMERA_POSITION);
     controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.addEventListener?.("start", () => {
+      pendingSyncedView = null;
+      onUserOrbit?.();
+    });
 
     grid = new THREE.GridHelper(200, 20, 0x22d3ee, 0x1e293b);
     grid.renderOrder = 10; // after showChanges() has drawn its layers
@@ -2512,7 +2694,7 @@ export function createOrbit3DViewport({
           : geom.boundingBox;
         const { min, max } = box;
         const liveVisible = Boolean(liveMeshLayer?.isVisible?.());
-        const hadMesh = Boolean((activeMesh || liveVisible) && shownBox);
+        const hadMesh = Boolean((activeMesh || heatmapMesh || liveVisible || stlToView) && shownBox);
         const prevSize = shownSize;
         const boxesOverlap = Boolean(shownBox?.intersectsBox(box));
         const keepOrigin = (keepView || (keepCamera && alignedPair)) && hadMesh && boxesOverlap;
@@ -2549,18 +2731,15 @@ export function createOrbit3DViewport({
         scene.add(activeMesh);
 
         const synced = pendingSyncedView
-          ? computeCameraPoseFromStlDirection(
-              pendingSyncedView.dirStl,
+          ? computeCameraPoseFromSyncState(
+              pendingSyncedView,
               stlToView || Array.from(MAT_WORLD_TO_VIEW),
-              size,
-              pendingSyncedView.relDist
+              size
             )
           : null;
         if (synced) {
           pendingSyncedView = null;
-          camera.position.set(...synced.position);
-          controls.target.set(...synced.target);
-          controls.update();
+          snapCameraPose(synced.position, synced.target);
         } else if (reframeAngle) {
           const nextView = getReframe(
             camera.position.toArray(),
@@ -2640,20 +2819,25 @@ export function createOrbit3DViewport({
       });
   }
 
-  function resetCamera() {
+  function snapCameraPose(position, target) {
     if (!camera || !controls) return;
-    camera.position.set(...DEFAULT_CAMERA_POSITION);
-    controls.target.set(...DEFAULT_CAMERA_TARGET);
+    const prevDamp = controls.enableDamping;
+    controls.enableDamping = false;
+    camera.position.set(...position);
+    controls.target.set(...target);
     controls.update();
+    controls.enableDamping = prevDamp;
+  }
+
+  function resetCamera() {
+    snapCameraPose(DEFAULT_CAMERA_POSITION, DEFAULT_CAMERA_TARGET);
   }
 
   function frameHomeView() {
     if (!camera || !controls) return false;
     if (Array.isArray(shownSize) && shownSize.length >= 3) {
       const maxDim = Math.max(shownSize[0], shownSize[1], shownSize[2], 30);
-      camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
-      controls.target.set(0, shownSize[2] * 0.45, 0);
-      controls.update();
+      snapCameraPose([maxDim * 1.45, maxDim * 1.15, maxDim * 1.45], [0, shownSize[2] * 0.45, 0]);
       render();
       return true;
     }
@@ -2665,50 +2849,86 @@ export function createOrbit3DViewport({
   function orientToFace(faceKey, opts = {}) {
     if (!camera || !controls) return false;
     const pose = computeFaceCameraPose(faceKey, shownSize || [80, 80, 80], opts);
-    camera.position.set(...pose.position);
-    controls.target.set(...pose.target);
-    controls.update();
+    snapCameraPose(pose.position, pose.target);
     render();
     return true;
   }
 
   function getViewSyncState() {
-    if (!camera || !controls || !(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.())) {
+    if (!camera || !controls || !(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.() || (shownBox && stlToView))) {
       return null;
     }
-    const pose = computeViewportViewVectorStl(
-      camera.position.toArray(),
-      controls.target.toArray(),
-      stlToView || Array.from(MAT_WORLD_TO_VIEW)
-    );
-    if (!pose?.view_dir_stl) return null;
+    const m = stlToView || Array.from(MAT_WORLD_TO_VIEW);
     const camPos = camera.position.toArray();
     const tgtPos = controls.target.toArray();
+    const pose = computeViewportViewVectorStl(camPos, tgtPos, m);
+    if (!pose?.view_dir_stl) return null;
+
+    // Extract true camera screen-up vector in STL space so straight Top/Bottom roll is preserved
+    let upStl = null;
+    if (typeof camera.updateMatrixWorld === "function" && camera.matrixWorld?.elements?.length === 16) {
+      camera.updateMatrixWorld();
+      const e = camera.matrixWorld.elements;
+      const ux = e[4];
+      const uy = e[5];
+      const uz = e[6];
+      const uLen = Math.hypot(ux, uy, uz);
+      if (Number.isFinite(uLen) && uLen > 1e-6) {
+        const uv = [ux / uLen, uy / uLen, uz / uLen];
+        const sx = m[0] * uv[0] + m[1] * uv[1] + m[2] * uv[2];
+        const sy = m[4] * uv[0] + m[5] * uv[1] + m[6] * uv[2];
+        const sz = m[8] * uv[0] + m[9] * uv[1] + m[10] * uv[2];
+        const sLen = Math.hypot(sx, sy, sz);
+        if (Number.isFinite(sLen) && sLen > 1e-6) {
+          upStl = [sx / sLen, sy / sLen, sz / sLen];
+        }
+      }
+    }
+
     const dist = Math.hypot(camPos[0] - tgtPos[0], camPos[1] - tgtPos[1], camPos[2] - tgtPos[2]);
     const maxDim = Array.isArray(shownSize) ? Math.max(shownSize[0], shownSize[1], shownSize[2], 30) : 80;
     const relDist = Number.isFinite(dist) && maxDim > 0 ? dist / maxDim : 2.0;
-    return { dirStl: pose.view_dir_stl, relDist };
+    return {
+      dirStl: pose.view_dir_stl,
+      upStl,
+      camPosStl: applyRigid4x4Point(m, camPos, true),
+      targetStl: applyRigid4x4Point(m, tgtPos, true),
+      relDist,
+    };
+  }
+
+  function syncViewPoseState(syncedState) {
+    if (!syncedState || !Array.isArray(syncedState.dirStl) || syncedState.dirStl.length < 3) return false;
+    if (
+      camera
+      && controls
+      && (activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.() || (shownBox && stlToView))
+      && Array.isArray(shownSize)
+    ) {
+      const nextPose = computeCameraPoseFromSyncState(
+        syncedState,
+        stlToView || Array.from(MAT_WORLD_TO_VIEW),
+        shownSize
+      );
+      if (!nextPose) return false;
+      pendingSyncedView = null;
+      snapCameraPose(nextPose.position, nextPose.target);
+      render();
+      return true;
+    }
+    pendingSyncedView = {
+      ...syncedState,
+      dirStl: [...syncedState.dirStl],
+      upStl: Array.isArray(syncedState.upStl) ? [...syncedState.upStl] : null,
+      camPosStl: Array.isArray(syncedState.camPosStl) ? [...syncedState.camPosStl] : null,
+      targetStl: Array.isArray(syncedState.targetStl) ? [...syncedState.targetStl] : null,
+    };
+    return true;
   }
 
   function syncViewDirectionStl(dirStl, relDist = 2.0) {
     if (!Array.isArray(dirStl) || dirStl.length < 3) return false;
-    if (camera && controls && (activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.()) && Array.isArray(shownSize)) {
-      const nextPose = computeCameraPoseFromStlDirection(
-        dirStl,
-        stlToView || Array.from(MAT_WORLD_TO_VIEW),
-        shownSize,
-        relDist
-      );
-      if (!nextPose) return false;
-      pendingSyncedView = null;
-      camera.position.set(...nextPose.position);
-      controls.target.set(...nextPose.target);
-      controls.update();
-      render();
-      return true;
-    }
-    pendingSyncedView = { dirStl: [...dirStl], relDist };
-    return true;
+    return syncViewPoseState({ dirStl, relDist, useRigidPoints: false });
   }
 
   /**
@@ -2848,7 +3068,9 @@ export function createOrbit3DViewport({
     orientToFace,
     frameHomeView,
     getViewSyncState,
+    syncViewPoseState,
     syncViewDirectionStl,
+    hasFramedModel: () => Boolean(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.() || (shownBox && stlToView)),
     updateLiveMesh,
     clearLiveMesh,
     addCameraFrustum,
