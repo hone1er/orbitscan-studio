@@ -27,4 +27,5 @@ String httpApiWifiSsid();
 String httpApiFullHostname();
 String httpApiCurrentIpString();
 String httpApiRigName();
+const char* httpApiSetupPassword();  // Of the rig's own setup Wi-Fi; only for a display on the rig itself
 bool httpApiPendingRebootDue();

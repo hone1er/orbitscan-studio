@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * Optional 1602A (16x2) I2C Character LCD UI (PCF8574A 0x3F / PCF8574 0x27).
+ * Status text for the optional displays: a 1602A (16x2) I2C character LCD (PCF8574A 0x3F / PCF8574 0x27),
+ * and the 4.3-inch color screen of an Ender 3 V2 (see dwin_link.h).
  *
- * Performs zero I2C writes when no display is detected at boot, and pauses all
- * I2C writes while stepper/homing motion is active so pulse timing stays jitter-free.
+ * Performs zero writes to a display that is not there, and pauses all writes while stepper/homing motion is
+ * active so pulse timing stays jitter-free.
  */
 
 #pragma once
@@ -21,9 +22,11 @@ void lcdSetOverride(const char* rawLine1,
                     char clean1Out[17],
                     char clean2Out[17]);
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid);
+void lcdServiceWhileConnecting(const char* wifiSsid);  // For the Wi-Fi wait in setup(), before loop() runs
 
-bool lcdIsDetected();
-uint8_t lcdAddress();
+bool lcdIsDetected();       // Either display
+const char* lcdTypeName();  // "lcd1602_i2c", "dwin_serial" or "none"
+uint8_t lcdAddress();       // I2C address of the 1602, or 0
 bool lcdIsOverrideActive();
 bool lcdOverrideHasExpiry();
 unsigned long lcdLastWriteMs();

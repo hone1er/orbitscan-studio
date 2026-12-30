@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "dwin_link.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 #include "ota_security.h"
@@ -127,6 +128,7 @@ String httpApiWifiSsid() { return g_wifiSsid; }
 String httpApiFullHostname() { return g_hostname + ".local"; }
 String httpApiCurrentIpString() { return g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString(); }
 String httpApiRigName() { return g_rigName; }
+const char* httpApiSetupPassword() { return g_apPassword; }
 bool httpApiPendingRebootDue() { return g_pendingReboot && static_cast<long>(millis() - g_rebootAtMs) >= 0; }
 
 // ===================== NVS CONFIGURATION STORAGE =====================
@@ -352,8 +354,8 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
 
   JsonObject displayObj = doc["display"].to<JsonObject>();
   displayObj["detected"] = lcdIsDetected();
-  displayObj["type"] = lcdIsDetected() ? "lcd1602_i2c" : "none";
-  if (lcdIsDetected()) {
+  displayObj["type"] = lcdTypeName();
+  if (lcdAddress() != 0) {
     char addrBuf[8];
     snprintf(addrBuf, sizeof(addrBuf), "0x%02x", static_cast<unsigned int>(lcdAddress()));
     displayObj["address"] = addrBuf;
@@ -362,6 +364,11 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   }
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
+  if (dwinLinkIsReady()) {
+    displayObj["tx_pin"] = PIN_SCREEN_TX;
+    displayObj["rx_pin"] = PIN_SCREEN_RX;
+    displayObj["answered"] = dwinLinkHasAnswered();
+  }
 
   size_t otaPubKeyLen = 0;
   const uint8_t* otaPubKey = orbitscan::getCompiledOtaPublicKey(&otaPubKeyLen);
@@ -899,7 +906,7 @@ static void handleDisplay() {
   JsonDocument resp;
   resp["ok"] = true;
   resp["detected"] = lcdIsDetected();
-  if (lcdIsDetected()) {
+  if (lcdAddress() != 0) {
     char addrBuf[8];
     snprintf(addrBuf, sizeof(addrBuf), "0x%02x", static_cast<unsigned int>(lcdAddress()));
     resp["address"] = addrBuf;
@@ -1467,7 +1474,10 @@ void connectWifiOrPortal(bool forcePortal) {
   while (WiFi.status() != WL_CONNECTED && static_cast<unsigned long>(millis() - t0) < 20000UL) {
     digitalWrite(PIN_STATUS_LED, ((millis() / 250UL) % 2) ? HIGH : LOW);
     diagnosticsFeedWatchdog();
-    delay(250);
+    for (int i = 0; i < 25; i++) {  // 250 ms, in steps short enough for the color screen
+      lcdServiceWhileConnecting(g_wifiSsid.c_str());
+      delay(10);
+    }
     Serial.print(".");
   }
   digitalWrite(PIN_STATUS_LED, LOW);

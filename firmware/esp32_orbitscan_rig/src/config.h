@@ -144,6 +144,17 @@ static constexpr uint8_t LCD_I2C_ADDR_PCF8574  = 0x27;
 static constexpr unsigned long LCD_MIN_UPDATE_MS = 200UL;
 static constexpr float LCD_OVERRIDE_TTL_MAX_S = 3600.0f;
 
+// Optional 4.3-inch color screen of a Creality Ender 3 V2 (serial, own fonts, found by itself at run time).
+// Only with NEMA 17 motors: the ULN2003 of a 28BYJ-48 build needs GPIO 32 and 33.
+// Power it from 5 V. Before connecting DOUT and ENT, measure that they rest at 3.3 V, and put 1 kOhm in series
+// with each signal wire. Its knob button (ENT) goes to PIN_START_BUTTON.
+static constexpr int PIN_SCREEN_TX = 33;  // -> DIN (called RX on some versions)
+static constexpr int PIN_SCREEN_RX = 32;  // <- DOUT (called TX on some versions)
+static constexpr unsigned long SCREEN_BAUD = 115200UL;
+#ifndef ORBITSCAN_COLOR_SCREEN
+#define ORBITSCAN_COLOR_SCREEN 0  // 0 = find it by itself, 1 = always on, 2 = off
+#endif
+
 // Elevation Arm Mechanical Bounds & Exact Servo Microsecond Calibration
 static constexpr float ARM_MIN_DEG  = 15.0f;
 static constexpr float ARM_MAX_DEG  = 65.0f;

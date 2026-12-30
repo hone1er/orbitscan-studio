@@ -10,6 +10,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "dwin_link.h"
 #include "http_api.h"
 #include "lcd_ui.h"
 
@@ -353,6 +354,7 @@ void configureMotorPins() {
   digitalWrite(PIN_TMC_EN, HIGH);
   g_interlock.tmcEnHigh = true;
 
+  dwinLinkStop();  // The color screen and the ULN2003 share GPIO 32 and 33
   if (g_motorType == 0) {
     pinMode(PIN_IN1, OUTPUT);
     pinMode(PIN_IN2, OUTPUT);
@@ -363,6 +365,7 @@ void configureMotorPins() {
     pinMode(PIN_DIR, OUTPUT);
     digitalWrite(PIN_STEP, LOW);
     digitalWrite(PIN_DIR, LOW);
+    dwinLinkStart();
   }
   releaseStepperCoils();
 }

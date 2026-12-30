@@ -6,6 +6,8 @@
 #include <string.h>
 
 #include "config.h"
+#include "dwin_link.h"
+#include "http_api.h"
 #include "motion_controller.h"
 #include "safety_interlocks.h"
 
@@ -32,6 +34,10 @@ static char          g_lcdOverrideLines[2][17] = {"                ", "         
 static bool          g_lcdBannerActive = false;
 static unsigned long g_lcdBannerUntilMs = 0UL;
 static char          g_lcdBannerLines[2][17] = {"                ", "                "};
+
+static constexpr unsigned long SCREEN_PAGE_MS = 100UL;   // How often the color page is put together again
+static constexpr unsigned long SCREEN_FLUSH_MS = 40UL;   // Longest wait for the color screen before a motion
+static orbitscan::ScreenPage g_page;
 
 static bool probeI2cAddress(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -116,9 +122,38 @@ static void lcdFlushNow() {
   g_lcdLastWriteMs = millis();
 }
 
+// The parts of the color page that do not depend on the status lines
+static void fillPageDetails(const char* network, const char* address) {
+  String name = httpApiRigName();
+  orbitscan::screenCopyText(g_page.name, sizeof(g_page.name), name.length() > 0 ? name.c_str() : "OrbitScan Rig");
+  if (g_interlock.elevMode == 1 && !g_interlock.armHomed) {
+    orbitscan::screenFormatDegrees(g_page.arm, NAN, false);  // Not known yet, shown as "--"
+  } else {
+    orbitscan::screenFormatDegrees(g_page.arm, g_armDeg, false);
+  }
+  orbitscan::screenFormatDegrees(g_page.table, currentTurntableDeg(), true);
+  if (network != nullptr) orbitscan::screenCopyText(g_page.network, sizeof(g_page.network), network);
+  if (address != nullptr) orbitscan::screenCopyText(g_page.address, sizeof(g_page.address), address);
+}
+
+static void fillPageHints(bool apMode) {
+  const bool idle = (g_page.tone == orbitscan::SCREEN_TONE_IDLE || g_page.tone == orbitscan::SCREEN_TONE_DONE);
+  const char* first = apMode ? "Wi-Fi password:" : (idle ? "Press knob: start scan" : "");
+  const char* second = apMode ? httpApiSetupPassword() : "Hold knob: stop";
+  orbitscan::screenCopyText(g_page.hint1, sizeof(g_page.hint1), first);
+  orbitscan::screenCopyText(g_page.hint2, sizeof(g_page.hint2), second);
+}
+
 void lcdShowImmediate(const char* line1, const char* line2) {
   // Only flush immediately when no stepper/homing motion is active!
-  if (!g_lcdDetected || isMotionActive()) return;
+  if (isMotionActive()) return;
+  orbitscan::screenSetStatus(g_page, line1, line2);
+  if (dwinLinkIsReady()) {
+    fillPageDetails(nullptr, nullptr);
+    fillPageHints(httpApiIsApMode());
+    dwinLinkFlush(g_page, SCREEN_FLUSH_MS);
+  }
+  if (!g_lcdDetected) return;
   lcdSetDesired(line1, line2, true);
   if (g_lcdDirty) {
     lcdFlushNow();
@@ -235,9 +270,39 @@ static void lcdComposeLocalState(bool apMode,
   orbitscan::sanitizeLcdLinePure("Tap Btn: Start", line2);
 }
 
+// Same priority as on the 1602: a banner, then text from Studio, then the state of the rig itself
+static void serviceColorScreen(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
+  static unsigned long lastPageMs = 0UL;
+  const unsigned long now = millis();
+  if (static_cast<unsigned long>(now - lastPageMs) >= SCREEN_PAGE_MS) {
+    lastPageMs = now;
+    if (g_lcdBannerActive) {
+      orbitscan::screenSetStatus(g_page, g_lcdBannerLines[0], g_lcdBannerLines[1]);
+    } else if (g_lcdOverrideActive) {
+      orbitscan::screenSetStatus(g_page, g_lcdOverrideLines[0], g_lcdOverrideLines[1]);
+    } else if (apMode) {
+      orbitscan::screenSetStatus(g_page, "Wi-Fi setup", "Join with phone");
+    } else if (!wifiConnected) {
+      orbitscan::screenSetStatus(g_page, "Wi-Fi lost", "Retrying...");
+    } else {
+      orbitscan::screenSetStatus(g_page, "Ready", "Press to scan");
+    }
+    fillPageDetails(apMode ? SETUP_AP_SSID : wifiSsid, (apMode || wifiConnected) ? ipStr : "Not connected");
+    fillPageHints(apMode);
+    dwinLinkSetBacklight(g_lcdBannerActive || !g_lcdOverrideActive || g_lcdOverrideBacklight);
+  }
+  dwinLinkService(g_page);
+}
+
+void lcdServiceWhileConnecting(const char* wifiSsid) {
+  fillPageDetails(wifiSsid, "Connecting...");
+  fillPageHints(false);
+  dwinLinkService(g_page);
+}
+
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
-  // Zero I2C writes when no display is attached, AND never write I2C while any stepper/homing is active!
-  if (!g_lcdDetected || isMotionActive()) return;
+  // Never write to a display while any stepper/homing is active!
+  if (isMotionActive()) return;
 
   unsigned long now = millis();
   if (g_lcdBannerActive && (long)(now - g_lcdBannerUntilMs) >= 0) {
@@ -249,6 +314,9 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
     g_lcdOverrideHasExpiry = false;
     g_lcdDirty = true;
   }
+
+  serviceColorScreen(apMode, wifiConnected, ipStr, wifiSsid);
+  if (!g_lcdDetected) return;  // Zero I2C writes when no 1602 is attached
 
   if (g_lcdBannerActive) {
     lcdSetDesired(g_lcdBannerLines[0], g_lcdBannerLines[1], true);
@@ -266,7 +334,8 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
   lcdFlushNow();
 }
 
-bool lcdIsDetected() { return g_lcdDetected; }
+bool lcdIsDetected() { return g_lcdDetected || dwinLinkIsReady(); }
+const char* lcdTypeName() { return dwinLinkIsReady() ? "dwin_serial" : (g_lcdDetected ? "lcd1602_i2c" : "none"); }
 uint8_t lcdAddress() { return g_lcdAddr; }
 bool lcdIsOverrideActive() { return g_lcdOverrideActive; }
 bool lcdOverrideHasExpiry() { return g_lcdOverrideHasExpiry; }
