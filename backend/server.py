@@ -69,6 +69,7 @@ from backend.security import (
 )
 from backend.bonjour import BonjourAdvertiser
 from backend import process_launcher
+from backend.job_memory_guard import JobMemoryGuard
 from backend.job_runner import heavy_job_runner, reconcile_on_startup
 from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
@@ -1929,7 +1930,10 @@ async def _lifespan(_app: FastAPI):
         and "PYTEST_CURRENT_TEST" not in os.environ
     )
     startup_reconnect_task: Optional[asyncio.Task[Any]] = None
+    memory_guard: Optional[JobMemoryGuard] = None
     if bg_enabled:
+        memory_guard = JobMemoryGuard(int(get_host_resources()["ram_total_mb"] * 1024 * 1024))
+        memory_guard.start()
         await asyncio.to_thread(reconcile_on_startup, SCANS_DIR)
         hub.rig.load_saved_state()
         notifier.start_status_watcher(_fetch_jobs_for_status_watcher, poll_interval_s=30.0)
@@ -1973,6 +1977,8 @@ async def _lifespan(_app: FastAPI):
                 await startup_reconnect_task
             except asyncio.CancelledError:
                 pass
+        if memory_guard is not None:
+            await asyncio.to_thread(memory_guard.stop)
         bonjour.stop()
         await hub.rig.stop_monitor()
         await notifier.stop_status_watcher()

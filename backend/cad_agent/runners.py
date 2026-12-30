@@ -108,6 +108,7 @@ from backend.cad_agent.providers import (
     select_auto_fallback_target,
 )
 from backend.cad_agent.prompts import (
+    HEAVY_SCRIPT_RULES,
     _MAX_RETRY_SCRIPT_CHARS,
     _SOLIDCRAFT_V059_CRIB_SHEET,
     _build_claude_allowed_tools,
@@ -4249,7 +4250,8 @@ async def _run_cad_agent_job(
                 f"IMPORTANT — Allowed Bash Commands (Security Sandbox):\n"
                 f"- Permitted Bash prefixes are ONLY: {adapter_cli_list}.\n"
                 f"- Run ONE direct command per Bash call with full paths. NEVER use `cd`, `ls`, pipes (`|`), command chaining (`&&`, `||`, `;`), or redirects — they are denied by the sandbox.\n"
-                f"- Use `Glob`, `Read`, `Edit`, `Write`, `Grep`, or `.venv/bin/python` helper scripts inside '{job_dir / 'work'}' instead of `ls`/`cd`/pipes.\n\n"
+                f"- Use `Glob`, `Read`, `Edit`, `Write`, `Grep`, or `.venv/bin/python` helper scripts inside '{job_dir / 'work'}' instead of `ls`/`cd`/pipes.\n"
+                f"- {HEAVY_SCRIPT_RULES}\n\n"
                 f"{crib_section}"
                 f"{av_section}"
                 f"Trust Hierarchy (MANDATORY):\n"
