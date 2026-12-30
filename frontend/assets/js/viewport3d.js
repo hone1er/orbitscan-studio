@@ -629,7 +629,8 @@ export function createScanRigLayer(
   let startAzDeg = 0;
   let startElDeg = 25;
   let animStartMs = 0;
-  let animDurMs = 260;
+  let animDurMs = 200;
+  let animLinear = false;
   let animRafId = null;
   let lastPose = {
     turntable_deg: 0,
@@ -826,7 +827,7 @@ export function createScanRigLayer(
     animRafId = null;
     const ts = Number.isFinite(now) ? now : nowFn();
     const rawT = animDurMs > 0 ? Math.max(0, Math.min(1, (ts - animStartMs) / animDurMs)) : 1;
-    const eased = 1 - ((1 - rawT) ** 3);
+    const eased = animLinear ? rawT : (1 - ((1 - rawT) ** 3));
     curAzDeg = startAzDeg + (targetAzDeg - startAzDeg) * eased;
     curElDeg = startElDeg + (targetElDeg - startElDeg) * eased;
     applyAngles(curAzDeg, curElDeg);
@@ -834,6 +835,11 @@ export function createScanRigLayer(
     if (rawT < 1) {
       animRafId = rafFn(stepAnim);
     }
+  }
+
+  function shortestAngleDeltaDeg(fromDeg, toDeg) {
+    const raw = ((((toDeg - fromDeg + 180) % 360) + 360) % 360) - 180;
+    return Math.abs(toDeg - fromDeg) < 1e-4 ? 0 : raw;
   }
 
   function setPose(pose = {}, { immediate = false } = {}) {
@@ -859,9 +865,8 @@ export function createScanRigLayer(
     if (cameraHeadGroup) cameraHeadGroup.visible = cameraIndicatorVisible;
     applyAccentColor(Boolean(merged.ai_active), Boolean(merged.busy));
 
-    // Shortest angular path for turntable azimuth interpolation
-    let deltaAz = ((nextAz - curAzDeg + 540) % 360) - 180;
-    if (Math.abs(nextAz - curAzDeg) < 1e-4) deltaAz = 0;
+    // Shortest angular path for turntable azimuth interpolation (handles any unwrapped angle cleanly)
+    const deltaAz = shortestAngleDeltaDeg(curAzDeg, nextAz);
 
     if (immediate || (Math.abs(deltaAz) < 0.05 && Math.abs(nextEl - curElDeg) < 0.05)) {
       stopAnim();
@@ -873,13 +878,24 @@ export function createScanRigLayer(
       onUpdate?.();
       return;
     }
+    // If already smoothly animating to this exact target pose, let the current tween finish seamlessly
+    if (
+      animRafId !== null
+      && Math.abs(shortestAngleDeltaDeg(targetAzDeg, nextAz)) < 0.05
+      && Math.abs(nextEl - targetElDeg) < 0.05
+    ) {
+      onUpdate?.();
+      return;
+    }
     stopAnim();
     startAzDeg = curAzDeg;
     startElDeg = curElDeg;
     targetAzDeg = curAzDeg + deltaAz;
     targetElDeg = nextEl;
     animStartMs = nowFn();
-    animDurMs = 260;
+    const isLiveStream = Boolean(merged.busy);
+    animLinear = isLiveStream;
+    animDurMs = isLiveStream ? 75 : 180;
     animRafId = rafFn(stepAnim);
   }
 

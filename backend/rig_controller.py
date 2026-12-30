@@ -1113,6 +1113,9 @@ class RigController:
         if self.busy or self._get_lock().locked():
             return None
         try:
+            prev_tt = self.turntable_deg
+            prev_arm = self.arm_deg
+            prev_busy = self.busy
             client = self._get_client()
             t0 = time.perf_counter()
             resp = await client.get(f"{self.url}/status", headers=self._headers(), timeout=3.0)
@@ -1121,6 +1124,12 @@ class RigController:
             data = resp.json()
             self._apply_remote_status(data)
             self.last_error = None
+            if (
+                abs(self.turntable_deg - prev_tt) >= 0.15
+                or abs(self.arm_deg - prev_arm) >= 0.15
+                or self.busy != prev_busy
+            ):
+                await self._emit_status_update()
 
             if (
                 self.pending_action in ("start_scan", "abort_scan")
@@ -1483,10 +1492,9 @@ class RigController:
             self.sweep_id = clean_sid
             try:
                 if self.is_simulated:
-                    await asyncio.sleep(0.08)
-                    if arm_deg is not None:
-                        self.arm_deg = max(15.0, min(85.0, float(arm_deg)))
-                    self.turntable_deg = round(self.turntable_deg + target, 2)
+                    end_arm = max(15.0, min(85.0, float(arm_deg))) if arm_deg is not None else None
+                    end_tt = round(self.turntable_deg + target, 2)
+                    await self._simulate_smooth_motion(target_tt=end_tt, target_arm=end_arm, duration_s=0.12, steps=4)
                     self.sweep_active = False
                     self.sweep_id = None
                     return self.status_dict()
@@ -1527,6 +1535,7 @@ class RigController:
                     raise RigNotHomedError(detail)
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
+                await self._emit_status_update()
                 if wait_until_idle:
                     await self._wait_until_idle(client, timeout_s=sweep_timeout)
                 return self.status_dict()
@@ -1534,6 +1543,7 @@ class RigController:
                 self.busy = False
                 self.sweep_active = False
                 self.sweep_id = None
+                await self._emit_status_update()
 
     @staticmethod
     def _sanitize_display_line(text: Any) -> str:
@@ -1642,16 +1652,51 @@ class RigController:
                 ) from exc
         raise RuntimeError(f"ESP32 rig communication failed on POST {endpoint}")
 
+    async def _simulate_smooth_motion(
+        self,
+        *,
+        target_tt: Optional[float] = None,
+        target_arm: Optional[float] = None,
+        duration_s: float = 0.12,
+        steps: int = 4,
+    ) -> None:
+        """Emit live intermediate status ticks during simulated moves so 3D viewports animate in real time."""
+        start_tt = float(self.turntable_deg)
+        start_arm = float(self.arm_deg)
+        end_tt = float(target_tt) if target_tt is not None else start_tt
+        end_arm = float(target_arm) if target_arm is not None else start_arm
+        n_steps = max(1, int(steps))
+        step_sleep = max(0.01, float(duration_s) / n_steps)
+        await self._emit_status_update()
+        for idx in range(1, n_steps + 1):
+            if self._stop_requested:
+                break
+            await asyncio.sleep(step_sleep)
+            if self._stop_requested:
+                break
+            frac = idx / n_steps
+            if target_tt is not None:
+                self.turntable_deg = round(start_tt + (end_tt - start_tt) * frac, 2)
+            if target_arm is not None:
+                self.arm_deg = round(start_arm + (end_arm - start_arm) * frac, 2)
+                self.home_switch_triggered = self.arm_deg <= 15.1
+            await self._emit_status_update()
+
     async def _wait_until_idle(
         self,
         client: httpx.AsyncClient,
         timeout_s: float = 90.0,
         max_consecutive_errors: int = 6,
     ) -> None:
-        """Poll ESP32 GET /status cooperatively while non-blocking motion finishes (keeps /stop instant!)."""
+        """Poll ESP32 GET /status cooperatively while non-blocking motion finishes (keeps /stop instant!)
+        and stream live intermediate turntable/arm pose updates to connected UI listeners."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         consecutive_errors = 0
+        last_emit_t = loop.time()
+        last_emit_tt = self.turntable_deg
+        last_emit_arm = self.arm_deg
+        last_emit_busy = self.busy
         while self.busy and not self._stop_requested and loop.time() < deadline:
             await asyncio.sleep(0.05)
             if self._stop_requested or not self.connected or not self.url:
@@ -1661,6 +1706,17 @@ class RigController:
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
                 consecutive_errors = 0
+                now = loop.time()
+                pose_moved = (
+                    abs(self.turntable_deg - last_emit_tt) >= 0.15
+                    or abs(self.arm_deg - last_emit_arm) >= 0.15
+                )
+                if self.busy != last_emit_busy or (pose_moved and (now - last_emit_t) >= 0.05):
+                    last_emit_t = now
+                    last_emit_tt = self.turntable_deg
+                    last_emit_arm = self.arm_deg
+                    last_emit_busy = self.busy
+                    await self._emit_status_update()
             except (httpx.TimeoutException, httpx.TransportError, OSError) as exc:
                 consecutive_errors += 1
                 detail = _format_exc_detail(exc)
@@ -1699,12 +1755,9 @@ class RigController:
             self.busy = True
             try:
                 if self.is_simulated:
-                    await asyncio.sleep(0.08)
-                    if arm_deg is not None:
-                        self.arm_deg = max(15.0, min(85.0, float(arm_deg)))
-                        self.home_switch_triggered = self.arm_deg <= 15.1
-                    if turntable_deg is not None:
-                        self.turntable_deg = float(turntable_deg)
+                    end_arm = max(15.0, min(85.0, float(arm_deg))) if arm_deg is not None else None
+                    end_tt = float(turntable_deg) if turntable_deg is not None else None
+                    await self._simulate_smooth_motion(target_tt=end_tt, target_arm=end_arm, duration_s=0.10, steps=4)
                     return self.status_dict()
 
                 payload: Dict[str, float] = {}
@@ -1735,10 +1788,12 @@ class RigController:
                     raise RigNotHomedError(detail)
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
+                await self._emit_status_update()
                 await self._wait_until_idle(client, timeout_s=move_timeout)
                 return self.status_dict()
             finally:
                 self.busy = False
+                await self._emit_status_update()
 
     async def probe_arm(self, arm_probe_deg: float) -> Dict[str, Any]:
         """Safe bounded pre-home direction probe (-3.0..+3.0 deg) for planetary stepper verification without marking arm_homed."""
@@ -1759,9 +1814,8 @@ class RigController:
             self.busy = True
             try:
                 if self.is_simulated:
-                    await asyncio.sleep(0.06)
-                    self.arm_deg = max(15.0, min(65.0, round(self.arm_deg + delta, 2)))
-                    self.home_switch_triggered = self.arm_deg <= 15.1
+                    end_arm = max(15.0, min(65.0, round(self.arm_deg + delta, 2)))
+                    await self._simulate_smooth_motion(target_arm=end_arm, duration_s=0.06, steps=3)
                     # Never set arm_homed=True from a pre-home direction probe!
                     return self.status_dict()
 
@@ -1774,10 +1828,12 @@ class RigController:
                 )
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
+                await self._emit_status_update()
                 await self._wait_until_idle(client, timeout_s=20.0)
                 return self.status_dict()
             finally:
                 self.busy = False
+                await self._emit_status_update()
 
     async def step(self, delta_deg: float) -> Dict[str, Any]:
         return await self.move(turntable_deg=self.turntable_deg + float(delta_deg))
@@ -1791,9 +1847,7 @@ class RigController:
             self.busy = True
             try:
                 if self.is_simulated:
-                    await asyncio.sleep(0.06)
-                    self.turntable_deg = 0.0
-                    self.arm_deg = 20.0
+                    await self._simulate_smooth_motion(target_tt=0.0, target_arm=20.0, duration_s=0.08, steps=4)
                     self.arm_homed = True
                     self.home_switch_triggered = False
                     return self.status_dict()
@@ -1808,10 +1862,12 @@ class RigController:
                 )
                 resp.raise_for_status()
                 self._apply_remote_status(resp.json())
+                await self._emit_status_update()
                 await self._wait_until_idle(client)
                 return self.status_dict()
             finally:
                 self.busy = False
+                await self._emit_status_update()
 
     async def stop(self, timeout_s: float = 2.0) -> Dict[str, Any]:
         self._stop_requested = True
@@ -1821,6 +1877,7 @@ class RigController:
         if self.is_simulated:
             self.busy = False
             self.last_error = None
+            await self._emit_status_update()
             return self.status_dict()
         try:
             client = self._get_client()
@@ -1837,6 +1894,7 @@ class RigController:
             self._apply_remote_status(resp.json())
             self.busy = False
             self.last_error = None
+            await self._emit_status_update()
             return self.status_dict()
         except Exception as exc:
             self.last_error = f"ESP32 emergency stop failed: {_format_exc_detail(exc)}"

@@ -1303,3 +1303,65 @@ def test_autoscan_loop_formats_empty_timeout_exception_and_logs(
             hub.rig.turntable_deg,
             hub.rig.arm_deg,
         ) = prev_rig
+
+
+def test_rig_motion_streams_live_intermediate_poses_during_move() -> None:
+    """Verify real ESP32 _wait_until_idle and simulated move() emit live intermediate poses before stopping."""
+    import httpx
+
+    async def _run() -> None:
+        # 1. Real hardware path: _wait_until_idle forwards intermediate GET /status poses while busy=True
+        rig = RigController()
+        rig.connected = True
+        rig.is_simulated = False
+        rig.url = "http://orbitscan-rig.local"
+        rig.saved_url = rig.url
+        rig.turntable_deg = 0.0
+        rig.arm_deg = 20.0
+        rig.busy = True
+
+        emitted: list[tuple[float, float, bool]] = []
+
+        async def _capture(st: dict) -> None:
+            emitted.append((float(st["turntable_deg"]), float(st["arm_deg"]), bool(st["busy"])))
+
+        rig.add_status_listener(_capture)
+
+        steps = [
+            {"online": True, "busy": True, "turntable_deg": 18.0, "arm_deg": 28.0},
+            {"online": True, "busy": True, "turntable_deg": 45.0, "arm_deg": 38.0},
+            {"online": True, "busy": True, "turntable_deg": 72.0, "arm_deg": 46.0},
+            {"online": True, "busy": False, "turntable_deg": 90.0, "arm_deg": 50.0},
+        ]
+        idx = 0
+
+        class _StreamingRigClient:
+            async def get(self, url: str, headers: Any = None, timeout: float = 5.0) -> httpx.Response:
+                nonlocal idx
+                payload = steps[min(idx, len(steps) - 1)]
+                idx += 1
+                return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
+
+        await rig._wait_until_idle(_StreamingRigClient(), timeout_s=5.0)  # type: ignore[arg-type]
+        assert rig.busy is False
+        assert rig.turntable_deg == 90.0
+        assert rig.arm_deg == 50.0
+        busy_mid_poses = [p for p in emitted if p[2] is True and 0.0 < p[0] < 90.0]
+        assert len(busy_mid_poses) >= 2, f"expected live mid-motion emissions, got {emitted}"
+        assert emitted[-1] == (90.0, 50.0, False)
+
+        # 2. Simulated path: move() emits intermediate busy poses and final idle pose
+        sim = RigController()
+        await sim.connect("mock://simulator")
+        sim_emitted: list[tuple[float, float, bool]] = []
+
+        async def _capture_sim(st: dict) -> None:
+            sim_emitted.append((float(st["turntable_deg"]), float(st["arm_deg"]), bool(st["busy"])))
+
+        sim.add_status_listener(_capture_sim)
+        await sim.move(turntable_deg=90.0, arm_deg=45.0)
+        sim_mid = [p for p in sim_emitted if p[2] is True and 0.0 < p[0] < 90.0]
+        assert len(sim_mid) >= 2, f"expected simulated mid-motion emissions, got {sim_emitted}"
+        assert sim_emitted[-1] == (90.0, 45.0, False)
+
+    asyncio.run(_run())

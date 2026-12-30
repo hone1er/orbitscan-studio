@@ -1336,7 +1336,7 @@ import { createStudioShell } from "./studio_shell.js";
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
       onUserOrbit: () => { pendingAlignmentCameraSync = null; },
       enableRigOverlay: true,
-      rigPlatterOnly: true,
+      rigPlatterOnly: false,
       onMeshLoaded: () => {
         paintFitHuds();
         applyScanBlend(); // the overlay was placed over the previous model
@@ -4705,9 +4705,15 @@ import { createStudioShell } from "./studio_shell.js";
         });
       }
       if (cadViewport?.setRigPose) {
-        const hasCad = Boolean(currentSession && (currentCadModel(currentSession) || cadViewport.hasMesh?.()));
+        const cadModel = currentSession ? currentCadModel(currentSession) : null;
+        const hasCad = Boolean(currentSession && (cadModel || cadViewport.hasMesh?.()));
+        let cadYawOffsetDeg = 0;
+        const cm = cadModel?.scanToCadColMajor;
+        if (Array.isArray(cm) && cm.length === 16 && Number.isFinite(cm[0]) && Number.isFinite(cm[1])) {
+          cadYawOffsetDeg = (Math.atan2(cm[1], cm[0]) * 180) / Math.PI;
+        }
         cadViewport.setRigPose({
-          turntable_deg: Number(ttDeg) || 0,
+          turntable_deg: (Number(ttDeg) || 0) - cadYawOffsetDeg,
           arm_deg: Number(armDeg ?? 25),
           mat_preset: matPreset,
           rig_profile: rigProfile,
@@ -4716,8 +4722,8 @@ import { createStudioShell } from "./studio_shell.js";
           ai_active: aiActive,
           scanning,
           scan_complete: true,
-          platter_only: true,
-          show_platter: hasCad,
+          platter_only: !aiActive,
+          show_platter: Boolean(hasCad || aiActive),
         });
       }
       studioShellRef?.syncRigButton?.();
@@ -4800,6 +4806,45 @@ import { createStudioShell } from "./studio_shell.js";
     }
 
     function renderRigState(rig, autoScan) {
+      // Zero-jank fast path for 15-20 Hz live motion ticks (also deduplicates simultaneous SSE + WS pose frames)
+      if (rig && (autoScan === null || autoScan === undefined) && lastRigSnapshot) {
+        const prev = lastRigSnapshot;
+        const sameDiscreteState = (
+          Boolean(rig.connected) === Boolean(prev.connected)
+          && Boolean(rig.busy) === Boolean(prev.busy)
+          && Boolean(rig.arm_homed) === Boolean(prev.arm_homed)
+          && Boolean(rig.is_simulated) === Boolean(prev.is_simulated)
+          && Boolean(rig.sweep_active) === Boolean(prev.sweep_active)
+          && Boolean(rig.button_pressed) === Boolean(prev.button_pressed)
+          && Boolean(rig.elev_dir_invert) === Boolean(prev.elev_dir_invert)
+          && String(rig.elev_mode || "") === String(prev.elev_mode || "")
+          && String(rig.rig_profile || "") === String(prev.rig_profile || "")
+          && String(rig.name || "") === String(prev.name || "")
+          && String(rig.last_error || "") === String(prev.last_error || "")
+          && Number(rig.led_mask ?? 0) === Number(prev.led_mask ?? 0)
+          && Number(rig.elevation_gear_ratio ?? 1) === Number(prev.elevation_gear_ratio ?? 1)
+        );
+        if (sameDiscreteState) {
+          const samePose = (
+            Math.abs(Number(rig.turntable_deg ?? 0) - Number(prev.turntable_deg ?? 0)) < 0.01
+            && Math.abs(Number(rig.arm_deg ?? 0) - Number(prev.arm_deg ?? 0)) < 0.01
+          );
+          lastRigSnapshot = rig;
+          if (samePose) return;
+          syncScanViewportRigOverlay(rig, lastAutoScanState);
+          const ttEl = document.getElementById("rigTableDeg");
+          if (ttEl) ttEl.textContent = `${Math.round(rig.turntable_deg ?? 0)}°`;
+          const armEl = document.getElementById("rigArmDeg");
+          if (armEl) armEl.textContent = `${Math.round(rig.arm_deg ?? 25)}°`;
+          const chipPose = document.getElementById("aiRigChipPose");
+          if (chipPose && !chipPose.hidden && isAiRigHardwareActive()) {
+            const modTt = (((Number(rig.turntable_deg ?? 0) % 360) + 360) % 360).toFixed(1);
+            chipPose.textContent = `TT ${modTt}° · Arm ${Number(rig.arm_deg ?? 25).toFixed(1)}°`;
+          }
+          return;
+        }
+      }
+
       const badge = document.getElementById("rigBadge");
       const box = document.getElementById("rigControlsBox");
       const navDot = document.getElementById("navRigDot");

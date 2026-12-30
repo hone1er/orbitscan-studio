@@ -1262,6 +1262,31 @@ describe("Rig camera/arc auto-hide after scan complete & platter-only mode", () 
     assert.equal(cadPlatter.isVisible(), true);
     assert.equal(cadPlatter.isCameraIndicatorVisible(), false);
     assert.equal(cadPlatter.getState().dimKey, "xl_450");
+
+    // Streaming live busy poses interpolates linearly over short 75 ms intervals and handles unwrapped angles
+    let fakeNow = 0;
+    let queuedRaf = null;
+    const liveLayer = createScanRigLayer(mockThree, {
+      rafFn: (cb) => { queuedRaf = cb; return 1; },
+      cancelRafFn: () => { queuedRaf = null; },
+      nowFn: () => fakeNow,
+    });
+    liveLayer.setVisible(true);
+    liveLayer.setPose({ turntable_deg: 0, arm_deg: 20, busy: true }, { immediate: true });
+    liveLayer.setPose({ turntable_deg: 15, arm_deg: 30, busy: true });
+    assert.equal(typeof queuedRaf, "function");
+    fakeNow = 37.5; // half of 75 ms linear live tracking tween
+    queuedRaf(fakeNow);
+    const mid = liveLayer.getState();
+    assert.ok(Math.abs(mid.curAzDeg - 7.5) < 0.2, `expected linear midpoint ~7.5°, got ${mid.curAzDeg}`);
+    assert.ok(Math.abs(mid.curElDeg - 25.0) < 0.2, `expected linear midpoint ~25°, got ${mid.curElDeg}`);
+
+    // Unwrapped large negative turntable delta wraps cleanly to shortest +-180° path
+    liveLayer.setPose({ turntable_deg: 720, arm_deg: 20, busy: false }, { immediate: true });
+    liveLayer.setPose({ turntable_deg: 10, arm_deg: 20, busy: true });
+    fakeNow = 1000;
+    queuedRaf(fakeNow);
+    assert.ok(Math.abs((liveLayer.getState().curAzDeg % 360) - 10) < 0.2);
   });
 });
 

@@ -1166,6 +1166,8 @@ class HubState:
 
     async def _on_rig_status_event(self, st: Dict) -> None:
         await self._push_rig_sse("rig_status", st)
+        for sid in list(self.clients.keys()):
+            await self.broadcast(sid, {"type": "rig_updated", "rig": st}, roles={"studio"})
 
     def session_lock(self, session_id: str) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
