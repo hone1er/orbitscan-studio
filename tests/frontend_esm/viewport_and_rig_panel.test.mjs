@@ -17,6 +17,10 @@ import {
   parseViewportMeshBinary,
   formatViewerLivePillState,
   formatLedQuadState,
+  MAT_WORLD_TO_VIEW,
+  resolveRigVisualDimensions,
+  createScanRigLayer,
+  computeFrustumOrbitPosition,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -796,5 +800,72 @@ describe("Live AI Rig Control UI helpers", () => {
       const { dist } = unitDir(p.position, p.target);
       assert.ok(dist >= 120 * 1.89 && dist <= 120 * 1.91);
     }
+  });
+
+  it("MAT_WORLD_TO_VIEW, resolveRigVisualDimensions, and createScanRigLayer match frustum orbit coordinates", () => {
+    // Column-major mapping (x, y, z) -> (x, z, -y) with det = +1
+    const apply = (m, [x, y, z]) => [
+      m[0] * x + m[4] * y + m[8] * z + m[12],
+      m[1] * x + m[5] * y + m[9] * z + m[13],
+      m[2] * x + m[6] * y + m[10] * z + m[14],
+    ];
+    assert.deepEqual(apply(MAT_WORLD_TO_VIEW, [10, 20, 30]), [10, 30, -20]);
+    const det =
+      MAT_WORLD_TO_VIEW[0] * (MAT_WORLD_TO_VIEW[5] * MAT_WORLD_TO_VIEW[10] - MAT_WORLD_TO_VIEW[6] * MAT_WORLD_TO_VIEW[9])
+      - MAT_WORLD_TO_VIEW[4] * (MAT_WORLD_TO_VIEW[1] * MAT_WORLD_TO_VIEW[10] - MAT_WORLD_TO_VIEW[2] * MAT_WORLD_TO_VIEW[9])
+      + MAT_WORLD_TO_VIEW[8] * (MAT_WORLD_TO_VIEW[1] * MAT_WORLD_TO_VIEW[6] - MAT_WORLD_TO_VIEW[2] * MAT_WORLD_TO_VIEW[5]);
+    assert.equal(det, 1);
+
+    assert.equal(resolveRigVisualDimensions("xl_450").platterRadiusMm, 225);
+    assert.equal(resolveRigVisualDimensions("standard", "xl_450").armRadiusMm, 315);
+    assert.equal(resolveRigVisualDimensions("macro").platterRadiusMm, 60);
+    assert.equal(resolveRigVisualDimensions("standard").armRadiusMm, 220);
+
+    // Lightweight fake Three.js constructors for pure math & lifecycle checks
+    const makeVec3 = () => ({ x: 0, y: 0, z: 0, set(a, b, c) { this.x = a; this.y = b; this.z = c; } });
+    const makeColor = (hex = 0) => ({ hex, setHex(h) { this.hex = h; } });
+    class Obj {
+      constructor() { this.children = []; this.position = makeVec3(); this.rotation = makeVec3(); this.visible = true; }
+      add(...xs) { this.children.push(...xs); }
+      remove(x) { this.children = this.children.filter((c) => c !== x); }
+    }
+    class Geom { constructor() { this.disposed = false; } rotateX() {} rotateZ() {} setAttribute() {} dispose() { this.disposed = true; } }
+    class Mat { constructor(o = {}) { this.color = makeColor(o.color ?? 0); this.opacity = o.opacity ?? 1; this.disposed = false; } dispose() { this.disposed = true; } }
+    class Mesh extends Obj { constructor(g, m) { super(); this.geometry = g; this.material = m; } }
+    const fakeThree = {
+      Group: Obj, Mesh, Line: Mesh, LineSegments: Mesh,
+      CylinderGeometry: Geom, RingGeometry: Geom, BoxGeometry: Geom, ConeGeometry: Geom, TorusGeometry: Geom, BufferGeometry: Geom,
+      BufferAttribute: class { constructor(a, n) { this.array = a; this.itemSize = n; } },
+      MeshBasicMaterial: Mat, MeshStandardMaterial: Mat, LineBasicMaterial: Mat,
+    };
+
+    const rig = createScanRigLayer(fakeThree);
+    assert.equal(rig.isVisible(), false);
+    rig.setVisible(true);
+    assert.equal(rig.isVisible(), true);
+    rig.setPose({ turntable_deg: 60, arm_deg: 35, mat_preset: "xl_450", ai_active: true }, { immediate: true });
+
+    const az = (60 * Math.PI) / 180;
+    const el = (35 * Math.PI) / 180;
+    assert.ok(Math.abs(rig.armAzimuthGroup.rotation.y - (-az)) < 1e-9);
+    assert.ok(Math.abs(rig.armElevGroup.rotation.z - el) < 1e-9);
+
+    // Camera head at local (armRadiusMm, 0, 0) rotated by +el about Z then -az about Y matches frustum orbit
+    const r = resolveRigVisualDimensions("xl_450").armRadiusMm;
+    const [ex, ey, ez] = computeFrustumOrbitPosition({ turntable_deg: 60, arm_deg: 35, radius_mm: r });
+    const lx = r * Math.cos(el);
+    const ly = r * Math.sin(el);
+    const wx = lx * Math.cos(-az);
+    const wz = -lx * Math.sin(-az);
+    assert.ok(Math.hypot(wx - ex, ly - ey, wz - ez) < 1e-9);
+
+    // AI accent color switches cleanly to violet (0xa855f7)
+    const accentColors = [];
+    const walk = (o) => { if (o.material?.color?.hex === 0xa855f7) accentColors.push(o.material.color.hex); for (const c of o.children || []) walk(c); };
+    walk(rig.group);
+    assert.ok(accentColors.length >= 3);
+
+    rig.dispose();
+    assert.equal(rig.group.children.length, 1);
   });
 });

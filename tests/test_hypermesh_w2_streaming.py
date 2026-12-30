@@ -1068,3 +1068,207 @@ def test_rig_calibrate_registers_busy_lock_and_emergency_stops_on_move_failure(
     assert concurrent_409_status == [409]
     assert estop_calls == [sid]
     assert sid not in server.hub.auto_scans
+
+
+def _look_at_world_to_cam(cam_pos: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Build OpenCV world-to-camera (R, t) looking from cam_pos toward target with +Z world up."""
+    z_axis = target - cam_pos
+    z_axis = z_axis / np.linalg.norm(z_axis)
+    up_world = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    x_axis = np.cross(z_axis, up_world)
+    x_axis = x_axis / np.linalg.norm(x_axis)
+    y_axis = np.cross(z_axis, x_axis)
+    r_mat = np.vstack([x_axis, y_axis, z_axis])
+    t_vec = -(r_mat @ cam_pos)
+    return r_mat, t_vec
+
+
+def test_live_visual_hull_auto_masks_captured_frames_without_sidecar(tmp_path: Path) -> None:
+    """Auto-masks real thumbnails (GrabCut, zero *_mask.png) and depth sidecars into a valid live OSMB hull."""
+    import cv2
+    import math
+
+    def _render_synthetic_view(
+        w: int,
+        h: int,
+        k_full: np.ndarray,
+        r_mat: np.ndarray,
+        t_vec: np.ndarray,
+        *,
+        box_half_xy: float = 28.0,
+        box_h: float = 55.0,
+        platter_r: float = 95.0,
+        bg_gray: int = 220,
+        platter_gray: int = 128,
+        obj_gray: int = 25,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        img = np.full((h, w, 3), bg_gray, dtype=np.uint8)
+        depth_m = np.full((h, w), 2.5, dtype=np.float32)
+
+        # Render turntable platter disk at Z = 0
+        angles = np.linspace(0.0, 2.0 * math.pi, 64, endpoint=False)
+        ring = np.stack([platter_r * np.cos(angles), platter_r * np.sin(angles), np.zeros_like(angles)], axis=1)
+        p_c = (ring @ r_mat.T) + t_vec[None, :]
+        uv_p = (p_c @ k_full.T)
+        uv_p = np.rint(uv_p[:, :2] / uv_p[:, 2:3]).astype(np.int32)
+        cv2.fillConvexPoly(img, uv_p, (platter_gray, platter_gray, platter_gray))
+
+        # Project 3D box corners to draw dark object + compute rough depth plane
+        corners = np.array(
+            [
+                [sx * box_half_xy, sy * box_half_xy, sz * box_h]
+                for sx in (-1.0, 1.0)
+                for sy in (-1.0, 1.0)
+                for sz in (0.0, 1.0)
+            ],
+            dtype=np.float64,
+        )
+        c_cam = (corners @ r_mat.T) + t_vec[None, :]
+        uv_c = c_cam @ k_full.T
+        uv_c = np.rint(uv_c[:, :2] / uv_c[:, 2:3]).astype(np.int32)
+        hull = cv2.convexHull(uv_c.reshape(-1, 1, 2))
+        cv2.fillConvexPoly(img, hull, (obj_gray, obj_gray, obj_gray))
+
+        # Ray-intersect platter plane for realistic depth sidecar
+        k_inv = np.linalg.inv(k_full)
+        uu, vv = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+        rays = np.stack((uu, vv, np.ones_like(uu)), axis=-1).reshape(-1, 3)
+        d_w = (rays @ k_inv.T) @ r_mat
+        cam_c = -(r_mat.T @ t_vec)
+        dz = d_w[:, 2]
+        valid_p = dz < -1e-4
+        s_plane = np.where(valid_p, -cam_c[2] / np.where(valid_p, dz, -1.0), 2500.0)
+        depth_m = np.where(valid_p & (s_plane > 50.0) & (s_plane < 2500.0), s_plane / 1000.0, 2.5).reshape(h, w).astype(np.float32)
+        obj_mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillConvexPoly(obj_mask, hull, 255)
+        obj_depth_m = float(np.mean(c_cam[:, 2]) - 15.0) / 1000.0
+        depth_m[obj_mask > 0] = obj_depth_m
+        return img, depth_m
+
+    async def _run_cases() -> None:
+        # Case 1: Standard & XL presets using ONLY thumbnails (no *_mask.png sidecars!)
+        for preset, radius, obj_half, obj_h in (("standard", 240.0, 28.0, 55.0), ("xl_450", 480.0, 55.0, 90.0)):
+            sid = f"scan_auto_{preset}"
+            sdir = tmp_path / sid
+            frames_dir = sdir / "frames"
+            thumbs_dir = sdir / "thumbs"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            thumbs_dir.mkdir(parents=True, exist_ok=True)
+
+            events: List[Dict[str, Any]] = []
+
+            async def _bc(_sid: str, payload: Dict[str, Any], _ev: List[Dict[str, Any]] = events) -> None:
+                _ev.append(payload)
+
+            bc = LiveMeshBroadcaster(_bc, min_interval_s=0.0)
+            mgr = LiveVisualHullManager(
+                publish_every_n=2,
+                host_ram_gb=16.0,
+                ram_probe_fn=lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 9216.0},
+            )
+            full_w, full_h = 1280, 960
+            k_full = np.array([[980.0, 0.0, full_w * 0.5], [0.0, 980.0, full_h * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+            thumb_w, thumb_h = 320, 240
+            k_thumb = k_full.copy()
+            k_thumb[0, :] *= thumb_w / full_w
+            k_thumb[1, :] *= thumb_h / full_h
+
+            platter_r = 190.0 if preset == "xl_450" else 80.0
+            for idx, az_deg in enumerate((0.0, 60.0, 120.0, 180.0)):
+                az = math.radians(az_deg)
+                el = math.radians(32.0)
+                cam = np.array([radius * math.cos(el) * math.cos(az), radius * math.cos(el) * math.sin(az), radius * math.sin(el)])
+                r_mat, t_vec = _look_at_world_to_cam(cam, np.array([0.0, 0.0, 20.0]))
+                thumb_img, _ = _render_synthetic_view(
+                    thumb_w, thumb_h, k_thumb, r_mat, t_vec,
+                    box_half_xy=obj_half, box_h=obj_h, platter_r=platter_r,
+                )
+                thumb_p = thumbs_dir / f"f_{idx:02d}.jpg"
+                cv2.imwrite(str(thumb_p), thumb_img)
+                frame_rec = {
+                    "id": f"f_{idx:02d}",
+                    "filename": f"f_{idx:02d}.jpg",
+                    "analysis": {
+                        "width": full_w,
+                        "height": full_h,
+                        "verdict": "pass",
+                        "pose": {
+                            "pose_valid": True,
+                            "image_size": [full_w, full_h],
+                            "K": k_full.tolist(),
+                            "T_mat_to_cam": np.vstack([np.hstack([r_mat, t_vec[:, None]]), [0.0, 0.0, 0.0, 1.0]]).tolist(),
+                        },
+                    },
+                    "rig_pose": {"turntable_deg": az_deg, "arm_deg": 32.0},
+                }
+                await mgr.ingest_frame_now(
+                    sid, sdir, frame_rec, thumb_path=thumb_p, mat_preset=preset,
+                    coverage_pct=25.0 * (idx + 1), broadcaster=bc,
+                )
+            await bc.flush(sid)
+            loaded = load_live_mesh_osmb(sdir)
+            assert loaded is not None, f"Expected live hull OSMB for {preset}"
+            meta, gz_bytes = loaded
+            assert meta.stage == "hull"
+            assert meta.frames_integrated == 4
+            raw = gzip.decompress(gz_bytes)
+            magic, v_cnt, f_cnt, *_ = OSMB_HEADER_STRUCT.unpack_from(raw, 0)
+            assert magic == OSMB_MAGIC and v_cnt >= 8 and f_cnt >= 12
+            assert any(e["type"] == "live_mesh_updated" and e["stage"] == "hull" for e in events)
+
+        # Case 2: Tier 1 native depth sidecar separates a black-on-black object above Z=0 platter
+        sid_d = "scan_depth_auto"
+        sdir_d = tmp_path / sid_d
+        frames_d = sdir_d / "frames"
+        frames_d.mkdir(parents=True, exist_ok=True)
+        events_d: List[Dict[str, Any]] = []
+
+        async def _bcd(_sid: str, payload: Dict[str, Any]) -> None:
+            events_d.append(payload)
+
+        bc_d = LiveMeshBroadcaster(_bcd, min_interval_s=0.0)
+        mgr_d = LiveVisualHullManager(
+            publish_every_n=2,
+            host_ram_gb=16.0,
+            ram_probe_fn=lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 9216.0},
+        )
+        dw, dh = 160, 120
+        k_d = np.array([[120.0, 0.0, dw * 0.5], [0.0, 120.0, dh * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+        for idx, az_deg in enumerate((0.0, 90.0)):
+            az = math.radians(az_deg)
+            el = math.radians(35.0)
+            cam = np.array([240.0 * math.cos(el) * math.cos(az), 240.0 * math.cos(el) * math.sin(az), 240.0 * math.sin(el)])
+            r_mat, t_vec = _look_at_world_to_cam(cam, np.array([0.0, 0.0, 20.0]))
+            # Black object on black platter (RGB has zero contrast; only depth separates them!)
+            img_d, depth_m = _render_synthetic_view(
+                dw, dh, k_d, r_mat, t_vec, bg_gray=25, platter_gray=25, obj_gray=25
+            )
+            fp = frames_d / f"d_{idx:02d}.jpg"
+            cv2.imwrite(str(fp), img_d)
+            depth_m.astype("<f4").tofile(str(frames_d / f"d_{idx:02d}_depth.bin"))
+            (frames_d / f"d_{idx:02d}_depth.json").write_text(json.dumps({"width": dw, "height": dh}), encoding="utf-8")
+            frame_rec = {
+                "id": f"d_{idx:02d}",
+                "filename": f"d_{idx:02d}.jpg",
+                "analysis": {
+                    "width": dw,
+                    "height": dh,
+                    "verdict": "pass",
+                    "pose": {
+                        "pose_valid": True,
+                        "image_size": [dw, dh],
+                        "K": k_d.tolist(),
+                        "T_mat_to_cam": np.vstack([np.hstack([r_mat, t_vec[:, None]]), [0.0, 0.0, 0.0, 1.0]]).tolist(),
+                    },
+                },
+            }
+            await mgr_d.ingest_frame_now(sid_d, sdir_d, frame_rec, frame_path=fp, mat_preset="standard", broadcaster=bc_d)
+        await bc_d.flush(sid_d)
+        loaded_d = load_live_mesh_osmb(sdir_d)
+        assert loaded_d is not None
+        meta_d, gz_d = loaded_d
+        assert meta_d.stage == "hull" and meta_d.frames_integrated == 2
+        magic, v_cnt, f_cnt, *_ = OSMB_HEADER_STRUCT.unpack_from(gzip.decompress(gz_d), 0)
+        assert magic == OSMB_MAGIC and v_cnt >= 8 and f_cnt >= 12
+
+    asyncio.run(_run_cases())

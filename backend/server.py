@@ -869,7 +869,7 @@ class HubState:
         self._swift_caps_cache: Optional[tuple[str, int, int, float, EngineCapabilities]] = None
         # Capture-time bounded frame pre-staging, live visual hull & live preview mesh broadcaster (Project HyperMesh)
         self.prestage_manager = CapturePrestageManager()
-        self.live_hull_manager = LiveVisualHullManager()
+        self.live_hull_manager = LiveVisualHullManager(publish_every_n=2)
         self.live_mesh_broadcaster = LiveMeshBroadcaster(self.broadcast)
         # Connected SSE queues for /api/rig/events
         self.rig_sse_queues: Set[asyncio.Queue] = set()
@@ -5028,6 +5028,8 @@ async def _ingest_frame(
             sdir,
             frame_record,
             frame_path=frame_path,
+            thumb_path=thumb_path,
+            mat_preset=str(data.get("mat_preset") or "standard"),
             coverage_pct=float(cov.get("overall_coverage_pct") or 0.0),
             broadcaster=hub.live_mesh_broadcaster,
         )

@@ -30,6 +30,7 @@ import {
   disposeObject3D,
   MESH_SURFACE,
   createOrbit3DViewport,
+  resolveRigVisualDimensions,
   invalidateViewportMeshCache,
   parseDeviationBinary,
   resolveHeatmapGhostOverlay,
@@ -1319,6 +1320,7 @@ import { createStudioShell } from "./studio_shell.js";
       onMeasureStart: () => setMeshEditTool(null),
       onMeshLoaded: onScanModelShown,
       onFrame: checkMeshEditView,
+      enableRigOverlay: true,
     });
     const cadViewport = createOrbit3DViewport({
       containerId: "cadViewer3d", statusId: "cadViewerStatus", readoutId: "cadCaliperReadout",
@@ -3171,6 +3173,37 @@ import { createStudioShell } from "./studio_shell.js";
       renderDevices(s.connected_devices || [], { liveView: s.live_view });
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
+      syncScanViewportRigOverlay(s.rig, s.auto_scan);
+      if (switchedSession && Array.isArray(s.frames) && s.frames.length > 0 && !scanModel(s)) {
+        const radiusMm = resolveRigVisualDimensions(s.mat_preset, (s.rig || lastRigSnapshot)?.rig_profile).armRadiusMm;
+        for (const f of s.frames) {
+          const rp = f?.rig_pose;
+          const sp = f?.analysis?.pose;
+          if (rp && (rp.turntable_deg != null || rp.arm_deg != null)) {
+            scanViewport.addCameraFrustum({
+              turntable_deg: Number(rp.turntable_deg) || 0,
+              arm_deg: Number(rp.arm_deg ?? 25),
+              radius_mm: radiusMm,
+            });
+          } else if (sp?.pose_valid && sp.azimuth_deg != null && sp.elevation_deg != null) {
+            scanViewport.addCameraFrustum({
+              turntable_deg: Number(sp.azimuth_deg) || 0,
+              arm_deg: Number(sp.elevation_deg ?? 25),
+              radius_mm: radiusMm,
+            });
+          }
+        }
+        const openedAt = projectOpenCount;
+        const targetSid = s.id;
+        projectFetch(`/api/sessions/${encodeURIComponent(targetSid)}/live-mesh`)
+          .then(async (res) => {
+            if (!res.ok || openedAt !== projectOpenCount || currentSession?.id !== targetSid) return;
+            const buf = await res.arrayBuffer();
+            if (openedAt !== projectOpenCount || currentSession?.id !== targetSid) return;
+            scanViewport.updateLiveMesh(buf, { stage: "hull" });
+          })
+          .catch(() => {});
+      }
       drawRadar(s.coverage);
       const overallPct = Math.round(s.coverage?.overall_coverage_pct ?? 0);
       if (overallPct > 0) {
@@ -4571,6 +4604,29 @@ import { createStudioShell } from "./studio_shell.js";
       }
     });
 
+    function syncScanViewportRigOverlay(rig, autoScan, poseOverride = null) {
+      if (!scanViewport?.setRigPose) return;
+      const effRig = rig || lastRigSnapshot || null;
+      const effScan = autoScan || lastAutoScanState || null;
+      const scanning = Boolean(
+        autoScanRunning
+        || (effScan && ["running", "waiting_for_arm"].includes(String(effScan.status || "").toLowerCase()))
+      );
+      const ttDeg = poseOverride?.turntable_deg ?? effRig?.turntable_deg ?? 0;
+      const armDeg = poseOverride?.arm_deg ?? effRig?.arm_deg ?? 25;
+      scanViewport.setRigPose({
+        turntable_deg: Number(ttDeg) || 0,
+        arm_deg: Number(armDeg ?? 25),
+        mat_preset: currentSession?.mat_preset || "standard",
+        rig_profile: effRig?.rig_profile || "",
+        connected: Boolean(effRig?.connected),
+        busy: Boolean(effRig?.busy),
+        ai_active: isAiRigHardwareActive(),
+        scanning,
+      });
+      studioShellRef?.syncRigButton?.();
+    }
+
     function renderRigState(rig, autoScan) {
       const badge = document.getElementById("rigBadge");
       const box = document.getElementById("rigControlsBox");
@@ -4595,6 +4651,7 @@ import { createStudioShell } from "./studio_shell.js";
         lastRigSnapshot = rig;
       }
       if (effRig) {
+        syncScanViewportRigOverlay(effRig, effScan);
         const connected = !!effRig.connected;
         const btnReady = connected && (effRig.button_ready !== false);
         const ratio = Number(effRig.elevation_gear_ratio ?? 1.0);
@@ -5107,11 +5164,18 @@ import { createStudioShell } from "./studio_shell.js";
               syncClearAllFrames();
             }
             const rigPose = deltaFrame.rig_pose || null;
+            const solvedPose = deltaFrame.analysis?.pose || null;
+            const radiusMm = resolveRigVisualDimensions(currentSession?.mat_preset, lastRigSnapshot?.rig_profile).armRadiusMm;
             if (rigPose && (rigPose.turntable_deg != null || rigPose.arm_deg != null)) {
-              scanViewport.addCameraFrustum({
-                turntable_deg: Number(rigPose.turntable_deg) || 0,
-                arm_deg: Number(rigPose.arm_deg ?? 25),
-              });
+              const tt = Number(rigPose.turntable_deg) || 0;
+              const arm = Number(rigPose.arm_deg ?? 25);
+              scanViewport.addCameraFrustum({ turntable_deg: tt, arm_deg: arm, radius_mm: radiusMm });
+              syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, { turntable_deg: tt, arm_deg: arm });
+            } else if (solvedPose?.pose_valid && solvedPose.azimuth_deg != null && solvedPose.elevation_deg != null) {
+              const tt = Number(solvedPose.azimuth_deg) || 0;
+              const arm = Number(solvedPose.elevation_deg ?? 25);
+              scanViewport.addCameraFrustum({ turntable_deg: tt, arm_deg: arm, radius_mm: radiusMm });
+              syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, { turntable_deg: tt, arm_deg: arm });
             }
           }
           syncCaptureProfileAndSurfaceUi();
@@ -5180,6 +5244,10 @@ import { createStudioShell } from "./studio_shell.js";
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
           scanViewport.clearCameraFrustums();
+          if (!scanViewport.hasRigUserOverride?.()) {
+            scanViewport.setRigVisible?.(false);
+            studioShellRef?.syncRigButton?.();
+          }
           updateViewerLivePill({
             stage: "ready",
             elapsed_s: msg.job?.elapsed_s ?? msg.job?.elapsed_seconds ?? null,
@@ -11389,6 +11457,7 @@ import { createStudioShell } from "./studio_shell.js";
           avLine.style.color = vm.tone === "bad" ? "var(--red)" : (vm.tone === "ok" ? "var(--green)" : (vm.tone === "live" ? "#fde68a" : "var(--cyan)"));
         }
       }
+      syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState);
     }
 
     function applyActiveVisionActivity(act) {

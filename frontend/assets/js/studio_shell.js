@@ -328,6 +328,7 @@ export function createStudioShell({
     }
 
     syncGhostControl();
+    syncRigButton();
     if (typeof win?.requestAnimationFrame === "function") {
       win.requestAnimationFrame(() => {
         scanViewport?.resize?.();
@@ -339,6 +340,15 @@ export function createStudioShell({
 
   function hasRebuiltCad() {
     return Boolean(lastState.cadJob?.rebuilt_stl_url || lastState.session?.cad_rebuild?.stl_url);
+  }
+
+  function syncRigButton() {
+    const btn = $("btnStageRig");
+    if (!btn) return;
+    btn.hidden = activeLayer !== "raw";
+    const on = Boolean(scanViewport?.isRigVisible?.());
+    btn.setAttribute("aria-pressed", String(on));
+    btn.classList.toggle("active", on);
   }
 
   /** The Scan ↔ CAD blend belongs to the CAD viewport, and needs both models. */
@@ -1599,6 +1609,12 @@ export function createStudioShell({
         b.classList.toggle("active", on);
       }
     });
+    $("btnStageRig")?.addEventListener("click", () => {
+      if (!scanViewport?.setRigVisible) return;
+      const next = !scanViewport.isRigVisible?.();
+      scanViewport.setRigVisible(next, { userOverride: true });
+      syncRigButton();
+    });
     doc.querySelectorAll("#stageSectionGroup button[data-axis]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const axis = btn.dataset.axis || "off";
@@ -1810,6 +1826,7 @@ export function createStudioShell({
     syncBudgetControls();
     syncPhonePipControls();
     syncGhostControl();
+    syncRigButton();
     syncStagePanels();
     if (projectsDrawerOpen) renderProjectsDrawerList();
     if (rigDrawerOpen) renderRigDrawerContent();
@@ -1856,6 +1873,7 @@ export function createStudioShell({
     syncStage4ExtensionsBar,
     syncStoppedScanCard,
     syncBudgetControls,
+    syncRigButton,
     applyShotBudgetValue,
   };
 }

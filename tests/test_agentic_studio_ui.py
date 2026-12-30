@@ -483,6 +483,16 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         assert not jump_btn.is_visible()
 
         # 5. Stage 3: Review & Print 3-Card Dock (Reviewer BEFORE Print & Export)
+        assert not page.locator('[data-testid="stage-rig-btn"]').is_visible()
+        page.click('[data-testid="stage-tab-1"]')
+        rig_btn = page.locator('[data-testid="stage-rig-btn"]')
+        assert rig_btn.is_visible()
+        before_rig = rig_btn.get_attribute("aria-pressed")
+        rig_btn.click()
+        assert rig_btn.get_attribute("aria-pressed") != before_rig
+        rig_btn.click()
+        assert rig_btn.get_attribute("aria-pressed") == before_rig
+
         page.click('[data-testid="stage-tab-3"]')
         assert page.locator('[data-testid="stage-4-panel"]').is_visible()
         assert page.locator('[data-testid="s4-card-deviation"]').is_visible()

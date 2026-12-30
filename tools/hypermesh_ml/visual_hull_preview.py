@@ -362,6 +362,18 @@ class IncrementalVisualHullSession:
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                         "ready": self._views_applied >= self._min_views and prev_count > 0,
                     }
+                if self._views_applied >= 4 and prev_count >= 250 and new_count < max(32, int(0.08 * prev_count)):
+                    self._views_ignored += 1
+                    return {
+                        "accepted": False,
+                        "ignored": True,
+                        "reason": "outlier_carve_rejected",
+                        "views_applied": self._views_applied,
+                        "occupied_voxels": prev_count,
+                        "pruned_voxels": 0,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                        "ready": self._views_applied >= self._min_views and prev_count > 0,
+                    }
                 self._active_idx = self._active_idx[keep]
                 self._active_pts = self._active_pts[keep]
             else:

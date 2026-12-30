@@ -270,6 +270,371 @@ export function startCrossFadeTween({
 }
 
 /**
+ * Fixed column-major 4×4 mapping from ArUco calibration mat world mm `(x, y, z)`
+ * into Three.js Y-up view coordinates `(x, z, -y)` (`det = +1`, origin locked at platter center).
+ */
+export const MAT_WORLD_TO_VIEW = Object.freeze([
+  1, 0, 0, 0,
+  0, 0, -1, 0,
+  0, 1, 0, 0,
+  0, 0, 0, 1,
+]);
+
+/**
+ * Resolve visual dimensions (mm) for the 3D turntable & swinging elevation arm overlay.
+ */
+export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = "") {
+  const mat = String(matPreset || "standard").trim().toLowerCase();
+  const prof = String(rigProfile || "").trim().toLowerCase();
+  if (mat === "xl_450" || prof === "xl_450") {
+    return { key: "xl_450", platterRadiusMm: 225, innerRadiusMm: 192, armRadiusMm: 315, pivotHeightMm: 95, label: "AutoRig XL" };
+  }
+  if (mat === "macro") {
+    return { key: "macro", platterRadiusMm: 60, innerRadiusMm: 46, armRadiusMm: 165, pivotHeightMm: 55, label: "Macro Mat" };
+  }
+  return { key: "standard", platterRadiusMm: 101, innerRadiusMm: 82, armRadiusMm: 220, pivotHeightMm: 70, label: "Compact Rig" };
+}
+
+/**
+ * Build a lightweight, low-poly 3D turntable platter + swinging elevation arm / iPhone camera head.
+ * Matches `computeFrustumOrbitPosition()` identically: `armAzimuthGroup.rotation.y = -az`,
+ * `armElevGroup.rotation.z = +el`.
+ */
+export function createScanRigLayer(
+  threeMod,
+  {
+    onUpdate = null,
+    rafFn = (cb) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 16)),
+    cancelRafFn = (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id)),
+    nowFn = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()),
+  } = {}
+) {
+  const root = new threeMod.Group();
+  root.visible = false;
+  root.renderOrder = 1;
+
+  const armAzimuthGroup = new threeMod.Group();
+  const armElevGroup = new threeMod.Group();
+  root.add(armAzimuthGroup);
+  armAzimuthGroup.add(armElevGroup);
+
+  let platterGroup = null;
+  let trackGroup = null;
+  let armBodyGroup = null;
+  let currentDimKey = "";
+  let accentMats = [];
+  let fovMat = null;
+
+  let curAzDeg = 0;
+  let curElDeg = 25;
+  let targetAzDeg = 0;
+  let targetElDeg = 25;
+  let startAzDeg = 0;
+  let startElDeg = 25;
+  let animStartMs = 0;
+  let animDurMs = 260;
+  let animRafId = null;
+  let lastPose = {
+    turntable_deg: 0,
+    arm_deg: 25,
+    mat_preset: "standard",
+    rig_profile: "",
+    connected: false,
+    busy: false,
+    ai_active: false,
+    scanning: false,
+  };
+
+  function disposeGroup(grp) {
+    if (!grp) return;
+    const seenGeo = new Set();
+    const seenMat = new Set();
+    const walk = (obj) => {
+      if (obj.geometry && !seenGeo.has(obj.geometry)) {
+        seenGeo.add(obj.geometry);
+        obj.geometry.dispose?.();
+      }
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m && !seenMat.has(m)) {
+            seenMat.add(m);
+            m.dispose?.();
+          }
+        }
+      }
+      for (const ch of obj.children || []) walk(ch);
+    };
+    walk(grp);
+  }
+
+  function applyAngles(azDeg, elDeg) {
+    const azRad = ((Number(azDeg) || 0) * Math.PI) / 180;
+    const elRad = ((Number(elDeg) || 0) * Math.PI) / 180;
+    armAzimuthGroup.rotation.y = -azRad;
+    armElevGroup.rotation.z = elRad;
+  }
+
+  function applyAccentColor(aiActive, busy) {
+    const hex = aiActive ? 0xa855f7 : (busy ? 0xf59e0b : 0x22d3ee);
+    for (const m of accentMats) {
+      m?.color?.setHex?.(hex);
+    }
+    if (fovMat) {
+      fovMat.color?.setHex?.(hex);
+      fovMat.opacity = aiActive ? 0.16 : 0.10;
+    }
+  }
+
+  function rebuildGeometry(dims) {
+    if (platterGroup) { root.remove(platterGroup); disposeGroup(platterGroup); }
+    if (trackGroup) { armAzimuthGroup.remove(trackGroup); disposeGroup(trackGroup); }
+    if (armBodyGroup) { armElevGroup.remove(armBodyGroup); disposeGroup(armBodyGroup); }
+    accentMats = [];
+    fovMat = null;
+
+    const { platterRadiusMm: pR, innerRadiusMm: inR, armRadiusMm: aR, pivotHeightMm: pH } = dims;
+
+    // 1. Platter disk (top at y = -0.6 so zero z-fighting with y = 0 meshes)
+    platterGroup = new threeMod.Group();
+    const deckMat = new threeMod.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.85,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const deck = new threeMod.Mesh(new threeMod.CylinderGeometry(pR, pR, 4.0, 48), deckMat);
+    deck.position.set(0, -2.6, 0);
+    platterGroup.add(deck);
+
+    const outerRingMat = new threeMod.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.65 });
+    accentMats.push(outerRingMat);
+    const outerRing = new threeMod.Mesh(new threeMod.RingGeometry(pR - 2.0, pR + 1.2, 64), outerRingMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.set(0, -0.5, 0);
+    platterGroup.add(outerRing);
+
+    const innerRingMat = new threeMod.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35 });
+    const innerRing = new threeMod.Mesh(new threeMod.RingGeometry(inR - 1.2, inR, 64), innerRingMat);
+    innerRing.rotation.x = -Math.PI / 2;
+    innerRing.position.set(0, -0.48, 0);
+    platterGroup.add(innerRing);
+
+    // 24 radial 15° tick segments around the rim
+    if (threeMod.BufferGeometry && threeMod.BufferAttribute && threeMod.LineSegments && threeMod.LineBasicMaterial) {
+      const tickPos = new Float32Array(24 * 2 * 3);
+      for (let i = 0; i < 24; i += 1) {
+        const ang = (i * 15 * Math.PI) / 180;
+        const r0 = i % 6 === 0 ? pR - 12 : pR - 6;
+        const o = i * 6;
+        tickPos[o] = r0 * Math.cos(ang);
+        tickPos[o + 1] = -0.42;
+        tickPos[o + 2] = r0 * Math.sin(ang);
+        tickPos[o + 3] = (pR + 2) * Math.cos(ang);
+        tickPos[o + 4] = -0.42;
+        tickPos[o + 5] = (pR + 2) * Math.sin(ang);
+      }
+      const tickGeom = new threeMod.BufferGeometry();
+      tickGeom.setAttribute("position", new threeMod.BufferAttribute(tickPos, 3));
+      const ticks = new threeMod.LineSegments(
+        tickGeom,
+        new threeMod.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.55 })
+      );
+      platterGroup.add(ticks);
+    }
+
+    // 0° index marker wedge at +X
+    const zeroMat = new threeMod.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.9 });
+    accentMats.push(zeroMat);
+    const zeroMarker = new threeMod.Mesh(new threeMod.BoxGeometry(10, 1.8, 4.5), zeroMat);
+    zeroMarker.position.set(pR + 4, -0.4, 0);
+    platterGroup.add(zeroMarker);
+
+    // Subtle grounded base ring underneath (y = -10)
+    const baseMat = new threeMod.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.35 });
+    const baseRing = new threeMod.Mesh(new threeMod.TorusGeometry(pR * 0.72, 1.5, 8, 48), baseMat);
+    baseRing.rotation.x = Math.PI / 2;
+    baseRing.position.set(0, -10, 0);
+    platterGroup.add(baseRing);
+
+    root.add(platterGroup);
+
+    // 2. Arm azimuth track group (twin trunnion hubs + 0°–85° elevation arc track)
+    trackGroup = new threeMod.Group();
+    const strutMat = new threeMod.MeshStandardMaterial({
+      color: 0x475569,
+      roughness: 0.65,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.7,
+    });
+    const halfSpan = Math.max(28, pR * 0.42);
+    for (const sz of [-1, 1]) {
+      const hub = new threeMod.Mesh(new threeMod.CylinderGeometry(7, 7, 6, 16), strutMat);
+      hub.rotation.x = Math.PI / 2;
+      hub.position.set(0, 0, sz * halfSpan);
+      trackGroup.add(hub);
+
+      const post = new threeMod.Mesh(new threeMod.BoxGeometry(8, pH, 5), strutMat);
+      post.position.set(0, -pH * 0.5, sz * halfSpan);
+      trackGroup.add(post);
+    }
+
+    if (threeMod.BufferGeometry && threeMod.BufferAttribute && threeMod.Line && threeMod.LineBasicMaterial) {
+      const segs = 32;
+      const arcPos = new Float32Array((segs + 1) * 3);
+      for (let i = 0; i <= segs; i += 1) {
+        const rad = ((i / segs) * 85 * Math.PI) / 180;
+        arcPos[i * 3] = aR * Math.cos(rad);
+        arcPos[i * 3 + 1] = aR * Math.sin(rad);
+        arcPos[i * 3 + 2] = 0;
+      }
+      const arcGeom = new threeMod.BufferGeometry();
+      arcGeom.setAttribute("position", new threeMod.BufferAttribute(arcPos, 3));
+      const arcMat = new threeMod.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.42 });
+      accentMats.push(arcMat);
+      trackGroup.add(new threeMod.Line(arcGeom, arcMat));
+    }
+    armAzimuthGroup.add(trackGroup);
+
+    // 3. Swinging elevation arm + stylized landscape iPhone camera head + FOV aim cone
+    armBodyGroup = new threeMod.Group();
+    const yokeMat = new threeMod.MeshStandardMaterial({
+      color: 0x64748b,
+      roughness: 0.55,
+      metalness: 0.4,
+      transparent: true,
+      opacity: 0.78,
+    });
+    for (const sz of [-1, 1]) {
+      const armBeam = new threeMod.Mesh(new threeMod.BoxGeometry(aR, 5, 4), yokeMat);
+      armBeam.position.set(aR * 0.5, 0, sz * halfSpan * 0.65);
+      armBodyGroup.add(armBeam);
+    }
+    const cross = new threeMod.Mesh(new threeMod.BoxGeometry(6, 7, halfSpan * 1.35), yokeMat);
+    cross.position.set(aR, 0, 0);
+    armBodyGroup.add(cross);
+
+    // Stylized landscape iPhone body at (aR, 0, 0) facing -X toward platter center
+    const phoneBodyMat = new threeMod.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.65 });
+    const phoneBody = new threeMod.Mesh(new threeMod.BoxGeometry(6, 18, 36), phoneBodyMat);
+    phoneBody.position.set(aR, 0, 0);
+    armBodyGroup.add(phoneBody);
+
+    const lensMat = new threeMod.MeshBasicMaterial({ color: 0x22d3ee });
+    accentMats.push(lensMat);
+    const lensRing = new threeMod.Mesh(new threeMod.TorusGeometry(4.2, 0.9, 8, 24), lensMat);
+    lensRing.rotation.y = Math.PI / 2;
+    lensRing.position.set(aR - 3.6, 2, -6);
+    armBodyGroup.add(lensRing);
+
+    // Translucent FOV cone pointing from camera head toward platter center (-X)
+    const coneLen = Math.max(40, aR * 0.62);
+    fovMat = new threeMod.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.10,
+      depthWrite: false,
+      wireframe: false,
+    });
+    const coneGeom = new threeMod.ConeGeometry(Math.max(18, coneLen * 0.28), coneLen, 4, 1, true);
+    coneGeom.rotateZ(-Math.PI / 2); // tip at -X? wait: Cone tip is +Y, rotateZ(-PI/2) puts tip at +X (camera), base toward -X (part)
+    const fovCone = new threeMod.Mesh(coneGeom, fovMat);
+    fovCone.position.set(aR - 4 - coneLen * 0.5, 0, 0);
+    armBodyGroup.add(fovCone);
+
+    armElevGroup.add(armBodyGroup);
+    currentDimKey = dims.key;
+  }
+
+  function stopAnim() {
+    if (animRafId !== null) {
+      cancelRafFn(animRafId);
+      animRafId = null;
+    }
+  }
+
+  function stepAnim(now) {
+    animRafId = null;
+    const ts = Number.isFinite(now) ? now : nowFn();
+    const rawT = animDurMs > 0 ? Math.max(0, Math.min(1, (ts - animStartMs) / animDurMs)) : 1;
+    const eased = 1 - ((1 - rawT) ** 3);
+    curAzDeg = startAzDeg + (targetAzDeg - startAzDeg) * eased;
+    curElDeg = startElDeg + (targetElDeg - startElDeg) * eased;
+    applyAngles(curAzDeg, curElDeg);
+    onUpdate?.();
+    if (rawT < 1) {
+      animRafId = rafFn(stepAnim);
+    }
+  }
+
+  function setPose(pose = {}, { immediate = false } = {}) {
+    const merged = { ...lastPose, ...(pose || {}) };
+    const nextAz = Number.isFinite(Number(merged.turntable_deg)) ? Number(merged.turntable_deg) : curAzDeg;
+    const nextEl = Math.max(0, Math.min(85, Number.isFinite(Number(merged.arm_deg)) ? Number(merged.arm_deg) : curElDeg));
+    merged.turntable_deg = nextAz;
+    merged.arm_deg = nextEl;
+    lastPose = merged;
+
+    const dims = resolveRigVisualDimensions(merged.mat_preset, merged.rig_profile);
+    if (dims.key !== currentDimKey) {
+      rebuildGeometry(dims);
+    }
+    applyAccentColor(Boolean(merged.ai_active), Boolean(merged.busy));
+
+    // Shortest angular path for turntable azimuth interpolation
+    let deltaAz = ((nextAz - curAzDeg + 540) % 360) - 180;
+    if (Math.abs(nextAz - curAzDeg) < 1e-4) deltaAz = 0;
+
+    if (immediate || (Math.abs(deltaAz) < 0.05 && Math.abs(nextEl - curElDeg) < 0.05)) {
+      stopAnim();
+      curAzDeg = nextAz;
+      curElDeg = nextEl;
+      targetAzDeg = nextAz;
+      targetElDeg = nextEl;
+      applyAngles(curAzDeg, curElDeg);
+      onUpdate?.();
+      return;
+    }
+    stopAnim();
+    startAzDeg = curAzDeg;
+    startElDeg = curElDeg;
+    targetAzDeg = curAzDeg + deltaAz;
+    targetElDeg = nextEl;
+    animStartMs = nowFn();
+    animDurMs = 260;
+    animRafId = rafFn(stepAnim);
+  }
+
+  function setVisible(visible) {
+    root.visible = Boolean(visible);
+    onUpdate?.();
+  }
+
+  function dispose() {
+    stopAnim();
+    if (platterGroup) { root.remove(platterGroup); disposeGroup(platterGroup); platterGroup = null; }
+    if (trackGroup) { armAzimuthGroup.remove(trackGroup); disposeGroup(trackGroup); trackGroup = null; }
+    if (armBodyGroup) { armElevGroup.remove(armBodyGroup); disposeGroup(armBodyGroup); armBodyGroup = null; }
+    accentMats = [];
+    fovMat = null;
+    currentDimKey = "";
+  }
+
+  return {
+    group: root,
+    armAzimuthGroup,
+    armElevGroup,
+    setPose,
+    setVisible,
+    isVisible: () => Boolean(root.visible),
+    getState: () => ({ ...lastPose, curAzDeg, curElDeg, dimKey: currentDimKey, visible: Boolean(root.visible) }),
+    dispose,
+  };
+}
+
+/**
  * Pre-allocated pooled live-mesh layer (`MAX_FACES = 80_000`, `MAX_VERTS = 160_000`).
  * Updates in-place via TypedArray `.set()` + `setDrawRange` with zero per-frame GPU buffer reallocation.
  */
@@ -309,7 +674,10 @@ export function createLiveMeshStreamLayer(
   let lastVertCount = 0;
   let lastFaceCount = 0;
 
-  function update(osmbArrayBuffer, { getStlToViewMatrix, existingStlToView = null, hadMesh = false } = {}) {
+  function update(
+    osmbArrayBuffer,
+    { getStlToViewMatrix, existingStlToView = null, hadMesh = false, colorHex = null, opacity = 0.92 } = {}
+  ) {
     const parsed = parseViewportMeshBinary(osmbArrayBuffer);
     const vCount = Math.min(parsed.vertexCount, maxVerts);
     const fCount = Math.min(parsed.faceCount, maxFaces);
@@ -377,7 +745,8 @@ export function createLiveMeshStreamLayer(
       normAttr.needsUpdate = true;
       if (typeof geom.computeBoundingSphere === "function") geom.computeBoundingSphere();
       mesh.visible = writeFaces > 0;
-      mat.opacity = 0.92;
+      if (colorHex !== null && mat.color?.setHex) mat.color.setHex(colorHex);
+      mat.opacity = opacity;
       lastVertCount = vCount;
       const shouldFrame = !hadMesh && !liveHasFramed;
       if (shouldFrame) liveHasFramed = true;
@@ -401,7 +770,8 @@ export function createLiveMeshStreamLayer(
     normAttr.needsUpdate = true;
     if (typeof geom.computeBoundingSphere === "function") geom.computeBoundingSphere();
     mesh.visible = true;
-    mat.opacity = 0.92;
+    if (colorHex !== null && mat.color?.setHex) mat.color.setHex(colorHex);
+    mat.opacity = opacity;
 
     const shouldFrame = !hadMesh && !liveHasFramed;
     if (shouldFrame) liveHasFramed = true;
@@ -1098,6 +1468,7 @@ export function createOrbit3DViewport({
   onHeatmapHover = null,
   onHeatmapPick = null,
   onFrame = null,
+  enableRigOverlay = false,
   stlToViewMatrixFn = null,
   reframeFn = null,
   toastFn = showToast,
@@ -1131,6 +1502,9 @@ export function createOrbit3DViewport({
   let activeMesh = null;
   let liveMeshLayer = null;
   let frustumLayer = null;
+  let rigLayer = null;
+  let rigUserOverride = null; // null = auto, true = pinned on, false = pinned off
+  let rigFramedDimKey = "";
   let activeCrossFade = null;
   let fadeOutMesh = null;
   let heatmapMesh = null;
@@ -1258,15 +1632,20 @@ export function createOrbit3DViewport({
   function updateLiveMesh(osmbArrayBuffer, opts = {}) {
     if (!scene || !THREE || !liveMeshLayer) return false;
     try {
+      const stage = String(opts?.stage || "hull").toLowerCase();
+      const isHull = stage === "hull";
       const hadMesh = Boolean(activeMesh || heatmapMesh);
+      const lockedTf = isHull && !activeMesh && !heatmapMesh ? Array.from(MAT_WORLD_TO_VIEW) : stlToView;
       const res = liveMeshLayer.update(osmbArrayBuffer, {
         getStlToViewMatrix,
-        existingStlToView: stlToView,
+        existingStlToView: lockedTf,
         hadMesh,
+        colorHex: isHull ? 0x38bdf8 : meshColor,
+        opacity: isHull ? 0.84 : 0.92,
       });
       if (!res.ok) return false;
       setEmpty(false);
-      if (!stlToView && res.stlToView) {
+      if (res.stlToView && (!stlToView || (isHull && !activeMesh && !heatmapMesh))) {
         stlToView = res.stlToView;
       }
       if (!shownSize && res.size) {
@@ -1279,9 +1658,12 @@ export function createOrbit3DViewport({
         );
       }
       if (res.shouldFrame && res.size && camera && controls) {
-        const maxDim = Math.max(...res.size, 30);
-        camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
-        controls.target.set(0, res.size[2] * 0.45, 0);
+        const rigDim = rigLayer?.isVisible?.()
+          ? resolveRigVisualDimensions(rigLayer.getState().mat_preset, rigLayer.getState().rig_profile)
+          : null;
+        const maxDim = Math.max(...res.size, rigDim ? rigDim.platterRadiusMm * 1.4 : 0, 30);
+        camera.position.set(maxDim * 1.45, maxDim * 1.05, maxDim * 1.45);
+        controls.target.set(0, Math.max(res.size[2] * 0.45, 20), 0);
         controls.update();
       }
       if (opts?.stage) {
@@ -1292,6 +1674,53 @@ export function createOrbit3DViewport({
     } catch {
       return false;
     }
+  }
+
+  function setRigPose(pose = {}) {
+    if (!rigLayer) return false;
+    const prevVisible = rigLayer.isVisible();
+    rigLayer.setPose(pose);
+    const shouldAutoShow = Boolean(pose?.connected || pose?.scanning || pose?.ai_active);
+    if (rigUserOverride === null) {
+      if (shouldAutoShow) {
+        rigLayer.setVisible(true);
+      }
+    } else {
+      rigLayer.setVisible(rigUserOverride);
+    }
+    const st = rigLayer.getState();
+    const isNowVis = rigLayer.isVisible();
+    if (isNowVis && !activeMesh && !heatmapMesh && !liveMeshLayer?.isVisible?.() && camera && controls) {
+      if (!prevVisible || st.dimKey !== rigFramedDimKey) {
+        const dims = resolveRigVisualDimensions(st.mat_preset, st.rig_profile);
+        const r = dims.armRadiusMm;
+        camera.position.set(r * 1.45, r * 0.95, r * 1.45);
+        controls.target.set(0, dims.pivotHeightMm * 0.45, 0);
+        controls.update();
+        rigFramedDimKey = st.dimKey;
+      }
+    }
+    if (isNowVis) setEmpty(false);
+    render();
+    return true;
+  }
+
+  function setRigVisible(visible, { userOverride = false } = {}) {
+    if (userOverride) rigUserOverride = Boolean(visible);
+    if (!rigLayer) return false;
+    rigLayer.setVisible(Boolean(visible));
+    if (visible && !activeMesh && !heatmapMesh && !liveMeshLayer?.isVisible?.() && camera && controls) {
+      const st = rigLayer.getState();
+      const dims = resolveRigVisualDimensions(st.mat_preset, st.rig_profile);
+      const r = dims.armRadiusMm;
+      camera.position.set(r * 1.45, r * 0.95, r * 1.45);
+      controls.target.set(0, dims.pivotHeightMm * 0.45, 0);
+      controls.update();
+      rigFramedDimKey = st.dimKey;
+      setEmpty(false);
+    }
+    render();
+    return rigLayer.isVisible();
   }
 
   function addCameraFrustum(pose = {}) {
@@ -1830,6 +2259,10 @@ export function createOrbit3DViewport({
     liveMeshLayer = createLiveMeshStreamLayer(THREE, { color: meshColor });
     frustumLayer = createCameraFrustumRingLayer(THREE);
     scene.add(liveMeshLayer.mesh, frustumLayer.mesh);
+    if (enableRigOverlay) {
+      rigLayer = createScanRigLayer(THREE, { onUpdate: render });
+      scene.add(rigLayer.group);
+    }
 
     raycaster = new THREE.Raycaster();
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
@@ -2169,6 +2602,10 @@ export function createOrbit3DViewport({
     clearLiveMesh,
     addCameraFrustum,
     clearCameraFrustums,
+    setRigPose,
+    setRigVisible,
+    isRigVisible: () => Boolean(rigLayer?.isVisible?.()),
+    hasRigUserOverride: () => rigUserOverride !== null,
     isHeatmapActive: () => Boolean(heatmapMesh),
     hasScanGhost: () => Boolean(scanGhostMesh),
     hasLiveMesh: () => Boolean(liveMeshLayer?.isVisible?.()),

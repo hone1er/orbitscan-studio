@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -40,6 +42,34 @@ DEFAULT_LIVE_HULL_BOUNDS_MM: Tuple[Tuple[float, float, float], Tuple[float, floa
     (-160.0, -160.0, 0.0),
     (160.0, 160.0, 260.0),
 )
+
+_MAX_DEPTH_SIDECAR_BYTES = 32 * 1024 * 1024
+_AUTO_MASK_MAX_DIM = 320
+
+
+def live_hull_config_for_preset(mat_preset: Optional[str]) -> Dict[str, Any]:
+    """Return calibrated workspace bounds and mat radii (mm) for a given calibration mat preset."""
+    key = str(mat_preset or "standard").strip().lower()
+    if key == "xl_450":
+        return {
+            "bounds_mm": ((-210.0, -210.0, 0.0), (210.0, 210.0, 260.0)),
+            "inner_r": 198.0,
+            "outer_r": 230.0,
+            "max_h": 260.0,
+        }
+    if key == "macro":
+        return {
+            "bounds_mm": ((-65.0, -65.0, 0.0), (65.0, 65.0, 130.0)),
+            "inner_r": 46.0,
+            "outer_r": 62.0,
+            "max_h": 130.0,
+        }
+    return {
+        "bounds_mm": ((-110.0, -110.0, 0.0), (110.0, 110.0, 200.0)),
+        "inner_r": 82.0,
+        "outer_r": 104.0,
+        "max_h": 200.0,
+    }
 
 
 def _load_incremental_hull_cls() -> Optional[Any]:
@@ -95,7 +125,27 @@ def extract_calibrated_pose_for_hull(
     if pose.get("K") is not None:
         k_cand = np.asarray(pose["K"], dtype=np.float64)
         if k_cand.shape == (3, 3) and np.all(np.isfinite(k_cand)):
-            k_mat = k_cand
+            k_mat = k_cand.copy()
+            if mask_shape is not None:
+                mh, mw = int(mask_shape[0]), int(mask_shape[1])
+                src_w, src_h = 0, 0
+                raw_size = pose.get("image_size")
+                if isinstance(raw_size, (list, tuple)) and len(raw_size) >= 2:
+                    try:
+                        src_w, src_h = int(raw_size[0]), int(raw_size[1])
+                    except (TypeError, ValueError):
+                        src_w, src_h = 0, 0
+                if src_w <= 0 or src_h <= 0:
+                    try:
+                        src_w = int(pose.get("image_width") or analysis.get("width") or 0)
+                        src_h = int(pose.get("image_height") or analysis.get("height") or 0)
+                    except (TypeError, ValueError):
+                        src_w, src_h = 0, 0
+                if src_w > 0 and src_h > 0 and mw > 0 and mh > 0 and (mw != src_w or mh != src_h):
+                    sx = float(mw) / float(src_w)
+                    sy = float(mh) / float(src_h)
+                    k_mat[0, :] *= sx
+                    k_mat[1, :] *= sy
     if k_mat is None:
         h, w = mask_shape if mask_shape is not None else (
             int(pose.get("image_height") or 1080),
@@ -158,6 +208,273 @@ def _load_foreground_mask(
     return (img > 127).astype(np.uint8)
 
 
+def _orient_array_exif(arr: np.ndarray, ori: int) -> np.ndarray:
+    if ori == 2:
+        return np.fliplr(arr)
+    if ori == 3:
+        return np.rot90(arr, 2)
+    if ori == 4:
+        return np.flipud(arr)
+    if ori == 5:
+        return np.transpose(arr, (1, 0) + tuple(range(2, arr.ndim)))
+    if ori == 6:
+        return np.rot90(arr, -1)
+    if ori == 7:
+        return np.flipud(np.rot90(arr, 1))
+    if ori == 8:
+        return np.rot90(arr, 1)
+    return arr
+
+
+def _project_circle_mask(
+    h: int,
+    w: int,
+    k_mat: np.ndarray,
+    r_mat: np.ndarray,
+    t_vec: np.ndarray,
+    radius: float,
+    z_values: Tuple[float, ...],
+    *,
+    segs: int = 48,
+) -> np.ndarray:
+    angles = np.linspace(0.0, 2.0 * math.pi, segs, endpoint=False, dtype=np.float64)
+    pts_list = []
+    for z_val in z_values:
+        ring = np.stack(
+            (radius * np.cos(angles), radius * np.sin(angles), np.full_like(angles, z_val)),
+            axis=1,
+        )
+        pts_list.append(ring)
+    pts_w = np.vstack(pts_list)
+    pts_c = (pts_w @ r_mat.T) + t_vec[None, :]
+    valid = pts_c[:, 2] > 1.0
+    out = np.zeros((h, w), dtype=np.uint8)
+    if int(np.sum(valid)) < 3:
+        return out
+    pts_v = pts_c[valid]
+    proj = pts_v @ k_mat.T
+    uv = proj[:, :2] / proj[:, 2:3]
+    uv = np.clip(uv, -float(w * 2), float(w * 3))
+    uv_i = np.rint(uv).astype(np.int32).reshape(-1, 1, 2)
+    hull = cv2.convexHull(uv_i)
+    cv2.fillConvexPoly(out, hull, 255)
+    return out
+
+
+def _postprocess_live_mask(raw_fg: np.ndarray, *, close_k: int = 5, dilate_k: int = 3) -> Optional[np.ndarray]:
+    mask = (raw_fg > 0).astype(np.uint8) * 255
+    if close_k >= 3:
+        kern_c = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (close_k, close_k))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kern_c)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    filled = np.zeros_like(mask)
+    cv2.drawContours(filled, contours, -1, 255, thickness=-1)
+    if dilate_k >= 3:
+        kern_d = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_k, dilate_k))
+        filled = cv2.dilate(filled, kern_d, iterations=1)
+    fg_frac = float(np.count_nonzero(filled)) / float(max(1, filled.size))
+    if not (0.008 <= fg_frac <= 0.90):
+        return None
+    return (filled > 127).astype(np.uint8)
+
+
+def _extract_depth_sidecar_mask(
+    frame_record: Dict[str, Any],
+    *,
+    session_dir: Path,
+    frame_path: Path,
+    mat_cfg: Dict[str, Any],
+) -> Optional[np.ndarray]:
+    depth_bin = _safe_contained_mask_path(session_dir, frame_path.with_name(f"{frame_path.stem}_depth.bin"))
+    depth_json = _safe_contained_mask_path(session_dir, frame_path.with_name(f"{frame_path.stem}_depth.json"))
+    if depth_bin is None or depth_json is None:
+        return None
+    try:
+        if depth_json.stat().st_size > 128 * 1024 or depth_bin.stat().st_size > _MAX_DEPTH_SIDECAR_BYTES:
+            return None
+        meta = json.loads(depth_json.read_text(encoding="utf-8"))
+        dw = int(meta.get("width") or 0)
+        dh = int(meta.get("height") or 0)
+        if dw < 8 or dh < 8 or depth_bin.stat().st_size != dw * dh * 4:
+            return None
+        z_m = np.fromfile(str(depth_bin), dtype="<f4")
+        if z_m.size != dw * dh:
+            return None
+        ori_raw = meta.get("orientation")
+        ori = int(ori_raw) if isinstance(ori_raw, (int, np.integer)) and not isinstance(ori_raw, bool) and 1 <= int(ori_raw) <= 8 else 1
+        z_mm = _orient_array_exif(z_m.reshape(dh, dw).astype(np.float64) * 1000.0, ori)
+    except Exception:
+        return None
+
+    eff_h, eff_w = z_mm.shape
+    pose = extract_calibrated_pose_for_hull(frame_record, mask_shape=(eff_h, eff_w))
+    if pose is None:
+        return None
+    k_mat, r_mat, t_vec = pose
+    try:
+        k_inv = np.linalg.inv(k_mat)
+    except np.linalg.LinAlgError:
+        return None
+
+    uu, vv = np.meshgrid(np.arange(eff_w, dtype=np.float64), np.arange(eff_h, dtype=np.float64))
+    rays_px = np.stack((uu, vv, np.ones_like(uu)), axis=-1).reshape(-1, 3)
+    d_world = (rays_px @ k_inv.T) @ r_mat
+    cam_c = -(r_mat.T @ t_vec)
+
+    z_flat = z_mm.reshape(-1)
+    finite_z = np.isfinite(z_flat) & (z_flat > 10.0) & (z_flat < 5000.0)
+    if not np.any(finite_z):
+        return None
+
+    p_world = cam_c[None, :] + (z_flat[:, None] * d_world)
+    r_world = np.hypot(p_world[:, 0], p_world[:, 1])
+    inner_r = float(mat_cfg["inner_r"])
+    max_h = float(mat_cfg["max_h"])
+
+    dz = d_world[:, 2]
+    plane_valid = dz < -1e-4
+    z_plane_cam = np.where(plane_valid, -cam_c[2] / np.where(plane_valid, dz, -1.0), np.inf)
+    above_plane = (~plane_valid) | ((z_plane_cam - z_flat) >= 8.0)
+
+    fg_flat = (
+        finite_z
+        & (r_world <= inner_r * 1.05)
+        & (p_world[:, 2] >= 5.0)
+        & (p_world[:, 2] <= max_h + 20.0)
+        & above_plane
+    )
+    return _postprocess_live_mask(fg_flat.reshape(eff_h, eff_w).astype(np.uint8), close_k=3, dilate_k=3)
+
+
+def _extract_auto_grabcut_mask(
+    frame_record: Dict[str, Any],
+    *,
+    session_dir: Path,
+    frame_path: Optional[Path],
+    thumb_path: Optional[Path],
+    mat_cfg: Dict[str, Any],
+) -> Optional[np.ndarray]:
+    img_path: Optional[Path] = None
+    if thumb_path is not None:
+        img_path = _safe_contained_mask_path(session_dir, thumb_path)
+    if img_path is None and frame_path is not None:
+        img_path = _safe_contained_mask_path(session_dir, frame_path)
+    if img_path is None:
+        return None
+
+    bgr = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
+    if bgr is None or bgr.size == 0:
+        return None
+    ih, iw = bgr.shape[:2]
+    scale = min(1.0, float(_AUTO_MASK_MAX_DIM) / float(max(ih, iw)))
+    if scale < 1.0:
+        bgr = cv2.resize(
+            bgr,
+            (max(16, int(round(iw * scale))), max(16, int(round(ih * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    h, w = bgr.shape[:2]
+    pose = extract_calibrated_pose_for_hull(frame_record, mask_shape=(h, w))
+    if pose is None:
+        return None
+    k_mat, r_mat, t_vec = pose
+
+    inner_r = float(mat_cfg["inner_r"])
+    outer_r = float(mat_cfg["outer_r"])
+    max_h = float(mat_cfg["max_h"])
+
+    cyl_mask = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r * 1.04, (0.0, max_h))
+    if int(np.count_nonzero(cyl_mask)) < 24:
+        return None
+    platter_mask = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r, (0.0,))
+    core_mask = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r * 0.72, (0.0,))
+    ring_outer = _project_circle_mask(h, w, k_mat, r_mat, t_vec, outer_r * 1.06, (0.0,))
+    ring_inner = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r * 0.92, (0.0,))
+    marker_ring = (ring_outer > 0) & (ring_inner == 0)
+
+    ann_outer = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r * 0.98, (0.0,))
+    ann_inner = _project_circle_mask(h, w, k_mat, r_mat, t_vec, inner_r * 0.85, (0.0,))
+    annulus_mask = (ann_outer > 0) & (ann_inner == 0)
+
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
+    l_chan = lab[:, :, 0]
+    gx = cv2.Sobel(l_chan, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(l_chan, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+
+    ann_samples = lab[annulus_mask & (l_chan <= 175.0)]
+    if len(ann_samples) < 12:
+        ann_samples = lab[annulus_mask]
+    has_platter_ref = len(ann_samples) >= 8
+    if has_platter_ref:
+        platter_med = np.median(ann_samples, axis=0)
+        dist_lab = np.linalg.norm(lab - platter_med[None, None, :], axis=2)
+    else:
+        dist_lab = np.zeros((h, w), dtype=np.float32)
+
+    gc_mask = np.full((h, w), cv2.GC_BGD, dtype=np.uint8)
+    inside_cyl = cyl_mask > 0
+    above_platter = inside_cyl & (platter_mask == 0)
+    gc_mask[above_platter | (inside_cyl & (core_mask > 0))] = cv2.GC_PR_FGD
+    if has_platter_ref:
+        bare_platter = inside_cyl & (platter_mask > 0) & (dist_lab < 18.0) & (grad < 28.0)
+        gc_mask[bare_platter] = cv2.GC_PR_BGD
+        gc_mask[inside_cyl & annulus_mask & (dist_lab < 22.0) & (grad < 32.0)] = cv2.GC_PR_BGD
+        gc_mask[inside_cyl & (core_mask > 0) & ((dist_lab >= 24.0) | (grad >= 34.0))] = cv2.GC_FGD
+    else:
+        gc_mask[inside_cyl & (core_mask > 0) & (grad >= 32.0)] = cv2.GC_FGD
+    # Clear bright white ArUco marker ring pixels that belong to the mat border
+    gc_mask[marker_ring & (l_chan > 175.0)] = cv2.GC_BGD
+
+    has_bg = bool(np.any((gc_mask == cv2.GC_BGD) | (gc_mask == cv2.GC_PR_BGD)))
+    has_fg = bool(np.any((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)))
+    if has_bg and has_fg:
+        try:
+            bgd_model = np.zeros((1, 65), np.float64)
+            fgd_model = np.zeros((1, 65), np.float64)
+            cv2.grabCut(bgr, gc_mask, None, bgd_model, fgd_model, 2, cv2.GC_INIT_WITH_MASK)
+            raw_fg = ((gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD)) & inside_cyl
+            cleaned = _postprocess_live_mask(raw_fg.astype(np.uint8), close_k=5, dilate_k=3)
+            if cleaned is not None:
+                return cleaned
+        except cv2.error:
+            pass
+
+    # Fallback: contrasting/textured pixels inside the projected 3D cylinder (excluding bright marker ring)
+    if has_platter_ref:
+        fallback_fg = inside_cyl & (~(marker_ring & (l_chan > 175.0))) & ((dist_lab >= 24.0) | (grad >= 34.0))
+    else:
+        fallback_fg = inside_cyl & (~(marker_ring & (l_chan > 175.0))) & (grad >= 34.0)
+    return _postprocess_live_mask(fallback_fg.astype(np.uint8), close_k=5, dilate_k=3)
+
+
+def _extract_live_foreground_mask(
+    frame_record: Dict[str, Any],
+    *,
+    session_dir: Path,
+    frame_path: Optional[Path] = None,
+    thumb_path: Optional[Path] = None,
+    mat_preset: Optional[str] = None,
+) -> Optional[np.ndarray]:
+    mat_cfg = live_hull_config_for_preset(mat_preset)
+    if frame_path is not None:
+        depth_mask = _extract_depth_sidecar_mask(
+            frame_record,
+            session_dir=session_dir,
+            frame_path=frame_path,
+            mat_cfg=mat_cfg,
+        )
+        if depth_mask is not None:
+            return depth_mask
+    return _extract_auto_grabcut_mask(
+        frame_record,
+        session_dir=session_dir,
+        frame_path=frame_path,
+        thumb_path=thumb_path,
+        mat_cfg=mat_cfg,
+    )
 def _extract_mesh_tuple(raw_res: Any) -> Optional[Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]]:
     """Normalize mesh result from `IncrementalVisualHullSession` (`VisualHullResult`, dict, or tuple)."""
     if raw_res is None:
@@ -278,7 +595,13 @@ class LiveVisualHullManager:
     def active_session_ids(self) -> list[str]:
         return list(self._sessions.keys())
 
-    def _get_or_create_session(self, session_id: str, hull_cls: Any) -> Dict[str, Any]:
+    def _get_or_create_session(
+        self,
+        session_id: str,
+        hull_cls: Any,
+        *,
+        mat_preset: Optional[str] = None,
+    ) -> Dict[str, Any]:
         now = time.monotonic()
         self.evict_idle(now)
         existing = self._sessions.get(session_id)
@@ -289,17 +612,22 @@ class LiveVisualHullManager:
             oldest_sid = min(self._sessions.items(), key=lambda kv: float(kv[1].get("last_used") or 0.0))[0]
             self.evict(oldest_sid)
 
+        bounds_mm = (
+            live_hull_config_for_preset(mat_preset)["bounds_mm"]
+            if mat_preset is not None
+            else self.default_bounds_mm
+        )
         grid_res = self.grid_res_for_host()
         try:
             sig = inspect.signature(hull_cls)
             init_kw: Dict[str, Any] = {}
             if "bounds_mm" in sig.parameters:
-                init_kw["bounds_mm"] = self.default_bounds_mm
+                init_kw["bounds_mm"] = bounds_mm
             if "grid_res" in sig.parameters:
                 init_kw["grid_res"] = grid_res
             hull = hull_cls(**init_kw)
         except (TypeError, ValueError):
-            hull = hull_cls(self.default_bounds_mm, grid_res=grid_res)
+            hull = hull_cls(bounds_mm, grid_res=grid_res)
 
         entry = {
             "hull": hull,
@@ -318,6 +646,8 @@ class LiveVisualHullManager:
         frame_record: Dict[str, Any],
         *,
         frame_path: Optional[Path] = None,
+        thumb_path: Optional[Path] = None,
+        mat_preset: Optional[str] = None,
         explicit_mask: Optional[np.ndarray] = None,
         coverage_pct: float = 0.0,
     ) -> Optional[Any]:
@@ -340,6 +670,14 @@ class LiveVisualHullManager:
             explicit_mask=explicit_mask,
         )
         if mask is None:
+            mask = _extract_live_foreground_mask(
+                frame_record,
+                session_dir=session_dir,
+                frame_path=frame_path,
+                thumb_path=thumb_path,
+                mat_preset=mat_preset,
+            )
+        if mask is None:
             return None
         pose = extract_calibrated_pose_for_hull(frame_record, mask_shape=mask.shape[:2])
         if pose is None:
@@ -348,7 +686,7 @@ class LiveVisualHullManager:
         view_id = str(frame_record.get("id") or "")
         rig_pose = frame_record.get("rig_pose") if isinstance(frame_record.get("rig_pose"), dict) else {}
 
-        entry = self._get_or_create_session(session_id, hull_cls)
+        entry = self._get_or_create_session(session_id, hull_cls, mat_preset=mat_preset)
         hull = entry["hull"]
         add_fn = getattr(hull, "add_view", None) or getattr(hull, "integrate_view", None)
         if add_fn is None:
@@ -427,6 +765,8 @@ class LiveVisualHullManager:
         frame_record: Dict[str, Any],
         *,
         frame_path: Optional[Path] = None,
+        thumb_path: Optional[Path] = None,
+        mat_preset: Optional[str] = None,
         explicit_mask: Optional[np.ndarray] = None,
         coverage_pct: float = 0.0,
         broadcaster: Optional[LiveMeshBroadcaster] = None,
@@ -439,6 +779,8 @@ class LiveVisualHullManager:
                 session_dir,
                 frame_record,
                 frame_path=frame_path,
+                thumb_path=thumb_path,
+                mat_preset=mat_preset,
                 explicit_mask=explicit_mask,
                 coverage_pct=coverage_pct,
             )
@@ -453,6 +795,8 @@ class LiveVisualHullManager:
         frame_record: Dict[str, Any],
         *,
         frame_path: Optional[Path] = None,
+        thumb_path: Optional[Path] = None,
+        mat_preset: Optional[str] = None,
         explicit_mask: Optional[np.ndarray] = None,
         coverage_pct: float = 0.0,
         broadcaster: Optional[LiveMeshBroadcaster] = None,
@@ -474,6 +818,8 @@ class LiveVisualHullManager:
                     session_dir,
                     frame_record,
                     frame_path=frame_path,
+                    thumb_path=thumb_path,
+                    mat_preset=mat_preset,
                     explicit_mask=explicit_mask,
                     coverage_pct=coverage_pct,
                     broadcaster=broadcaster,
