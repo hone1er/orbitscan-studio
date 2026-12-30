@@ -160,6 +160,8 @@ class RigController:
         self.sweep_supported: bool = False
         self.led_sequence_supported: bool = False
         self.led_quadrants: int = 0
+        self._status_epoch: str = uuid.uuid4().hex[:8]
+        self._status_seq: int = 0
 
         self._names_path_getter: Optional[Callable[[], Path]] = names_path_getter
         self._state_path_getter: Optional[Callable[[], Path]] = state_path_getter
@@ -411,7 +413,10 @@ class RigController:
         return {}
 
     def status_dict(self) -> Dict[str, Any]:
+        self._status_seq += 1
         return {
+            "status_epoch": self._status_epoch,
+            "status_seq": self._status_seq,
             "connected": self.connected,
             "url": self.url,
             "name": self.name,

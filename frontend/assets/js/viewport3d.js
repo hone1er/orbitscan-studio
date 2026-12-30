@@ -576,6 +576,34 @@ export function shouldShowRigCameraIndicator({
 }
 
 /**
+ * Decide whether an incoming rig status snapshot is strictly older than the latest rendered snapshot.
+ * Allows missing sequences (legacy payloads) and new epochs (server restart / controller reset).
+ */
+export function isStaleRigSnapshot(incomingRig, currentRig) {
+  if (!incomingRig || !currentRig || incomingRig === currentRig) return false;
+  const inSeq = Number(incomingRig.status_seq);
+  const curSeq = Number(currentRig.status_seq);
+  if (!Number.isFinite(inSeq) || !Number.isFinite(curSeq)) return false;
+  const inEpoch = String(incomingRig.status_epoch || "");
+  const curEpoch = String(currentRig.status_epoch || "");
+  if (inEpoch && curEpoch && inEpoch !== curEpoch) return false;
+  return inSeq < curSeq;
+}
+
+/**
+ * Resolve whether an arriving `frame_added` photo pose should override the 3D rig arm/phone position.
+ * While a rig is connected, live rig telemetry owns the arm pose so pipelined uploads never pull it backward.
+ */
+export function resolveRigOverlayPoseOverride(rigSnapshot, framePose) {
+  if (rigSnapshot?.connected) return null;
+  if (!framePose || (framePose.turntable_deg == null && framePose.arm_deg == null)) return null;
+  return {
+    turntable_deg: Number(framePose.turntable_deg) || 0,
+    arm_deg: Number(framePose.arm_deg ?? 25),
+  };
+}
+
+/**
  * Resolve visual dimensions (mm) for the 3D turntable & camera position overlay.
  */
 export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = "") {

@@ -47,6 +47,8 @@ import {
   cadViewAlignmentCacheKey,
   cachedViewAlignmentFor,
   computeCadModelAlignment,
+  isStaleRigSnapshot,
+  resolveRigOverlayPoseOverride,
 } from "./viewport3d.js";
 
 import {
@@ -2696,7 +2698,7 @@ import { createStudioShell } from "./studio_shell.js";
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       pendingAlignmentCameraSync = null;
-      syncScanViewportRigOverlay(s.rig, s.auto_scan);
+      syncScanViewportRigOverlay(lastRigSnapshot || s.rig, s.auto_scan);
       const preCad = currentCadModel(s);
       const preScan = scanModel(s);
       const preScanFile = scanBasename(preScan);
@@ -4292,9 +4294,21 @@ import { createStudioShell } from "./studio_shell.js";
     }
 
     function renderRigState(rig, autoScan) {
+      if (rig && isStaleRigSnapshot(rig, lastRigSnapshot)) {
+        if (autoScan === null || autoScan === undefined) return;
+        rig = null;
+      }
       // Zero-jank fast path for 15-20 Hz live motion ticks (also deduplicates simultaneous SSE + WS pose frames)
       if (rig && (autoScan === null || autoScan === undefined) && lastRigSnapshot) {
         const prev = lastRigSnapshot;
+        if (
+          rig !== prev
+          && Number.isFinite(Number(rig.status_seq))
+          && Number(rig.status_seq) === Number(prev.status_seq)
+          && String(rig.status_epoch || "") === String(prev.status_epoch || "")
+        ) {
+          return;
+        }
         const sameDiscreteState = (
           Boolean(rig.connected) === Boolean(prev.connected)
           && Boolean(rig.busy) === Boolean(prev.busy)
@@ -4872,12 +4886,18 @@ import { createStudioShell } from "./studio_shell.js";
               const tt = Number(rigPose.turntable_deg) || 0;
               const arm = Number(rigPose.arm_deg ?? 25);
               scanViewport.addCameraFrustum({ turntable_deg: tt, arm_deg: arm, radius_mm: radiusMm });
-              syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, { turntable_deg: tt, arm_deg: arm });
+              const overlayOverride = resolveRigOverlayPoseOverride(lastRigSnapshot, { turntable_deg: tt, arm_deg: arm });
+              if (overlayOverride !== null) {
+                syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, overlayOverride);
+              }
             } else if (solvedPose?.pose_valid && solvedPose.azimuth_deg != null && solvedPose.elevation_deg != null) {
               const tt = Number(solvedPose.azimuth_deg) || 0;
               const arm = Number(solvedPose.elevation_deg ?? 25);
               scanViewport.addCameraFrustum({ turntable_deg: tt, arm_deg: arm, radius_mm: radiusMm });
-              syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, { turntable_deg: tt, arm_deg: arm });
+              const overlayOverride = resolveRigOverlayPoseOverride(lastRigSnapshot, { turntable_deg: tt, arm_deg: arm });
+              if (overlayOverride !== null) {
+                syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, overlayOverride);
+              }
             }
           }
           syncCaptureProfileAndSurfaceUi();

@@ -28,6 +28,8 @@ import {
   computeCameraPoseFromSyncState,
   isViewAlignmentUsableForScan,
   shouldShowRigCameraIndicator,
+  isStaleRigSnapshot,
+  resolveRigOverlayPoseOverride,
 } from "../../frontend/assets/js/viewport3d.js";
 
 import {
@@ -1349,5 +1351,35 @@ describe("Interactive 3D ViewCube gizmo", () => {
     assert.equal(selectedFace, "top");
     homeClick({ stopPropagation() {} });
     assert.equal(resetCount, 1);
+  });
+});
+
+describe("Rig animation monotonic snapshot & pipelined-photo guards", () => {
+  it("prevents pipelined frame_added poses from pulling a connected rig arm backward", () => {
+    assert.equal(
+      resolveRigOverlayPoseOverride({ connected: true, turntable_deg: 180, arm_deg: 51 }, { turntable_deg: 150, arm_deg: 51 }),
+      null
+    );
+    assert.deepEqual(
+      resolveRigOverlayPoseOverride({ connected: false }, { turntable_deg: 150, arm_deg: 51 }),
+      { turntable_deg: 150, arm_deg: 51 }
+    );
+    assert.deepEqual(
+      resolveRigOverlayPoseOverride(null, { turntable_deg: 40, arm_deg: 30 }),
+      { turntable_deg: 40, arm_deg: 30 }
+    );
+    assert.equal(resolveRigOverlayPoseOverride({ connected: false }, null), null);
+    assert.equal(resolveRigOverlayPoseOverride({ connected: false }, {}), null);
+  });
+
+  it("rejects out-of-order status_seq within the same status_epoch and allows resets or missing seq", () => {
+    const cur = { status_epoch: "ep1", status_seq: 12, turntable_deg: 180 };
+    assert.equal(isStaleRigSnapshot({ status_epoch: "ep1", status_seq: 11, turntable_deg: 170 }, cur), true);
+    assert.equal(isStaleRigSnapshot({ status_epoch: "ep1", status_seq: 12, turntable_deg: 180 }, cur), false);
+    assert.equal(isStaleRigSnapshot({ status_epoch: "ep1", status_seq: 13, turntable_deg: 190 }, cur), false);
+    assert.equal(isStaleRigSnapshot(cur, cur), false);
+    assert.equal(isStaleRigSnapshot({ status_epoch: "ep2", status_seq: 1, turntable_deg: 0 }, cur), false);
+    assert.equal(isStaleRigSnapshot({ turntable_deg: 0 }, cur), false);
+    assert.equal(isStaleRigSnapshot({ status_epoch: "ep1", status_seq: 1 }, { turntable_deg: 0 }), false);
   });
 });

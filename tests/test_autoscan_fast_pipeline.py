@@ -1365,3 +1365,37 @@ def test_rig_motion_streams_live_intermediate_poses_during_move() -> None:
         assert sim_emitted[-1] == (90.0, 45.0, False)
 
     asyncio.run(_run())
+
+
+def test_rig_status_dict_monotonic_seq() -> None:
+    """status_dict() emits a stable epoch + strictly increasing seq; one _emit_status_update shares one seq."""
+
+    async def _run() -> None:
+        rig = RigController()
+        s1 = rig.status_dict()
+        s2 = rig.status_dict()
+        assert isinstance(s1["status_epoch"], str) and s1["status_epoch"]
+        assert s1["status_epoch"] == s2["status_epoch"]
+        assert s2["status_seq"] == s1["status_seq"] + 1
+
+        seen_a: list[tuple[str, int]] = []
+        seen_b: list[tuple[str, int]] = []
+
+        async def _listener_a(st: dict) -> None:
+            seen_a.append((st["status_epoch"], st["status_seq"]))
+
+        async def _listener_b(st: dict) -> None:
+            seen_b.append((st["status_epoch"], st["status_seq"]))
+
+        rig.add_status_listener(_listener_a)
+        rig.add_status_listener(_listener_b)
+        await rig._emit_status_update()
+        await rig._emit_status_update()
+
+        assert len(seen_a) == 2
+        assert seen_a == seen_b
+        assert seen_a[0][0] == s1["status_epoch"]
+        assert seen_a[0][1] == s2["status_seq"] + 1
+        assert seen_a[1][1] == seen_a[0][1] + 1
+
+    asyncio.run(_run())
