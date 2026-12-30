@@ -832,12 +832,12 @@ describe("Live AI Rig Control UI helpers", () => {
       add(...xs) { this.children.push(...xs); }
       remove(x) { this.children = this.children.filter((c) => c !== x); }
     }
-    class Geom { constructor() { this.disposed = false; } rotateX() {} rotateZ() {} setAttribute() {} dispose() { this.disposed = true; } }
+    class Geom { constructor(...size) { this.size = size; this.disposed = false; } rotateX() {} rotateZ() {} setAttribute() {} dispose() { this.disposed = true; } }
     class Mat { constructor(o = {}) { this.color = makeColor(o.color ?? 0); this.opacity = o.opacity ?? 1; this.disposed = false; } dispose() { this.disposed = true; } }
     class Mesh extends Obj { constructor(g, m) { super(); this.geometry = g; this.material = m; } }
     const fakeThree = {
       Group: Obj, Mesh, Line: Mesh, LineSegments: Mesh,
-      CylinderGeometry: Geom, RingGeometry: Geom, BoxGeometry: Geom, ConeGeometry: Geom, TorusGeometry: Geom, BufferGeometry: Geom,
+      CylinderGeometry: Geom, RingGeometry: Geom, BoxGeometry: class extends Geom {}, ConeGeometry: Geom, TorusGeometry: Geom, BufferGeometry: Geom,
       BufferAttribute: class { constructor(a, n) { this.array = a; this.itemSize = n; } },
       MeshBasicMaterial: Mat, MeshStandardMaterial: Mat, LineBasicMaterial: Mat,
     };
@@ -867,6 +867,12 @@ describe("Live AI Rig Control UI helpers", () => {
     const walk = (o) => { if (o.material?.color?.hex === 0xa855f7) accentColors.push(o.material.color.hex); for (const c of o.children || []) walk(c); };
     walk(rig.group);
     assert.ok(accentColors.length >= 3);
+
+    // Only the phone moves with the camera: no arm beams, crossbar or posts are drawn over the scan
+    const boxes = [];
+    const findBoxes = (o) => { if (o.geometry instanceof fakeThree.BoxGeometry) boxes.push(o.geometry.size); for (const c of o.children || []) findBoxes(c); };
+    findBoxes(rig.armAzimuthGroup);
+    assert.deepEqual(boxes, [[6, 18, 36]]);
 
     rig.dispose();
     assert.equal(rig.group.children.length, 1);

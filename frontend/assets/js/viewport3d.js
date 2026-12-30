@@ -331,7 +331,7 @@ export function computeViewportViewVectorStl(cameraPos, targetPos, stlToView = M
 }
 
 /**
- * Resolve visual dimensions (mm) for the 3D turntable & swinging elevation arm overlay.
+ * Resolve visual dimensions (mm) for the 3D turntable & camera position overlay.
  */
 export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = "") {
   const mat = String(matPreset || "standard").trim().toLowerCase();
@@ -346,7 +346,7 @@ export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = 
 }
 
 /**
- * Build a lightweight, low-poly 3D turntable platter + swinging elevation arm / iPhone camera head.
+ * Build a lightweight, low-poly 3D turntable platter + iPhone camera head at the rig's current angle.
  * Matches `computeFrustumOrbitPosition()` identically: `armAzimuthGroup.rotation.y = -az`,
  * `armElevGroup.rotation.z = +el`.
  */
@@ -370,7 +370,7 @@ export function createScanRigLayer(
 
   let platterGroup = null;
   let trackGroup = null;
-  let armBodyGroup = null;
+  let cameraHeadGroup = null;
   let currentDimKey = "";
   let accentMats = [];
   let fovMat = null;
@@ -439,11 +439,11 @@ export function createScanRigLayer(
   function rebuildGeometry(dims) {
     if (platterGroup) { root.remove(platterGroup); disposeGroup(platterGroup); }
     if (trackGroup) { armAzimuthGroup.remove(trackGroup); disposeGroup(trackGroup); }
-    if (armBodyGroup) { armElevGroup.remove(armBodyGroup); disposeGroup(armBodyGroup); }
+    if (cameraHeadGroup) { armElevGroup.remove(cameraHeadGroup); disposeGroup(cameraHeadGroup); }
     accentMats = [];
     fovMat = null;
 
-    const { platterRadiusMm: pR, innerRadiusMm: inR, armRadiusMm: aR, pivotHeightMm: pH } = dims;
+    const { platterRadiusMm: pR, innerRadiusMm: inR, armRadiusMm: aR } = dims;
 
     // 1. Platter disk (top at y = -0.6 so zero z-fighting with y = 0 meshes)
     platterGroup = new threeMod.Group();
@@ -510,27 +510,8 @@ export function createScanRigLayer(
 
     root.add(platterGroup);
 
-    // 2. Arm azimuth track group (twin trunnion hubs + 0°–85° elevation arc track)
+    // 2. 0°–85° elevation arc the camera travels along
     trackGroup = new threeMod.Group();
-    const strutMat = new threeMod.MeshStandardMaterial({
-      color: 0x475569,
-      roughness: 0.65,
-      metalness: 0.35,
-      transparent: true,
-      opacity: 0.7,
-    });
-    const halfSpan = Math.max(28, pR * 0.42);
-    for (const sz of [-1, 1]) {
-      const hub = new threeMod.Mesh(new threeMod.CylinderGeometry(7, 7, 6, 16), strutMat);
-      hub.rotation.x = Math.PI / 2;
-      hub.position.set(0, 0, sz * halfSpan);
-      trackGroup.add(hub);
-
-      const post = new threeMod.Mesh(new threeMod.BoxGeometry(8, pH, 5), strutMat);
-      post.position.set(0, -pH * 0.5, sz * halfSpan);
-      trackGroup.add(post);
-    }
-
     if (threeMod.BufferGeometry && threeMod.BufferAttribute && threeMod.Line && threeMod.LineBasicMaterial) {
       const segs = 32;
       const arcPos = new Float32Array((segs + 1) * 3);
@@ -548,36 +529,20 @@ export function createScanRigLayer(
     }
     armAzimuthGroup.add(trackGroup);
 
-    // 3. Swinging elevation arm + stylized landscape iPhone camera head + FOV aim cone
-    armBodyGroup = new threeMod.Group();
-    const yokeMat = new threeMod.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.55,
-      metalness: 0.4,
-      transparent: true,
-      opacity: 0.78,
-    });
-    for (const sz of [-1, 1]) {
-      const armBeam = new threeMod.Mesh(new threeMod.BoxGeometry(aR, 5, 4), yokeMat);
-      armBeam.position.set(aR * 0.5, 0, sz * halfSpan * 0.65);
-      armBodyGroup.add(armBeam);
-    }
-    const cross = new threeMod.Mesh(new threeMod.BoxGeometry(6, 7, halfSpan * 1.35), yokeMat);
-    cross.position.set(aR, 0, 0);
-    armBodyGroup.add(cross);
-
+    // 3. Camera head + FOV aim cone. The arm itself is not drawn, because it hides the scan.
+    cameraHeadGroup = new threeMod.Group();
     // Stylized landscape iPhone body at (aR, 0, 0) facing -X toward platter center
     const phoneBodyMat = new threeMod.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.65 });
     const phoneBody = new threeMod.Mesh(new threeMod.BoxGeometry(6, 18, 36), phoneBodyMat);
     phoneBody.position.set(aR, 0, 0);
-    armBodyGroup.add(phoneBody);
+    cameraHeadGroup.add(phoneBody);
 
     const lensMat = new threeMod.MeshBasicMaterial({ color: 0x22d3ee });
     accentMats.push(lensMat);
     const lensRing = new threeMod.Mesh(new threeMod.TorusGeometry(4.2, 0.9, 8, 24), lensMat);
     lensRing.rotation.y = Math.PI / 2;
     lensRing.position.set(aR - 3.6, 2, -6);
-    armBodyGroup.add(lensRing);
+    cameraHeadGroup.add(lensRing);
 
     // Translucent FOV cone pointing from camera head toward platter center (-X)
     const coneLen = Math.max(40, aR * 0.62);
@@ -592,9 +557,9 @@ export function createScanRigLayer(
     coneGeom.rotateZ(-Math.PI / 2); // tip at -X? wait: Cone tip is +Y, rotateZ(-PI/2) puts tip at +X (camera), base toward -X (part)
     const fovCone = new threeMod.Mesh(coneGeom, fovMat);
     fovCone.position.set(aR - 4 - coneLen * 0.5, 0, 0);
-    armBodyGroup.add(fovCone);
+    cameraHeadGroup.add(fovCone);
 
-    armElevGroup.add(armBodyGroup);
+    armElevGroup.add(cameraHeadGroup);
     currentDimKey = dims.key;
   }
 
@@ -666,7 +631,7 @@ export function createScanRigLayer(
     stopAnim();
     if (platterGroup) { root.remove(platterGroup); disposeGroup(platterGroup); platterGroup = null; }
     if (trackGroup) { armAzimuthGroup.remove(trackGroup); disposeGroup(trackGroup); trackGroup = null; }
-    if (armBodyGroup) { armElevGroup.remove(armBodyGroup); disposeGroup(armBodyGroup); armBodyGroup = null; }
+    if (cameraHeadGroup) { armElevGroup.remove(cameraHeadGroup); disposeGroup(cameraHeadGroup); cameraHeadGroup = null; }
     accentMats = [];
     fovMat = null;
     currentDimKey = "";
