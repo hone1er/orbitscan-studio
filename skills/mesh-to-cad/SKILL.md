@@ -15,6 +15,7 @@ Use this skill whenever converting a 3D scan into a clean, print-ready parametri
    - **Reference photos (`work/key_photos/` + `photo_sheet`) are the PRIMARY truth** for **surface class** (flat planar vs. ruled vs. compound-curved), **crease sharpness**, **topology**, and **small/fine features** (twin-bar bridges, ribs, bosses, clips, slots, embossed text).
    - **The 3D scan mesh is the 1:1 mm metric truth** for **global dimensions**, **3D hole centers**, **bolt-circle pitches**, and **feature axes** — NOT for whether a flat panel looks bumpy in photogrammetry.
    - **NEVER chase `< 1 mm` scan deviation in dark, glossy, deep concave interior, occluded, or putty/fixture-contaminated zones** flagged by `./bin/meshkit scan_confidence`. Chasing scanner artifacts melts crisp faces and breaks downstream shelling/fillets.
+   - **Active Vision Close-Ups (Encouraged When Armed):** When `active_vision_status` reports the rig armed, proactively capture high-detail close-ups (`capture_active_closeup` with `purpose="cad_inspect"`, optical zoom `zoom_factor` 1.5–4.0, and `torch: true` for dark holes/cavities) and check alignment with `overlay_cad_on_closeup` for tough-to-see shapes, holes, counterbores, mounts/bosses/tabs, deep pockets, undercuts, ribs, embossed text, and dark/glossy/low-confidence scan areas. The user can raise the photo allowance live anytime in Studio.
 
 2. **Never Over-Ask the Human:**
    - Do **not** interrupt the user with questionnaires when the geometry is readable from the scan, reference photos, or notes.
@@ -91,6 +92,7 @@ All 6 measurement & QA tools are exposed via **`./bin/orbitscan-mcp`** (both JSO
   - Surface texture / recessed tread / raised emblems (confirmed from `work/key_photos/` or reference notes)
 - Run `detect_primitive_features(mesh_path)` alongside `scan_primitives` to verify dominant planes, wall thickness, circular holes/bosses, and symmetry.
 - Snap noisy scanned bolt holes to clean metric dimensions when consistent with the part's function.
+- When Active Vision is armed, shoot targeted `capture_active_closeup` views on tough-to-see holes, mounts, pockets, or fine details before locking feature dimensions.
 
 ### Stage 3 — Parametric CAD Rebuild (User's Selected CAD Adapter)
 - Use whichever CAD adapter the user selected (see [`CAD_ADAPTERS.md`](CAD_ADAPTERS.md)):
@@ -109,7 +111,7 @@ All 6 measurement & QA tools are exposed via **`./bin/orbitscan-mcp`** (both JSO
 - **Target Accuracy (High-Confidence Surfaces Only):**
   - Rigid matte calibrated parts: `median <= 0.35 mm`, `P95 <= 0.50 mm` (`>= 90%` within `0.50 mm`) on high-confidence zones.
   - Raw handheld/single-sided phone scans (or parts with dark/glossy/concave interiors): evaluate **both** `cad_to_scan` (target `median <= 0.60 mm`, `P95 <= 1.50 mm` on high-confidence exterior faces) and `photo_reproject` silhouette/crease alignment. **Never chase `< 1 mm` scan deviation inside dark, glossy, occluded concave, or putty-contaminated regions.**
-- Do **not** stop on the first pass when `photo_reproject` or high-confidence deviation shows systematic offset or missing features — iterate until the primitive feature checklist and `photo_reproject` overlays visually close, deferring heavy multi-agent compliance/review rounds until design intent is locked.
+- Do **not** stop on the first pass when `photo_reproject` or high-confidence deviation shows systematic offset or missing features — iterate until the primitive feature checklist and `photo_reproject` overlays visually close, deferring heavy multi-agent compliance/review rounds until design intent is locked. When Active Vision is armed, pair this with `capture_active_closeup` + `overlay_cad_on_closeup` to verify tough-to-see holes, mounts, pockets, and fine details directly against the real part.
 
 ### Stage 5 — Printability & Printer-Bed QA (`qa_printability`)
 - Run `qa_printability(mesh_path=cad_stl_path, printer_id=..., min_wall_mm=1.6)`.
@@ -128,7 +130,7 @@ All 6 measurement & QA tools are exposed via **`./bin/orbitscan-mcp`** (both JSO
   4. **Editable source script / design file** (`rebuild_part.py` / `.sc` / `.scad`) with all measured parameters documented
   5. **Visual inspection PNG(s)** (`photo_reproject` overlays + `cad_vs_scan_views.png` / multi-angle inspection sheet)
   6. **Concise engineering summary** (`dimensions_mm`, `photo_reproject` silhouette IoU / contour px error, high-confidence `median` / `P95` deviation, print-bed fit, print orientation, material & support notes, and any inferred hidden clearances)
-- Keep `qa_preflight` and `verify_bundle` as fast final gates, deferring independent review until `photo_reproject` + the primitive feature checklist visually close. Independent reviewers must judge **design-intent match against calibrated photos first** (surface class, crease sharpness, feature topology) before watertightness and scan deviation, and are **authorized to use OrbitScan MCP** (`./bin/orbitscan-mcp` / `orbitscan-mesh` and `./bin/meshkit` / `orbitscan-meshkit`) for read-only verification plus, when Active Vision is armed (`active_vision_status`), `capture_active_closeup` (`purpose="cad_inspect"` ONLY) and `overlay_cad_on_closeup` (saving review overlays under `work/review_*.png`; never call `execute_nbv_infill`, `submit_cad_result`, or `claim_cad_job`, and never edit deliverables or `spec.json`). When finalizing a `meshkit` pipeline bundle, set `prefix` (not `output_prefix`) in `spec.json` and record independent reviews with:
+- Keep `qa_preflight` and `verify_bundle` as fast final gates, deferring independent review until `photo_reproject` + the primitive feature checklist visually close. Independent reviewers must judge **design-intent match against calibrated photos first** (surface class, crease sharpness, feature topology) before watertightness and scan deviation, and are **authorized to use OrbitScan MCP** (`./bin/orbitscan-mcp` / `orbitscan-mesh` and `./bin/meshkit` / `orbitscan-meshkit`) for read-only verification plus, when Active Vision is armed (`active_vision_status`), `capture_active_closeup` (`purpose="cad_inspect"` ONLY) and `overlay_cad_on_closeup` — and encouraged to capture high-detail zoomed/torch close-ups on tough-to-see shapes, holes, mounts, pockets, or suspected mismatches (saving review overlays under `work/review_*.png`; never call `execute_nbv_infill`, `submit_cad_result`, or `claim_cad_job`, and never edit deliverables or `spec.json`). When finalizing a `meshkit` pipeline bundle, set `prefix` (not `output_prefix`) in `spec.json` and record independent reviews with:
   ```bash
   ./bin/meshkit review_record <review.json> --reviewer <name> --verdict pass --findings-json '[...]'
   ```

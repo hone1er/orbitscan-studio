@@ -1048,8 +1048,10 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
     {
         "name": "capture_active_closeup",
         "description": (
-            "Capture a targeted close-up photo from the armed Active Vision rig to inspect ambiguous "
-            "fillets, small bores, recess depths, or thin tabs before committing CAD dimensions."
+            "Proactively capture a high-detail close-up photo from the armed Active Vision rig "
+            "(with optical zoom and optional torch illumination) to inspect tough-to-see shapes, holes, "
+            "counterbores, mounts, bosses, pockets, cavities, undercuts, ribs, embossed text, or "
+            "dark/low-confidence scan areas before committing CAD dimensions."
         ),
         "parameters": {
             "type": "object",

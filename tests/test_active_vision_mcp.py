@@ -675,9 +675,14 @@ def test_direct_cad_tool_bundle_pins_session_id_and_work_dir_and_caps_16kb(
 
 def test_direct_cad_system_prompt_mentions_active_vision_only_when_present() -> None:
     _lang, sys_prompt, _hints = asyncio.run(prompts._build_direct_cad_system_prompt("openscad"))
+    low = sys_prompt.lower()
     assert "capture_active_closeup" in sys_prompt
     assert "overlay_cad_on_closeup" in sys_prompt
-    assert "shot cap" in sys_prompt.lower()
+    assert "shot cap" in low
+    assert "encouraged" in low
+    assert "holes" in low
+    assert "mounts" in low
+    assert "selectively" not in low
 
 
 # ---------------------------------------------------------------------------
@@ -879,16 +884,40 @@ def test_active_vision_handoff_section_and_resume_prompt(tmp_path: Path) -> None
     assert prompts._format_active_vision_handoff_section("../bad", job_dir, enabled=True, armed=True) == ""
 
     sec = prompts._format_active_vision_handoff_section("scan_av_p1", job_dir, enabled=True, armed=True, max_shots=24)
+    sec_low = sec.lower()
     assert "./bin/orbitscan-mcp --cli active_vision_status" in sec
     assert "./bin/orbitscan-mcp --cli capture_active_closeup" in sec
     assert "./bin/orbitscan-mcp --cli overlay_cad_on_closeup" in sec
     assert '"purpose": "cad_inspect"' in sec
     assert "up to 24 `cad_inspect` close-up shots" in sec
+    assert "selectively" not in sec_low
+    assert "encouraged" in sec_low
+    assert "holes" in sec_low
+    assert "mounts" in sec_low
+    assert "cad_mesh_path" in sec
+    assert "photo_path" in sec
+    assert "rig_calibration_path" in sec
+    assert "cad_stl_path" not in sec
+    assert "closeup_photo_path" not in sec
     assert "Independent Reviewer MCP Access" in sec
     assert "work/review_*.png" in sec
     assert "execute_nbv_infill" in sec
     assert "submit_cad_result" in sec
     assert "claim_cad_job" in sec
+
+    handoff_md = prompts._render_handoff_markdown(
+        scan_id="scan_av_p1",
+        part_name="Bracket",
+        mesh_rel="scans/scan_av_p1/output/calibrated_part_mm.stl",
+        cad_adapter="solidcraft",
+        material="PETG",
+        real_measurement_mm="",
+        notes="",
+        analysis={"inspection": {}, "features": {}, "printability": {}},
+    )
+    assert "capture_active_closeup" in handoff_md
+    assert "encouraged" in handoff_md.lower()
+    assert "ACTIVE VISION RIG CONTROL" not in handoff_md
 
     p_unarmed = prompts._build_resume_handoff_prompt(
         scan_id="scan_av_p1",
@@ -930,3 +959,77 @@ def test_active_vision_handoff_section_and_resume_prompt(tmp_path: Path) -> None
     assert "review.md" in p_armed
     assert "IS allowed to use OrbitScan MCP" in p_armed
     assert "work/review_*.png" in p_armed
+
+
+def test_request_changes_prompt_embeds_active_vision_when_armed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.cad_agent import routes as cad_routes
+    from backend.cad_agent import runners as cad_runners
+
+    scans_dir = tmp_path / "scans"
+    scan_id = "scan_rev_av_msg"
+    job_id = "cad_rev_av_01"
+    sdir = scans_dir / scan_id
+    out_dir = sdir / "output"
+    job_dir = sdir / "cad_job" / job_id
+    out_dir.mkdir(parents=True)
+    job_dir.mkdir(parents=True)
+    (sdir / "session.json").write_text(
+        json.dumps(
+            {
+                "id": scan_id,
+                "active_vision_armed": True,
+                "active_vision_max_shots": 18,
+                "active_vision_max_shots_explicit": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    job_doc: Dict[str, Any] = {
+        "job_id": job_id,
+        "scan_id": scan_id,
+        "part_name": "Mount Bracket",
+        "cad_adapter": "solidcraft",
+        "ai_provider": "external_agent",
+        "status": "handoff_ready",
+        "revision_count": 0,
+        "artifacts": [],
+        "log": [],
+    }
+
+    monkeypatch.setattr(cad_routes, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(cad_runners, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(cad_routes, "_ACTIVE_JOB_TASK", None)
+    monkeypatch.setattr(cad_routes, "_get_or_load_job", lambda jid: job_doc if jid == job_id else None)
+    monkeypatch.setattr(cad_routes, "_load_raw_config", lambda: {"ai_provider": "external_agent", "cad_adapter": "solidcraft"})
+    monkeypatch.setattr(cad_routes, "_is_active_vision_enabled", lambda: True)
+    monkeypatch.setattr(cad_routes, "is_cad_code_exec_enabled", lambda: False)
+    monkeypatch.setattr(cad_routes, "_save_job_state", lambda *_a, **_kw: None)
+
+    asyncio.run(
+        cad_routes.api_cad_agent_request_changes(
+            job_id,
+            {"instructions": "Verify mounting hole chamfer and pocket depth."},
+        )
+    )
+    armed_prompt = (job_dir / "change_request_1.md").read_text(encoding="utf-8")
+    assert "ACTIVE VISION RIG CONTROL (ARMED FOR THIS SESSION)" in armed_prompt
+    assert "up to 18 `cad_inspect` close-up shots" in armed_prompt
+    assert "capture_active_closeup" in armed_prompt
+    assert "encouraged" in armed_prompt.lower()
+    assert "cad_mesh_path" in armed_prompt
+
+    # Unarmed session omits ACTIVE VISION RIG CONTROL while keeping reviewer encouragement
+    (sdir / "session.json").write_text(json.dumps({"id": scan_id, "active_vision_armed": False}), encoding="utf-8")
+    asyncio.run(
+        cad_routes.api_cad_agent_request_changes(
+            job_id,
+            {"instructions": "Double check hole pitch."},
+        )
+    )
+    unarmed_prompt = (job_dir / "change_request_2.md").read_text(encoding="utf-8")
+    assert "ACTIVE VISION RIG CONTROL" not in unarmed_prompt
+    assert "IS allowed to use OrbitScan MCP" in unarmed_prompt
+    assert "encouraged" in unarmed_prompt.lower()

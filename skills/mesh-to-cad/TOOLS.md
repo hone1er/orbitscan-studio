@@ -189,7 +189,7 @@ Plans Next-Best-View (NBV) infill capture poses for under-observed regions via `
 ```
 
 ### 3. `capture_active_closeup`
-Captures a targeted close-up photo from the armed rig via `POST /api/sessions/{session_id}/active-vision/capture`. Fails closed cleanly (propagating HTTP `403`/`409`/`429` without leaking tokens) if `ORBITSCAN_ALLOW_AI_RIG_CONTROL` or session arming is off.
+Captures a targeted close-up photo from the armed rig via `POST /api/sessions/{session_id}/active-vision/capture`. Proactively encouraged whenever inspecting tough-to-see shapes, holes, mounts, bosses, pockets, undercuts, and fine features using `zoom_factor` and `torch: true` for dark cavities. Fails closed cleanly (propagating HTTP `403`/`409`/`429` without leaking tokens) if `ORBITSCAN_ALLOW_AI_RIG_CONTROL` or session arming is off.
 
 **Parameters:**
 ```json

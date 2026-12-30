@@ -758,6 +758,10 @@ def test_review_packet_discovers_armed_active_vision_and_mcp_names_without_secre
     assert "ARMED" in raw_md
     assert "`3/24` shots used, `21` remaining" in raw_md
     assert "capture_active_closeup" in raw_md
+    assert "encouraged" in raw_md.lower()
+    assert "cad_mesh_path" in raw_md
+    assert "cad_stl_path" not in raw_md
+    assert "closeup_photo_path" not in raw_md
     assert "work/review_overlay_01.png" in raw_md
     assert "execute_nbv_infill" in raw_md
 

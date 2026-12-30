@@ -116,6 +116,8 @@ def test_independent_reviewer_mcp_access_documented_in_skills() -> None:
         assert "capture_active_closeup" in txt
         assert 'purpose="cad_inspect"' in txt
         assert "overlay_cad_on_closeup" in txt
+        assert "encouraged" in txt
+        assert "holes" in txt and "mounts" in txt
         assert "work/review_*.png" in txt
         assert "execute_nbv_infill" in txt
         assert "submit_cad_result" in txt

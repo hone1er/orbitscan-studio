@@ -4340,7 +4340,7 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
     },
     {
         "name": "capture_active_closeup",
-        "description": "Capture a targeted close-up photo from the armed Active Vision rig for CAD feature verification (requires ORBITSCAN_ALLOW_AI_RIG_CONTROL=1 and an armed session).",
+        "description": "Capture a high-detail targeted close-up photo (with optical zoom and optional torch) from the armed Active Vision rig to inspect tough-to-see shapes, holes, mounts, bosses, cavities, undercuts, and fine CAD features (requires ORBITSCAN_ALLOW_AI_RIG_CONTROL=1 and an armed session).",
         "inputSchema": {
             "type": "object",
             "properties": {

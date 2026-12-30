@@ -643,7 +643,7 @@ def build_review_packet(run_dir: str | Path, output_dir: str | Path, out_json: s
         "previous_findings": [f for e in events if e.get("event") == "review" for f in e["findings"]],
         "reviewer_instructions": [
             "You must not have built or logged this part. Do not edit its files; report findings.",
-            "OrbitScan MCP & verification tools are AUTHORIZED for this independent review: you may use ./bin/orbitscan-mcp (MCP server 'orbitscan-mesh') and ./bin/meshkit (MCP server 'orbitscan-meshkit') for read-only metrology/QA checks. When Active Vision is armed (check active_vision_status first), you may also call capture_active_closeup (purpose=\"cad_inspect\" ONLY) and overlay_cad_on_closeup, saving any new review overlays strictly under work/review_*.png. Never call execute_nbv_infill, submit_cad_result, or claim_cad_job, and never edit deliverables or spec.json.",
+            "OrbitScan MCP & verification tools are AUTHORIZED for this independent review: you may use ./bin/orbitscan-mcp (MCP server 'orbitscan-mesh') and ./bin/meshkit (MCP server 'orbitscan-meshkit') for read-only metrology/QA checks. When Active Vision is armed (check active_vision_status first), you are encouraged to call capture_active_closeup (purpose=\"cad_inspect\" ONLY — using optical zoom and torch=true as needed) and overlay_cad_on_closeup to verify tough-to-see shapes, holes, mounts, bosses, deep pockets, undercuts, or any suspected mismatch directly against the real part, saving any new review overlays strictly under work/review_*.png. Never call execute_nbv_infill, submit_cad_result, or claim_cad_job, and never edit deliverables or spec.json.",
             "Foreground calibrated photo-reprojection & primitive design-intent checks FIRST (planar vs curved class, sharp creases, 2D silhouette IoU/contour fit, and excluded putty/fixture zones) before chasing noisy scan deviation in occluded regions.",
             "Repeat at least one check yourself on the file itself (qa_preflight, qa_fit, gcode_audit, or photo_reproject) instead of trusting the list.",
             "Look at every sheet and compare it with the source photos. The corner sheet is flat-shaded: stripes on it are real facets. Judge each warning and each declared exception: is its reason true?",
@@ -714,16 +714,24 @@ def _packet_markdown(p: dict[str, Any], out_json: Path) -> str:
             "target_xyz_mm": [0.0, 0.0, 0.0],
             "normal_xyz": [0.0, 0.0, 1.0],
             "feature_span_mm": 35.0,
+            "zoom_factor": 2.0,
+            "torch": True,
             "purpose": "cad_inspect",
         })
         ov_args = json.dumps({
-            "cad_stl_path": str(out_dir_path / "rebuilt_cad_mm.stl"),
-            "closeup_photo_path": "<returned photo_path>",
-            "closeup_meta_path": "<returned meta_path>",
+            "cad_mesh_path": str(out_dir_path / "rebuilt_cad_mm.stl"),
+            "photo_path": "<returned jpg_saved_path or saved_path>",
             "out_png_path": str(out_dir_path / "work" / "review_overlay_01.png"),
+            "turntable_deg": 0.0,
+            "arm_deg": 35.0,
+            "zoom_factor": 2.0,
+            "rig_calibration_path": "scans/_rig_calibration.json",
         })
         vt_lines.append(
             f"Active Vision live rig: **ARMED** for `{sid}` (`{used}/{cap}` shots used, `{rem}` remaining; user can increase the photo allowance anytime in Studio)."
+        )
+        vt_lines.append(
+            "Active Vision guidance: proactively take high-detail zoomed/torch close-ups on tough-to-see shapes, holes, mounting ears/bosses, pockets, undercuts, or shadowed/low-confidence areas instead of guessing from blurry scan mesh triangles."
         )
         if vt.get("closeup_count"):
             names = ", ".join(f"`{n}`" for n in (vt.get("closeup_files") or []))
@@ -888,7 +896,7 @@ def _handoff_markdown(r: dict[str, Any]) -> str:
         f"## Last iterations\n{bullets(f'''{i['version_tag']}: {i['operations_summary']} (QA {'passed' if i['qa_passed'] else 'failed'}, {i['qa_source'] or 'claimed'}) {i['notes'] or ''}''' for i in r['iterations'])}\n\n"
         f"## Latest tool results\n{bullets(f'''{c['tool']} on {c['file']}: {'pass' if c['passed'] else 'FAIL: ' + '; '.join(c['blocking'])}''' for c in r['latest_checks'])}\n\n"
         f"## Last review\n{json.dumps(r['review']) if r['review'] else 'none'}\n\n"
-        "Fresh independent reviewers may use OrbitScan MCP (`./bin/orbitscan-mcp` & `./bin/meshkit`) for read-only verification and, when AI Rig Control is armed, Active Vision close-ups (`purpose=\"cad_inspect\"`, overlays under `work/review_*.png`).\n\n"
+        "Fresh independent reviewers are encouraged to use OrbitScan MCP (`./bin/orbitscan-mcp` & `./bin/meshkit`) for read-only verification and, when AI Rig Control is armed, Active Vision close-ups (`purpose=\"cad_inspect\"`, overlays under `work/review_*.png`) whenever verifying tough-to-see shapes, holes, mounts, pockets, or fine details.\n\n"
         f"## Prints to learn from\n{bullets(f'''{p['part']} ({p['date']}): {p['result']}. Rule: {p.get('rule') or 'none yet'}''' for p in r['prints'])}\n\n"
         f"## Git\nBranch `{r['git']['branch']}`\n{bullets(r['git']['last_commits'])}\n\nUncommitted:\n{bullets(r['git']['uncommitted'])}\n"
     )
