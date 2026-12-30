@@ -177,7 +177,6 @@ import { createStudioShell } from "./studio_shell.js";
         ({ THREE, OrbitControls, STLLoader } = await loadThreeModules());
         const viewports = Object.values(VIEWPORT_BY_TAB);
         viewports.forEach(vp => vp.init());
-        initMeshEditTools();
         applyViewerGridVisibility();
         (function animate() {
           requestAnimationFrame(animate);
@@ -1319,10 +1318,10 @@ import { createStudioShell } from "./studio_shell.js";
       meshColor: 0xdbeafe, emptyStatus: "No model yet",
       measureHint: "Build a calibrated STL first, then click Measure (mm).",
       onCaliperMeasured: setRescaleCaliperSpan,
-      onRequestScalePopover: (payload) => openCaliperScalePopover(payload),
-      onMeasureStart: () => setMeshEditTool(null),
+      onRequestScalePopover: (payload, initialMm) => openCaliperScalePopover(payload, initialMm),
+      onApplyTrueDistance: (payload, mm, btn) => applyCaliperTrueDistance(payload, mm, btn),
+      onMeasureModeChange: () => studioShellRef?.syncStageCaliperButton?.(),
       onMeshLoaded: onScanModelShown,
-      onFrame: checkMeshEditView,
       onUserOrbit: () => { pendingAlignmentCameraSync = null; },
       enableRigOverlay: true,
     });
@@ -1332,6 +1331,7 @@ import { createStudioShell } from "./studio_shell.js";
       meshColor: 0xe0f2fe, emptyStatus: "No CAD model yet",
       measureHint: "Run ✨ AI Mesh → CAD first, then click Measure (mm).",
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
+      onMeasureModeChange: () => studioShellRef?.syncStageCaliperButton?.(),
       onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
       onUserOrbit: () => { pendingAlignmentCameraSync = null; },
@@ -1372,14 +1372,13 @@ import { createStudioShell } from "./studio_shell.js";
     const showScanModel = (scan, { force = false, keepView = false, crossFadeMs = 0 } = {}) =>
       scanViewport.load(scan.url, { force, key: scan.key, keepView, crossFadeMs });
 
-    /** Put another file of the project in the Scan tab. Edits are only made on the current model, so editing ends. */
+    /** Put another file of the project in the Scan tab. */
     function loadSTLIntoViewer(url) {
       const scan = scanModel(currentSession);
       if (scan && new URL(url, location.origin).pathname === new URL(scan.url, location.origin).pathname) {
         showScanModel(scan);
         return;
       }
-      closeMeshEdit();
       scanViewport.load(url, { force: true });
     }
     const loadSTLIntoCadViewer = (url, force = false, key = null, opts = {}) => cadViewport.load(url, { force, key, ...opts });
@@ -1584,7 +1583,7 @@ import { createStudioShell } from "./studio_shell.js";
 
     function recipeToPresetId(recipe) {
       if (recipe === "fast") return "draft_15s";
-      if (recipe === "ultra") return "extreme_multi";
+      if (recipe === "ultra" || recipe === "maximum") return "extreme_multi";
       return activeScanPresetId === "dual_flip" ? "dual_flip" : "cad_precision";
     }
 
@@ -1732,544 +1731,21 @@ import { createStudioShell } from "./studio_shell.js";
       document.getElementById("cadViewerDimsHud").textContent = "Parametric CAD (1:1 mm)";
     }
 
-    // -----------------------------------------------------------------------
-    // Editing the scan (docs/MESH_EDIT.md): circle or tap a place, look at the preview, then keep or discard it
-    // -----------------------------------------------------------------------
     const {
-      stlToViewMatrix, stlToClipMatrix, viewToStlPoint, viewToStlDirection, averageNormal, levelNormal, loopFromStroke, isOlderState,
       parseRigid4x4, invertRigid4x4, rowMajorToColMajor, reframeCameraSameAngle,
     } = window.OrbitScanMeshEdit;
-    const TAP_SLOP_PX = 6;
-    const HINTS = {
-      tap: "Tap the model where you want something changed. Drag to turn it.",
-      loop: "Draw a circle around the part to change, with the mouse, a finger or a pencil. To turn the model first, choose Tap a spot.",
-      looped: "The shaded area is selected. It is cleared if you turn the model.",
-      marked: "The spot is marked. Cut flat here keeps what stands on the tapped surface.",
-      tapped: "The spot is marked. A hole goes in along the line; leave the depth empty to go all the way through. Cut flat here keeps what stands on the tapped surface.",
-      moved: "The view moved, so the circle was cleared. Draw it again.",
-      small: "That circle was too small to use. Draw a bigger one.",
-      missed: "That was beside the model. Tap on the model itself.",
-    };
-    let meshEditState = null;     // the newest state from Studio
-    let meshEditOpen = false;
-    let editedModelSize = null;   // { key, dims }, measured when the model loads
-    let editTool = null;          // "tap" | "loop" | null while measuring
-    let editStroke = null;        // the pointer that is down: { id, type, start, points, ... }
-    let editSelection = null;     // { kind: "lasso", polygon, view_proj, pose, aspect } or { kind: "point", at, hitNormal, normal, marker }
-    let shownPreview = null;      // { id, ready, error } of the preview in the 3D view
-
-    const byId = (id) => document.getElementById(id);
-    const meshEditUrl = (sid, action = "") => `/api/sessions/${encodeURIComponent(sid)}/mesh-edit${action}`;
-
-    function setMeshEditHint(text) {
-      byId("meshEditHint").textContent = text;
-    }
-
-    function setMeshEditTool(tool) {
-      cancelEditStroke();
-      editTool = tool;
-      byId("btnEditTap").classList.toggle("active", tool === "tap");
-      byId("btnEditTap").setAttribute("aria-pressed", String(tool === "tap"));
-      byId("btnEditLoop").classList.toggle("active", tool === "loop");
-      byId("btnEditLoop").setAttribute("aria-pressed", String(tool === "loop"));
-      if (tool) scanViewport.stopMeasuring();
-      else setMeshEditHint("Measuring. Choose Tap a spot or Draw a circle to go on editing.");
-      syncMeshEditPointer();
-    }
-
-    /** One finger or the left button draws with the circle tool, and turns the model the rest of the time. */
-    function syncMeshEditPointer() {
-      if (!scanViewport.hasMesh()) return;
-      const { controls, canvas } = scanViewport.stage();
-      const choosing = Boolean(editTool) && meshEditChoosing();
-      const drawing = choosing && editTool === "loop";
-      controls.mouseButtons.LEFT = drawing ? null : THREE.MOUSE.ROTATE;
-      controls.touches.ONE = drawing ? null : THREE.TOUCH.ROTATE; // two fingers still zoom and move
-      canvas.style.cursor = choosing ? "crosshair" : "";
-    }
-
-    /** Draw the line or the circle over the 3D view. Points are normalized device coordinates. */
-    function paintEditLoop(points, { closed = false, stretch = 1 } = {}) {
-      const svg = byId("meshEditLoop");
-      svg.classList.toggle("drawing", !closed);
-      const path = svg.querySelector("path");
-      path.setAttribute("d", points.length ? `M${points.map(p => p.join(" ")).join("L")}${closed ? "Z" : ""}` : "");
-      path.setAttribute("transform", `scale(${stretch} -1)`);
-    }
-
-    function clearMeshSelection() {
-      cancelEditStroke();
-      if (editSelection?.marker) {
-        editSelection.marker.removeFromParent();
-        disposeObject3D(editSelection.marker);
-      }
-      editSelection = null;
-      paintEditLoop([]);
-      if (editTool) setMeshEditHint(HINTS[editTool]);
-      syncMeshEditChoices();
-    }
-
-    function cancelEditStroke() {
-      if (!editStroke) return;
-      editStroke = null;
-      scanViewport.stage().controls.enabled = true;
-      paintEditLoop([]);
-    }
-
-    function cameraMoved(camera, pose) {
-      return camera.matrixWorld.elements.some((v, i) => Math.abs(v - pose[i]) > 1e-4 * Math.max(1, Math.abs(v)));
-    }
-
-    /** Every frame: a circle only means something in the view it was drawn in. */
-    function checkMeshEditView() {
-      const drawn = editStroke?.points ? editStroke : editSelection?.kind === "lasso" ? editSelection : null;
-      if (!drawn) return;
-      const { camera } = scanViewport.stage();
-      if (cameraMoved(camera, drawn.pose) || (editStroke && camera.aspect !== drawn.aspect)) {
-        clearMeshSelection();
-        setMeshEditHint(HINTS.moved);
-      } else if (editSelection && camera.aspect !== editSelection.paintedAspect) {
-        // The window changed size. The circle still covers the same part of the model, so draw it there.
-        editSelection.paintedAspect = camera.aspect;
-        paintEditLoop(editSelection.polygon, { closed: true, stretch: editSelection.aspect / camera.aspect });
-      }
-    }
-
-    function startEditStroke(ev) {
-      const { camera, controls, canvas, stlToView } = scanViewport.stage();
-      clearMeshSelection();
-      // Let go of any leftover spin, or the model keeps turning under the line
-      controls.enableDamping = false;
-      controls.update();
-      controls.enableDamping = true;
-      camera.updateMatrixWorld();
-      controls.enabled = ev.pointerType === "touch"; // a palm next to a pencil must not turn the model
-      const rect = canvas.getBoundingClientRect();
-      editStroke = {
-        id: ev.pointerId, type: ev.pointerType, rect,
-        points: [[ev.clientX - rect.left, ev.clientY - rect.top]],
-        pose: camera.matrixWorld.toArray(), aspect: camera.aspect,
-        view_proj: stlToClipMatrix(camera.projectionMatrix.elements, camera.matrixWorldInverse.elements, stlToView),
-      };
-      canvas.setPointerCapture(ev.pointerId);
-    }
-
-    function finishEditStroke() {
-      const { rect, points, pose, aspect, view_proj } = editStroke;
-      cancelEditStroke();
-      const polygon = loopFromStroke(points, rect.width, rect.height);
-      if (!polygon) {
-        setMeshEditHint(HINTS.small);
-        return;
-      }
-      editSelection = { kind: "lasso", polygon, view_proj, pose, aspect, paintedAspect: aspect };
-      paintEditLoop(polygon, { closed: true });
-      setMeshEditHint(HINTS.looped);
-      syncMeshEditChoices();
-    }
-
-    function selectSpot(ev) {
-      const hit = scanViewport.pickAt(ev);
-      clearMeshSelection();
-      if (!hit) {
-        setMeshEditHint(HINTS.missed);
-        return;
-      }
-      editSelection = { kind: "point", at: hit.point.toArray(), hitNormal: hit.face.normal.toArray() };
-      aimEditSpot();
-      setMeshEditHint(meshEditState.has_real_size ? HINTS.tapped : HINTS.marked);
-      syncMeshEditChoices();
-    }
-
-    /** Which way the surface faces around the tapped spot, averaged over `share` of the model's size or `radius`. */
-    function spotNormal(share, radius = 0) {
-      const { mesh } = scanViewport.stage();
-      const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
-      const { at, hitNormal } = editSelection;
-      return averageNormal(mesh.geometry.attributes.position.array, at, hitNormal, Math.max(radius, size * share));
-    }
-
-    /** Find which way the surface faces around the spot, and mark the hole's edge and direction. */
-    function aimEditSpot() {
-      if (editSelection?.kind !== "point") return;
-      const { scene, mesh } = scanViewport.stage();
-      const size = mesh.geometry.boundingBox.getSize(new THREE.Vector3()).length();
-      const radius = meshEditState?.has_real_size ? Number(byId("meshEditHoleMm").value) / 2 : 0;
-      editSelection.normal = spotNormal(0.015, radius);
-      const { at } = editSelection;
-
-      if (editSelection.marker) {
-        editSelection.marker.removeFromParent();
-        disposeObject3D(editSelection.marker);
-      }
-      const marker = new THREE.Group();
-      const paint = () => new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true });
-      const line = size * 0.0025;
-      const axis = new THREE.Mesh(new THREE.CylinderGeometry(line, line, size * 0.16), paint());
-      axis.rotation.x = Math.PI / 2;
-      marker.add(axis, new THREE.Mesh(new THREE.SphereGeometry(line * 2.5), paint()));
-      if (radius > 0 && radius < size) marker.add(new THREE.Mesh(new THREE.TorusGeometry(radius, line, 8, 64), paint()));
-      marker.position.fromArray(at);
-      marker.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3().fromArray(editSelection.normal));
-      marker.renderOrder = 20;
-      scene.add(marker);
-      editSelection.marker = marker;
-    }
-
-    function initMeshEditTools() {
-      if (!scanViewport.canEdit()) return;
-      const { canvas } = scanViewport.stage();
-      canvas.addEventListener("pointerdown", (ev) => {
-        if (!editTool || !scanViewport.hasMesh() || !meshEditChoosing()) return;
-        if (editStroke) {
-          if (ev.pointerType === "pen" && editStroke.type === "touch") cancelEditStroke(); // the palm came down first
-          else if (ev.pointerType === "touch" && editStroke.type === "touch") { cancelEditStroke(); return; } // two fingers: zoom
-          else return;
-        }
-        if (ev.button !== 0) return;
-        if (editTool === "loop") startEditStroke(ev);
-        else editStroke = { id: ev.pointerId, type: ev.pointerType, start: [ev.clientX, ev.clientY] };
-      });
-      canvas.addEventListener("pointermove", (ev) => {
-        if (ev.pointerId !== editStroke?.id) return;
-        if (editStroke.start) {
-          const [x, y] = editStroke.start;
-          if (Math.hypot(ev.clientX - x, ev.clientY - y) > TAP_SLOP_PX) editStroke = null; // turning, not tapping
-          return;
-        }
-        const { rect, points } = editStroke;
-        const p = [ev.clientX - rect.left, ev.clientY - rect.top];
-        const last = points[points.length - 1];
-        if (points.length >= 2000 || Math.hypot(p[0] - last[0], p[1] - last[1]) < 2) return;
-        points.push(p);
-        paintEditLoop(points.map(([x, y]) => [(x / rect.width) * 2 - 1, 1 - (y / rect.height) * 2]));
-      });
-      canvas.addEventListener("pointerup", (ev) => {
-        if (ev.pointerId !== editStroke?.id) return;
-        if (editStroke.points) {
-          finishEditStroke();
-        } else {
-          editStroke = null;
-          selectSpot(ev);
-        }
-      });
-      canvas.addEventListener("pointercancel", (ev) => {
-        if (ev.pointerId === editStroke?.id) cancelEditStroke();
-      });
-    }
-
-    /** The selection as the server wants it: in the STL file's own millimeters. */
-    function meshSelectionForServer() {
-      if (!editSelection) return null;
-      if (editSelection.kind === "lasso") {
-        const { polygon, view_proj } = editSelection;
-        return { kind: "lasso", polygon, view_proj, depth: byId("meshEditFrontOnly").checked ? "front" : "through" };
-      }
-      const { stlToView } = scanViewport.stage();
-      return {
-        kind: "point",
-        point: viewToStlPoint(stlToView, editSelection.at),
-        normal: viewToStlDirection(stlToView, editSelection.normal),
-      };
-    }
-
-    /** The 3D view with the selection drawn on it, so the AI sees what the user sees. PNG, base64. */
-    function meshEditPicture() {
-      const { canvas } = scanViewport.stage();
-      scanViewport.render(); // the canvas is only readable right after it was drawn
-      const scale = Math.min(1, 1024 / Math.max(canvas.width, canvas.height));
-      const out = document.createElement("canvas");
-      out.width = Math.round(canvas.width * scale);
-      out.height = Math.round(canvas.height * scale);
-      const ctx = out.getContext("2d");
-      ctx.fillStyle = "#0f172a";
-      ctx.fillRect(0, 0, out.width, out.height);
-      ctx.drawImage(canvas, 0, 0, out.width, out.height);
-      if (editSelection?.kind === "lasso") {
-        const stretch = editSelection.aspect / editSelection.paintedAspect;
-        ctx.beginPath();
-        editSelection.polygon.forEach(([x, y]) => ctx.lineTo(((x * stretch + 1) / 2) * out.width, ((1 - y) / 2) * out.height));
-        ctx.closePath();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#f59e0b";
-        ctx.stroke();
-      }
-      return out.toDataURL("image/png").split(",")[1];
-    }
-
-    const meshEditBusy = (status) => status === "planning" || status === "working";
-    /** True while the user can pick a place: not while a preview is being made, shown, or waiting for an answer. */
-    const meshEditChoosing = () => meshEditOpen && (!meshEditState?.pending || meshEditState.pending.status === "failed");
 
     function showCurrentScan(keepView = false) {
       const scan = scanModel(currentSession);
       if (!scan) return;
       showScanModel(scan, { keepView });
-      byId("viewerDimsHud").textContent = scan.label;
+      const hud = document.getElementById("viewerDimsHud");
+      if (hud) hud.textContent = scan.label;
     }
 
-    function applyMeshEdit(state) {
-      if (!state || isOlderState(state, meshEditState)) return;
-      const before = meshEditState;
-      meshEditState = state;
-      if (currentSession && (before?.version !== state.version || before?.model_url !== state.model_url)) {
-        clearMeshSelection();
-        showCurrentScan(meshEditOpen); // after Keep or Undo, go on from the same view
-        syncCadViewportFromSession(currentSession);
-        if (before) refreshPrintChoice();
-      }
-      renderMeshEdit();
-    }
-
-    async function fetchMeshEdit() {
-      if (!currentSession) return;
-      try {
-        const res = await projectFetch(meshEditUrl(currentSession.id));
-        if (res.ok) applyMeshEdit(await res.json());
-      } catch (err) {
-        if (err instanceof ProjectChanged) throw err;
-        console.warn("Could not read the scan's edits:", err);
-      }
-    }
-
-    async function sendMeshEdit(action, body) {
-      let res;
-      try {
-        res = await projectFetch(meshEditUrl(currentSession.id, action), {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-        });
-      } catch (err) {
-        if (err instanceof ProjectChanged) throw err;
-        showToast("Studio did not answer", "Check that it is still running, then try again.", "error");
-        return false;
-      }
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        applyMeshEdit(data);
-        return true;
-      }
-      if (res.status === 409) await fetchMeshEdit(); // the model or the preview is not what it was here
-      showToast("That didn't work", typeof data.detail === "string" ? data.detail : `Studio answered with HTTP ${res.status}.`, "error", 7000);
-      return false;
-    }
-
-    /** Ask for a preview. Nothing is changed until the user presses Keep. */
-    async function requestMeshEdit(btn, body) {
-      if (scanViewport.shownKey() !== scanModel(currentSession)?.key) {
-        showToast("The model is still loading", "Try again in a moment.", "warn");
-        return;
-      }
-      await withButtonBusy(btn, "Sending…", async () => {
-        if (await sendMeshEdit("/preview", { base_version: meshEditState.version, ...body })) byId("meshEditPending").focus();
-      });
-    }
-
-    function onScanModelShown(key, size) {
-      clearMeshSelection();
-      shownPreview = null; // loading a model removes the preview
-      const round = (v) => Number(v.toFixed(2));
-      const dims = { x: round(size[0]), y: round(size[1]), z: round(size[2]) };
-      editedModelSize = { key, dims };
-      if (meshEditOpen) setMeshEditTool(editTool);
-      const scan = scanModel(currentSession);
-      if (scan?.key === key && (meshEditOpen || meshEditState?.history.length)) {
-        byId("viewerDimsHud").textContent = scan.label;
-        lastMetrologyDims = dims;
-        checkPrinterFitForActivePart();
-      }
-      renderMeshEdit();
+    function onScanModelShown() {
       syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState);
     }
-
-    /** Keep the 3D view in step with the pending edit. */
-    function syncMeshEditPreview() {
-      const p = meshEditState?.pending;
-      const wanted = meshEditOpen && p?.status === "ready" && scanViewport.shownKey() === scanModel(currentSession)?.key ? p.edit_id : null;
-      if ((shownPreview?.id ?? null) === wanted) return;
-      // After Keep, the preview stays until the new model has loaded in its place
-      if (!wanted && scanViewport.shownKey() !== scanModel(currentSession)?.key && meshEditOpen) return;
-      shownPreview = null;
-      scanViewport.clearChanges();
-      if (!wanted) return;
-      const mine = { id: wanted, ready: false, error: false };
-      shownPreview = mine;
-      clearMeshSelection();
-      scanViewport.showChanges(p.preview_url)
-        .then(shown => { mine.ready = shown; }, () => { mine.error = true; })
-        .then(() => { if (shownPreview === mine) renderMeshEdit(); });
-    }
-
-    function meshEditReportText(report, hasRealSize) {
-      if (!report) return "";
-      const parts = [];
-      const d = report.dimensions_after_mm;
-      if (hasRealSize) {
-        if (report.volume_removed_cm3 > 0) parts.push(`Taken away: ${Number(report.volume_removed_cm3).toFixed(2)} cm³.`);
-        if (report.volume_added_cm3 > 0) parts.push(`Added: ${Number(report.volume_added_cm3).toFixed(2)} cm³.`);
-        if (d) parts.push(`New size: ${(Array.isArray(d) ? d : [d.x, d.y, d.z]).map(v => Number(v).toFixed(1)).join(" × ")} mm.`);
-      }
-      if (report.pieces_dropped > 0) parts.push(`${report.pieces_dropped} small loose ${report.pieces_dropped === 1 ? "piece was" : "pieces were"} dropped.`);
-      if (report.is_watertight === false) parts.push("The surface has gaps, so your slicer may need to repair it.");
-      return [...parts, ...(report.warnings || [])].join(" ");
-    }
-
-    const isSingleCut = (operations) => operations?.length === 1 && operations[0].op === "cut_plane";
-
-    function syncMeshEditChoices() {
-      const kind = editSelection?.kind;
-      const sized = Boolean(meshEditState?.has_real_size);
-      byId("meshEditLoopActions").hidden = kind !== "lasso";
-      byId("meshEditHoleForm").hidden = kind !== "point";
-      byId("meshEditHoleForm").querySelectorAll("[data-needs-size]").forEach(node => { node.hidden = !sized; });
-      byId("meshEditScaleNote").hidden = kind !== "point" || sized;
-      byId("meshEditText").placeholder = kind === "lasso" ? "Smooth this" : kind === "point" ? (sized ? "12 mm hole through here" : "Remove this bump") : "Cut the bottom off flat";
-    }
-
-    function renderMeshEdit() {
-      const state = meshEditState;
-      const p = state?.pending;
-      const status = p?.status;
-      byId("btnEditMesh").classList.toggle("active", meshEditOpen);
-      byId("btnEditMesh").setAttribute("aria-expanded", String(meshEditOpen));
-      byId("viewportPanel").classList.toggle("editing", meshEditOpen);
-      byId("meshEditNotice").hidden = !state?.notice;
-      byId("meshEditNoticeText").textContent = state?.notice || "";
-      byId("meshEditPreviousLink").hidden = !state?.previous_model_url;
-      if (state?.previous_model_url) byId("meshEditPreviousLink").href = state.previous_model_url;
-      byId("meshEditPanel").hidden = !meshEditOpen;
-      if (!meshEditOpen) return;
-
-      syncMeshEditPreview();
-      const choosing = meshEditChoosing();
-      if (!choosing) cancelEditStroke();
-      syncMeshEditPointer();
-      byId("meshEditChoose").hidden = !choosing;
-      syncMeshEditChoices();
-
-      const previewFailed = status === "ready" && shownPreview?.error;
-      const previewReady = status === "ready" && shownPreview?.ready;
-      byId("meshEditPending").hidden = !p;
-      byId("meshEditPending").classList.toggle("failed", status === "failed" || Boolean(previewFailed));
-      byId("meshEditStatus").textContent = !p ? ""
-        : status === "planning" ? "Working out what to change…"
-        : status === "question" ? p.question
-        : status === "failed" ? (p.error || "That edit didn't work. Nothing was changed.")
-        : previewFailed ? "The preview could not be loaded. Discard it and try again."
-        : previewReady ? `Preview: ${p.summary}`
-        : "Making the preview…";
-      byId("meshEditColors").hidden = !previewReady;
-      byId("meshEditReport").textContent = previewReady ? meshEditReportText(p.report, state.has_real_size) : "";
-      byId("meshEditReport").hidden = !byId("meshEditReport").textContent;
-      byId("meshEditReplyForm").hidden = status !== "question";
-      byId("btnEditKeep").hidden = !previewReady;
-      byId("btnEditOtherSide").hidden = !previewReady || !isSingleCut(p.operations);
-      byId("btnEditDiscard").textContent = status === "failed" ? "OK" : meshEditBusy(status) || status === "question" ? "Cancel" : "Discard";
-
-      const edits = state?.history || [];
-      byId("meshEditHistoryBox").hidden = !edits.length && !state?.can_undo;
-      byId("btnEditUndo").hidden = !state?.can_undo || !choosing;
-      byId("meshEditHistory").replaceChildren(...edits.map(e => Object.assign(document.createElement("li"), { textContent: e.summary })));
-    }
-
-    function openMeshEdit() {
-      if (meshEditOpen || !meshEditState) return;
-      meshEditOpen = true;
-      showCurrentScan();
-      setMeshEditTool("tap");
-      setMeshEditHint(HINTS.tap);
-      renderMeshEdit();
-    }
-
-    function closeMeshEdit() {
-      if (!meshEditOpen) return;
-      setMeshEditTool(null);
-      clearMeshSelection();
-      shownPreview = null;
-      scanViewport.clearChanges();
-      meshEditOpen = false;
-      renderMeshEdit();
-    }
-
-    byId("btnEditMesh").addEventListener("click", async () => {
-      if (meshEditOpen) {
-        closeMeshEdit();
-        showCurrentScan();
-        return;
-      }
-      if (!scanViewport.hasMesh()) {
-        showToast("No 3D model to edit", "Build or import a scan first. If there is one, wait for the 3D view to load.", "warn");
-        return;
-      }
-      await fetchMeshEdit();
-      if (!meshEditState?.model_url) {
-        showToast("This scan can't be edited yet", "Studio did not find a model to edit. Build or import a scan first.", "warn");
-        return;
-      }
-      openMeshEdit();
-      byId("btnEditTap").focus({ preventScroll: true });
-    });
-    [["btnEditTap", "tap"], ["btnEditLoop", "loop"]].forEach(([id, tool]) => byId(id).addEventListener("click", () => {
-      setMeshEditTool(tool);
-      clearMeshSelection();
-    }));
-    document.querySelectorAll("[data-mesh-edit-clear]").forEach(btn => btn.addEventListener("click", () => {
-      clearMeshSelection();
-      byId(editTool === "loop" ? "btnEditLoop" : "btnEditTap").focus();
-    }));
-    byId("btnEditSetScale").addEventListener("click", showRescaleCard);
-    byId("meshEditHoleMm").addEventListener("input", aimEditSpot);
-
-    byId("btnEditRemove").addEventListener("click", (e) => requestMeshEdit(e.currentTarget, {
-      operations: [{ op: "remove_region", selection: meshSelectionForServer() }],
-    }));
-    byId("meshEditHoleForm").addEventListener("submit", (e) => {
-      e.preventDefault();
-      aimEditSpot();
-      const { point, normal } = meshSelectionForServer();
-      requestMeshEdit(e.submitter, {
-        operations: [{
-          op: "hole", point, direction: normal.map(v => -v),
-          diameter_mm: Number(byId("meshEditHoleMm").value),
-          depth_mm: byId("meshEditDepthMm").value ? Number(byId("meshEditDepthMm").value) : null,
-        }],
-      });
-    });
-    byId("btnEditCutFlat").addEventListener("click", (e) => {
-      const { stlToView } = scanViewport.stage();
-      // Wider than for a hole: a scanned turntable top is level overall but rough within a few mm
-      const normal = viewToStlDirection(stlToView, spotNormal(0.05));
-      const { point } = meshSelectionForServer();
-      // cut_plane keeps the side its normal points to: what stands on the tapped surface
-      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point, normal: levelNormal(normal) }] });
-    });
-    byId("btnEditOtherSide").addEventListener("click", (e) => {
-      const [cut] = meshEditState.pending.operations;
-      requestMeshEdit(e.currentTarget, { operations: [{ op: "cut_plane", point: cut.point, normal: cut.normal.map(v => -v) }] });
-    });
-    byId("meshEditTextForm").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const selection = meshSelectionForServer();
-      requestMeshEdit(e.submitter, {
-        instructions: byId("meshEditText").value.trim(),
-        selections: selection ? [selection] : [],
-        image_png_base64: meshEditPicture(),
-      });
-    });
-    byId("meshEditReplyForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      await requestMeshEdit(e.submitter, { reply_to: meshEditState.pending.edit_id, instructions: byId("meshEditReply").value.trim() });
-      byId("meshEditReply").value = "";
-    });
-    [["btnEditKeep", "/accept", "Saving…"], ["btnEditDiscard", "/discard", "…"]].forEach(([id, action, label]) => {
-      byId(id).addEventListener("click", (e) => withButtonBusy(e.currentTarget, label, async () => {
-        if (!await sendMeshEdit(action, { edit_id: meshEditState.pending.edit_id })) return;
-        if (action === "/accept") byId("meshEditText").value = "";
-        byId(editTool === "loop" ? "btnEditLoop" : "btnEditTap").focus({ preventScroll: true });
-      }));
-    });
-    byId("btnEditUndo").addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Undoing…", async () => {
-      if (await sendMeshEdit("/undo", {})) byId("btnEditTap").focus({ preventScroll: true });
-    }));
 
     let viewerModelMode = "cad"; // what the CAD viewport shows: "cad" (rebuilt CAD) | "scan" (raw scan)
     let selectedCadPreviewViewName = null;
@@ -2321,24 +1797,16 @@ import { createStudioShell } from "./studio_shell.js";
     const usesNativeUnits = (m) => m.calibration_method === "imported_mesh_native_units" || Boolean(m.imported_filename);
 
     /**
-     * The project's scan mesh: the edited one, the measured one, or the cleaned / stitched one if nothing is measured yet.
-     * While editing it is always the file Studio will change.
+     * The project's scan mesh: the measured one, or the cleaned / stitched one if nothing is measured yet.
      */
     function scanModel(s) {
       const m = s?.metrology;
-      const edit = meshEditState;
-      if (edit?.model_url && (meshEditOpen || edit.history.length)) {
-        const key = `${edit.model_url}@${edit.version}`;
-        const dims = editedModelSize?.key === key ? editedModelSize.dims : null; // known once it has loaded
-        const name = edit.history.length ? "Edited scan" : "Scan";
-        return { url: edit.model_url, key, dims, label: dims ? `${name}: ${dimsText(dims)}${edit.has_real_size ? " mm" : " (no real size yet)"}` : name };
-      }
       if (m) {
         const size = dimsText(m.dimensions_mm);
         const url = `/api/sessions/${encodeURIComponent(s.id)}/artifacts/calibrated_part_mm.stl`;
         return {
           url,
-          key: `${url}@${edit?.version ?? 0}`, // the same as above, so opening the editor loads nothing new
+          key: url,
           dims: m.dimensions_mm,
           label: m.calibrated ? `${size} mm` : usesNativeUnits(m) ? `Imported: ${size} mm` : `Unscaled: ${size} (Set 1 dim)`,
         };
@@ -3589,9 +3057,12 @@ import { createStudioShell } from "./studio_shell.js";
           setProjectNotes(ap.notes);
         }
         if (switchedSession) {
-          selectScanPreset(ap.scan_recipe === "fast" ? "draft_15s" : ap.scan_recipe === "ultra" ? "extreme_multi" : "cad_precision");
+          const savedRecipe = ["fast", "high", "ultra", "maximum"].includes(ap.scan_recipe) ? ap.scan_recipe : "high";
+          selectScanPreset(savedRecipe === "fast" ? "draft_15s" : (savedRecipe === "ultra" || savedRecipe === "maximum") ? "extreme_multi" : "cad_precision", { syncRecipe: false });
+          const recipeEl = document.getElementById("autoScanRecipe");
+          if (recipeEl) recipeEl.value = savedRecipe;
           const shotsEl = document.getElementById("manualArmShotsSelect");
-          if (shotsEl && [12, 18, 24].includes(ap.manual_shots_per_ring)) shotsEl.value = String(ap.manual_shots_per_ring);
+          if (shotsEl && [12, 18, 24, 36].includes(ap.manual_shots_per_ring)) shotsEl.value = String(ap.manual_shots_per_ring);
         }
 
         if (s.surface_mode === "standard" || s.surface_mode === "smooth_plastic") {
@@ -4034,8 +3505,10 @@ import { createStudioShell } from "./studio_shell.js";
       }
     }
 
+    let persistAutopilotSeq = 0;
+
     async function persistAutopilotSettings(extraPatch = {}) {
-      if (!currentSession?.id) return;
+      if (!currentSession?.id) return false;
       const patch = extraPatch && typeof extraPatch === "object" ? extraPatch : {};
       const ctxRes = typeof collectCadContext === "function" ? collectCadContext() : { ok: true, cadContext: undefined };
       const existingAp = currentSession.auto_pipeline || {};
@@ -4051,17 +3524,19 @@ import { createStudioShell } from "./studio_shell.js";
       const payload = {
         auto_pipeline: {
           ...existingAp,
-          enabled: Boolean(document.getElementById("chkAutopilotEnabled")?.checked),
-          ai_nbv_infill: Boolean(document.getElementById("chkAutopilotNbv")?.checked),
+          enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(document.getElementById("chkAutopilotEnabled")?.checked),
+          ai_nbv_infill: patch.ai_nbv_infill !== undefined ? Boolean(patch.ai_nbv_infill) : Boolean(document.getElementById("chkAutopilotNbv")?.checked),
           nbv_max_views: Number(document.getElementById("autopilotNbvViews")?.value) || 6,
-          clean_mesh: document.getElementById("chkAutopilotClean")?.checked !== false,
-          auto_cad: Boolean(document.getElementById("chkAutopilotCad")?.checked),
+          clean_mesh: patch.clean_mesh !== undefined ? Boolean(patch.clean_mesh) : document.getElementById("chkAutopilotClean")?.checked !== false,
+          auto_cad: patch.auto_cad !== undefined ? Boolean(patch.auto_cad) : Boolean(document.getElementById("chkAutopilotCad")?.checked),
           quiet_until_final: Boolean(document.getElementById("chkAutopilotQuiet")?.checked),
-          scan_recipe: document.getElementById("autoScanRecipe")?.value || "high",
+          scan_recipe: patch.scan_recipe || document.getElementById("autoScanRecipe")?.value || "high",
           recon_detail: document.getElementById("reconDetail")?.value || "full",
           material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
-          manual_shots_per_ring: Number(document.getElementById("manualArmShotsSelect")?.value) || 18,
+          manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
+            ? Number(patch.manual_shots_per_ring)
+            : (Number(document.getElementById("manualArmShotsSelect")?.value) || 18),
           cad_goal: patch.cad_goal || cadContextGoal || studioDefaults.default_cad_goal,
           cad_include_scan_photos: patch.cad_include_scan_photos !== undefined
             ? Boolean(patch.cad_include_scan_photos)
@@ -4088,6 +3563,7 @@ import { createStudioShell } from "./studio_shell.js";
         payload.name = patch.name.trim();
       }
       if (typeof patch.mat_preset === "string" && patch.mat_preset) payload.mat_preset = patch.mat_preset;
+      const reqSeq = ++persistAutopilotSeq;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/settings`, {
           method: "POST",
@@ -4097,10 +3573,18 @@ import { createStudioShell } from "./studio_shell.js";
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           showToast("Autopilot settings not saved", typeof err.detail === "string" ? err.detail : `HTTP ${res.status}`, "error");
-          return;
+          return false;
         }
         const updated = await res.json();
+        if (reqSeq !== persistAutopilotSeq) return true;
         currentSession = updated;
+        if (updated.surface_mode) activeSurfaceMode = updated.surface_mode;
+        if (updated.auto_pipeline?.scan_recipe) {
+          const recipeEl = document.getElementById("autoScanRecipe");
+          if (recipeEl && recipeEl.value !== updated.auto_pipeline.scan_recipe) {
+            recipeEl.value = updated.auto_pipeline.scan_recipe;
+          }
+        }
         if (updated.name) {
           const topName = document.getElementById("studioTopProjectName");
           if (topName) topName.textContent = updated.name;
@@ -4117,9 +3601,11 @@ import { createStudioShell } from "./studio_shell.js";
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
           fetchActiveVisionStatus(currentSession.id);
         }
+        return true;
       } catch (err) {
-        if (err instanceof ProjectChanged) return;
+        if (err instanceof ProjectChanged) return false;
         showToast("Autopilot settings not saved", String(err?.message || err), "error");
+        return false;
       }
     }
 
@@ -4595,7 +4081,7 @@ import { createStudioShell } from "./studio_shell.js";
       }
       document.getElementById("viewerDimsHud").textContent = scan.label;
       lastMetrologyDims = scan.dims;
-      if (!meshEditState?.history.length && m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
+      if (m.printer_fit && activePrinterId === m.printer_fit.printer_id) {
         renderPrinterFit(m.printer_fit);
       } else {
         checkPrinterFitForActivePart();
@@ -5251,7 +4737,6 @@ import { createStudioShell } from "./studio_shell.js";
 
       sock.onopen = () => {
         if (studioWs !== sock) return;
-        if (studioWsAttempt) fetchMeshEdit(); // a preview may have finished while the connection was down
         studioWsAttempt = 0;
         wsBadge.textContent = "● Live";
         wsBadge.className = "status-line online";
@@ -5436,8 +4921,6 @@ import { createStudioShell } from "./studio_shell.js";
           if (openingHere) return;
           if (msg.session_id === currentSession?.id) await refreshProject();
           else if (await showProject(msg.session_id)) showToast("Project opened", msg.session_name, "info");
-        } else if (msg.type === "mesh_edit_updated") {
-          if (currentSession?.id === sid) applyMeshEdit(msg.mesh_edit);
         } else if (msg.type === "reconstruction_update") {
           renderJob(msg.job);
           if (msg.job && String(msg.job.status || "").toLowerCase() === "running") {
@@ -5580,9 +5063,6 @@ import { createStudioShell } from "./studio_shell.js";
       document.getElementById("toastStack").innerHTML = "";
 
       // Scan
-      closeMeshEdit();
-      meshEditState = null;
-      renderMeshEdit();
       lastAutoScanStatus = null;
       lastAutoScanState = null;
       autoScanRunning = false;
@@ -5653,10 +5133,7 @@ import { createStudioShell } from "./studio_shell.js";
       showingProject = run;
       run.done = (async () => {
         try {
-          const [resp, edits] = await Promise.all([
-            fetch(`/api/sessions/${encodeURIComponent(id)}`),
-            fetch(meshEditUrl(id)).then(r => r.ok ? r.json() : null).catch(() => null), // without it the scan still opens
-          ]);
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
           if (showingProject !== run) return false;
           if (!resp.ok) {
             showToast("Could not open project", `HTTP ${resp.status}`, "error");
@@ -5666,11 +5143,8 @@ import { createStudioShell } from "./studio_shell.js";
           if (showingProject !== run) return false;
           const preserveCadContext = Boolean(currentSession?.id === s.id && cadContextDirty);
           clearProjectScreen({ preserveCadContext });
-          meshEditState = edits;
           renderSession(s, { switchedSession: true });
           studioShellRef?.showDefaultLayer?.();
-          if (edits?.pending) openMeshEdit();
-          renderMeshEdit();
           document.getElementById("cadPartName").value = s.name;
           if (typeof hydrateCadContextFromSession === "function") hydrateCadContextFromSession(s);
           renderAutopilotUI(s);
@@ -6023,7 +5497,7 @@ import { createStudioShell } from "./studio_shell.js";
     document.getElementById("btnSyncCapture").addEventListener("click", triggerSyncedShot);
     window.addEventListener("keydown", (e) => {
       if (anyModalOpen()) { handleModalKeydown(e); return; }
-      if (e.code === "Escape") { clearMeshSelection(); return; }
+      if (e.code === "Escape") { return; }
       if (activeTab !== "scan") return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -6412,9 +5886,10 @@ import { createStudioShell } from "./studio_shell.js";
         const manualMode = rigArmMode === "manual";
         const recipe = document.getElementById("autoScanRecipe").value;
         const presets = {
-          fast:  { elevation_angles: [18, 50], shots_per_ring: 18 },
-          high:  { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
-          ultra: { elevation_angles: [18, 34, 50, 65], shots_per_ring: 24 },
+          fast:    { elevation_angles: [18, 50], shots_per_ring: 18 },
+          high:    { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 },
+          ultra:   { elevation_angles: [18, 34, 50, 65], shots_per_ring: 24 },
+          maximum: { elevation_angles: [15, 27, 39, 51, 64], shots_per_ring: 36 },
         };
         const hasPhoneConnected = Boolean(
           lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)
@@ -6615,7 +6090,7 @@ import { createStudioShell } from "./studio_shell.js";
     const manualShotsSel = document.getElementById("manualArmShotsSelect");
     if (manualShotsSel) {
       const savedShots = localStorage.getItem("orbitscan_manual_arm_shots");
-      if (savedShots && ["12", "18", "24"].includes(savedShots)) manualShotsSel.value = savedShots;
+      if (savedShots && ["12", "18", "24", "36"].includes(savedShots)) manualShotsSel.value = savedShots;
       manualShotsSel.addEventListener("change", () => {
         localStorage.setItem("orbitscan_manual_arm_shots", manualShotsSel.value);
       });
@@ -15756,7 +15231,7 @@ import { createStudioShell } from "./studio_shell.js";
       applyBtn.disabled = false;
     }
 
-    function openCaliperScalePopover(payload) {
+    function openCaliperScalePopover(payload, initialTrueMm = "") {
       if (!payload || !Number.isFinite(payload.dist)) return;
       activeCaliperScalePayload = payload;
       const pop = document.getElementById("caliperScalePopover");
@@ -15767,27 +15242,27 @@ import { createStudioShell } from "./studio_shell.js";
       if (spanEl) spanEl.textContent = `${payload.dist.toFixed(1)} mm`;
       const hasDerived = Boolean(currentSession?.cad_cleanup || currentSession?.dual_pass_stitch || currentSession?.cad_rebuild);
       if (derivedNote) derivedNote.hidden = !hasDerived;
-      inp.value = "";
+      inp.value = initialTrueMm !== "" && initialTrueMm != null && Number.isFinite(Number(initialTrueMm)) && Number(initialTrueMm) > 0
+        ? String(initialTrueMm)
+        : "";
       pop.hidden = false;
       updateCaliperScalePreview();
       inp.focus();
     }
 
-    document.getElementById("caliperTrueMmInput")?.addEventListener("input", updateCaliperScalePreview);
-    document.getElementById("btnCancelCaliperScale")?.addEventListener("click", closeCaliperScalePopover);
-    document.getElementById("btnApplyCaliperScale")?.addEventListener("click", (e) =>
-      withButtonBusy(e.currentTarget, "Scaling…", async () => {
-        if (!currentSession || !activeCaliperScalePayload) return;
-        const trueVal = Number(document.getElementById("caliperTrueMmInput")?.value);
-        if (!Number.isFinite(trueVal) || trueVal <= 0) return;
+    async function applyCaliperTrueDistance(payload, trueVal, triggerBtn = null) {
+      if (!currentSession || !payload) return;
+      const val = Number(trueVal);
+      if (!Number.isFinite(val) || val <= 0) return;
+      const runApply = async () => {
         const sid = currentSession.id;
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/rescale-caliper`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            point_a: activeCaliperScalePayload.pointA,
-            point_b: activeCaliperScalePayload.pointB,
-            true_distance_mm: trueVal,
+            point_a: payload.pointA,
+            point_b: payload.pointB,
+            true_distance_mm: val,
           }),
         });
         if (!res.ok) {
@@ -15829,7 +15304,29 @@ import { createStudioShell } from "./studio_shell.js";
               }
             : null
         );
-      })
+      };
+      if (triggerBtn) await withButtonBusy(triggerBtn, "Scaling…", runApply);
+      else await runApply();
+    }
+
+    const caliperPopoverEl = document.getElementById("caliperScalePopover");
+    caliperPopoverEl?.addEventListener("pointerdown", (e) => e.stopPropagation());
+    caliperPopoverEl?.addEventListener("click", (e) => e.stopPropagation());
+    document.getElementById("caliperTrueMmInput")?.addEventListener("input", updateCaliperScalePreview);
+    document.getElementById("caliperTrueMmInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const btn = document.getElementById("btnApplyCaliperScale");
+        if (btn && !btn.disabled) btn.click();
+      }
+    });
+    document.getElementById("btnCancelCaliperScale")?.addEventListener("click", closeCaliperScalePopover);
+    document.getElementById("btnApplyCaliperScale")?.addEventListener("click", (e) =>
+      applyCaliperTrueDistance(
+        activeCaliperScalePayload,
+        document.getElementById("caliperTrueMmInput")?.value,
+        e.currentTarget
+      )
     );
 
     // §2 3D Signed Deviation Heatmap Controller
@@ -15966,6 +15463,8 @@ import { createStudioShell } from "./studio_shell.js";
         btn.classList.remove("active");
         btn.setAttribute("aria-pressed", "false");
         strip.hidden = true;
+        const hmHost = document.getElementById("studioStageHeatmapHost");
+        if (hmHost) hmHost.hidden = true;
         const fixChip = document.getElementById("cadHeatmapFixChip");
         if (fixChip) fixChip.hidden = true;
         applyScanBlend();
@@ -16029,6 +15528,8 @@ import { createStudioShell } from "./studio_shell.js";
         btn.classList.add("active");
         btn.setAttribute("aria-pressed", "true");
         strip.hidden = false;
+        const hmHost = document.getElementById("studioStageHeatmapHost");
+        if (hmHost) hmHost.hidden = false;
         syncHeatmapTolLabels(cadHeatmapTolMm);
       } catch (err) {
         if (err instanceof ProjectChanged) return;
@@ -16795,7 +16296,7 @@ import { createStudioShell } from "./studio_shell.js";
         pipelineRun: lastPipelineRunObj,
         activeStage: studioShellRef?.getStage?.() || 1,
         hasScanMesh: Boolean(currentSession?.metrology || scanViewport?.hasMesh?.()),
-        meshEditOpen: Boolean(meshEditOpen),
+        meshEditOpen: false,
         projectName: currentSession?.name || "",
         modelLabel: formatModelLabel(document.getElementById("cadAiModel")?.value || cadAgentStatus?.config?.model || ""),
       }),
@@ -16844,16 +16345,6 @@ import { createStudioShell } from "./studio_shell.js";
             });
           }
           return;
-        }
-        if (route.kind === "mesh_edit") {
-          const aiInp = document.getElementById("meshEditText");
-          const aiForm = document.getElementById("meshEditTextForm");
-          if (aiInp && aiForm && text) {
-            aiInp.value = text;
-            aiForm.requestSubmit();
-            agentChatRef?.addMessage({ role: "assistant", sender: "Mesh Edit AI", text: "Applying direct mesh edit preview on the 3D stage…" });
-            return;
-          }
         }
         // Default: attach cleanly to CAD brief notes
         setProjectNotes([projectNotesValue().trim(), instructions || text].filter(Boolean).join("\n"));
@@ -16964,6 +16455,26 @@ import { createStudioShell } from "./studio_shell.js";
           return createProject(UNTITLED_PROJECT_NAME, matPreset, {});
         },
         createProjectFromStage1: async (v) => {
+          if (!v.fresh && currentSession?.id) {
+            const ok = await persistAutopilotSettings({
+              name: v.name,
+              mat_preset: v.matPreset,
+              surface_mode: v.surfaceMode,
+              notes: v.notes,
+              enabled: v.autopilot.enabled,
+              ai_nbv_infill: v.autopilot.infill,
+              clean_mesh: v.autopilot.clean,
+              auto_cad: v.autopilot.cad,
+              material: v.filament,
+              cad_goal: v.goal,
+              scan_recipe: v.scanRecipe,
+              cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || currentSession.auto_pipeline?.cad_ai_provider || "",
+              cad_model: document.getElementById("cadAiModel")?.value?.trim() || currentSession.auto_pipeline?.cad_model || "",
+              ...(v.manualShots ? { manual_shots_per_ring: Number(v.manualShots) } : {}),
+            });
+            if (ok && v.dualPass) selectScanPreset("dual_flip");
+            return ok;
+          }
           const ok = await createProject(v.name, v.matPreset, {
             surface_mode: v.surfaceMode,
             notes: v.notes,

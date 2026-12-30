@@ -259,7 +259,9 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
     with playwright_sync.sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": 1440, "height": 900})
-        context.add_init_script("localStorage.setItem('orbitscan_onboarding_done', '1');")
+        context.add_init_script(
+            "localStorage.setItem('orbitscan_onboarding_done', '1'); localStorage.setItem('orbitscan_onboarded_v1', '1');"
+        )
         page = context.new_page()
         page.on("pageerror", lambda err: page_errors.append(str(err)))
 
@@ -502,7 +504,7 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         card_order = page.evaluate(
             """() => [...document.querySelectorAll('#stage4Panel .stage4-grid > .stage4-card')].map((el) => ({
               testid: el.dataset.testid,
-              title: el.querySelector('.panel-title span')?.textContent?.trim() || '',
+              title: el.querySelector('.panel-title button.studio-card-toggle > span:not(.studio-card-chev)')?.textContent?.trim() || '',
             }))"""
         )
         assert card_order == [
@@ -933,10 +935,15 @@ def test_manual_arm_scan_quality_uses_shots_per_ring(live_studio_url: str) -> No
     with _open_studio(live_studio_url) as page:
         quality = page.locator('[data-testid="s1-scan-quality"]')
         labels = quality.locator("option").all_inner_texts()
-        assert labels == ["Fast 2-Ring · 36 shots", "High-Detail 4-Ring · 72 shots", "Ultra CAD 4-Ring · 96 shots"]
+        assert labels == [
+            "Fast 2-Ring · 36 shots",
+            "High-Detail 4-Ring · 72 shots",
+            "Ultra CAD 4-Ring · 96 shots",
+            "Max Detail 5-Ring · 180 shots",
+        ]
         # The arm mode is a rig control, shown in the hardware drawer once a rig is connected
         page.evaluate("() => [...document.querySelectorAll('#rigArmModeGroup button')].find((b) => /manual/i.test(b.textContent)).click()")
-        page.wait_for_function("() => document.getElementById('s1ScanQuality').options.length === 3 && document.getElementById('s1ScanQuality').options[0].value === '12'", timeout=5000)
+        page.wait_for_function("() => document.getElementById('s1ScanQuality').options.length === 4 && document.getElementById('s1ScanQuality').options[0].value === '12'", timeout=5000)
         quality.select_option("24")
         assert page.locator("#manualArmShotsSelect").input_value() == "24"
 
@@ -1421,4 +1428,227 @@ def test_triage_setup_failure_shows_restart_button_and_uses_updated_model(live_s
         assert runs, "Expected Restart Rebuild to POST /api/cad-agent/run"
         assert runs[-1]["ai_provider"] == "t3_code"
         assert runs[-1]["model"] == "claudeAgent:claude-opus-5-6"
+
+
+def test_save_and_continue_preserves_armed_state_budget_and_name(live_studio_url: str) -> None:
+    """Clicking Save & Continue on an empty new project saves in place without disarming AI or wiping budget/brief."""
+    _seed_scanned_project(live_studio_url, "Existing Scanned Part", with_cad=False)
+    new_project_posts: list[str] = []
+
+    with _open_studio(live_studio_url) as page:
+        page.on(
+            "request",
+            lambda req: new_project_posts.append(req.url)
+            if req.method == "POST" and req.url.endswith("/api/projects/new")
+            else None,
+        )
+        btn = page.locator('[data-testid="s1-create-scan-btn"]')
+        page.click('[data-testid="top-new-project-btn"]')
+        page.wait_for_function(
+            "() => document.getElementById('studioTopProjectName').textContent === 'Untitled Part'",
+            timeout=10000,
+        )
+        assert btn.inner_text().strip() == "Save & Continue →"
+        sid = str(_api(live_studio_url, "/api/projects/current")["id"])
+        posts_before_save = len(new_project_posts)
+        assert posts_before_save == 1
+
+        # Simulate arming AI Rig Control, raising shot budget to 24, and enabling scan photos on the new empty project
+        meta_path = server.SCANS_DIR / sid / "session.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["active_vision_armed"] = True
+        meta["active_vision_max_shots"] = 24
+        meta["active_vision_max_shots_explicit"] = True
+        ap = dict(meta.get("auto_pipeline") or {})
+        ap["cad_include_scan_photos"] = True
+        ap["cad_scan_photo_count"] = 16
+        meta["auto_pipeline"] = ap
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(
+            "() => document.getElementById('studioTopProjectName').textContent === 'Untitled Part'",
+            timeout=15000,
+        )
+        page.fill('[data-testid="s1-part-name"]', "Saved Armed Bracket")
+        page.fill('[data-testid="s1-agent-notes"]', "Keep 40mm hole spacing.")
+        page.click('[data-testid="s1-create-scan-btn"]')
+        page.wait_for_function(
+            "() => document.getElementById('studioTopProjectName').textContent === 'Saved Armed Bracket'",
+            timeout=10000,
+        )
+
+        # Must save in place without hitting POST /api/projects/new again
+        assert len(new_project_posts) == posts_before_save
+        assert str(_api(live_studio_url, "/api/projects/current")["id"]) == sid
+        saved = _api(live_studio_url, f"/api/sessions/{sid}")
+        assert saved["name"] == "Saved Armed Bracket"
+        assert saved["auto_pipeline"]["notes"] == "Keep 40mm hole spacing."
+        assert saved["active_vision_armed"] is True
+        assert saved["active_vision_max_shots"] == 24
+        assert saved["auto_pipeline"]["cad_include_scan_photos"] is True
+        assert saved["auto_pipeline"]["cad_scan_photo_count"] == 16
+
+        # Re-opening setup preserves the saved part name
+        assert not page.locator("#s1SetupBody").is_visible()
+        page.click('[data-testid="s1-setup-toggle"]')
+        assert page.locator('[data-testid="s1-part-name"]').input_value() == "Saved Armed Bracket"
+
+
+def test_caliper_edit_mesh_removed_180_recipe_heatmap_below_toolbar_and_collapsible_cards(
+    live_studio_url: str,
+) -> None:
+    """Covers caliper inline input/buttons, Edit Mesh removal, 180-shot recipe, heatmap strip placement, and collapsible cards."""
+    sid = _seed_scanned_project(live_studio_url, "UX Polish Part", with_cad=True)
+    rescale_calls: list[dict[str, Any]] = []
+
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page, cad=True)
+
+        # 1. Edit Mesh UI is completely removed
+        assert page.locator("#btnStageEditMesh").count() == 0
+        assert page.locator("#btnEditMesh").count() == 0
+        assert page.locator("#meshEditPanel").count() == 0
+
+        # 2. 180-photo capture option exists and persists
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+        page.select_option('[data-testid="s1-scan-quality"]', "maximum")
+        page.wait_for_timeout(800)
+        assert _api(live_studio_url, f"/api/sessions/{sid}")["auto_pipeline"]["scan_recipe"] == "maximum"
+
+        # 3. Caliper inline True mm input, Set True Distance, Popover (above ViewCube), and Clear
+        def handle_rescale(route: Any) -> None:
+            rescale_calls.append(json.loads(route.request.post_data or "{}"))
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "ok": True,
+                    "scale_factor": 1.1,
+                    "before_extents_mm": {"x": 60.0, "y": 40.0, "z": 24.0},
+                    "after_extents_mm": {"x": 66.0, "y": 44.0, "z": 26.4},
+                    "can_undo": False,
+                }),
+            )
+
+        page.route("**/api/sessions/*/rescale-caliper", handle_rescale)
+        page.click('[data-testid="stage-caliper-btn"]')
+        assert page.locator('[data-testid="stage-caliper-btn"]').get_attribute("aria-pressed") == "true"
+
+        canvas = page.locator("#viewer3d canvas")
+        cbox = canvas.bounding_box()
+        assert cbox is not None
+        page.mouse.click(cbox["x"] + cbox["width"] * 0.45, cbox["y"] + cbox["height"] * 0.50)
+        page.mouse.click(cbox["x"] + cbox["width"] * 0.55, cbox["y"] + cbox["height"] * 0.50)
+
+        readout = page.locator("#caliperReadout")
+        readout.wait_for(state="visible", timeout=5000)
+        assert readout.evaluate("(el) => getComputedStyle(el).pointerEvents") == "auto"
+
+        inline_inp = page.locator('[data-testid="caliper-inline-true-mm"]')
+        set_btn = page.locator('[data-testid="caliper-set-distance-btn"]')
+        clear_btn = page.locator('[data-testid="caliper-clear-btn"]')
+        inline_inp.wait_for(state="visible", timeout=5000)
+
+        # Clicking Set True Distance while blank opens popover clear of bottom ViewCube
+        set_btn.click()
+        pop = page.locator("#caliperScalePopover")
+        pop.wait_for(state="visible", timeout=5000)
+        pop_box = pop.bounding_box()
+        cube_box = page.locator(".viewport-viewcube").first.bounding_box()
+        assert pop_box is not None
+        if cube_box is not None:
+            no_overlap = (
+                pop_box["x"] + pop_box["width"] <= cube_box["x"] + 2
+                or pop_box["x"] >= cube_box["x"] + cube_box["width"] - 2
+                or pop_box["y"] + pop_box["height"] <= cube_box["y"] + 2
+                or pop_box["y"] >= cube_box["y"] + cube_box["height"] - 2
+            )
+            assert no_overlap, (pop_box, cube_box)
+        page.click("#btnCancelCaliperScale")
+        assert pop.is_hidden()
+
+        # Typing inline true mm and clicking Set True Distance sends POST /rescale-caliper
+        span_text = readout.inner_text()
+        import re as _re
+        m = _re.search(r"A\s*→\s*B:\s*([\d.]+)\s*mm", span_text)
+        measured = float(m.group(1)) if m else 20.0
+        target_mm = round(measured * 1.1, 2)
+        inline_inp.fill(str(target_mm))
+        set_btn.click()
+        page.wait_for_timeout(400)
+        assert len(rescale_calls) == 1
+        assert abs(float(rescale_calls[0]["true_distance_mm"]) - target_mm) < 1e-3
+
+        # Clear hides the readout
+        clear_btn.click()
+        assert not readout.is_visible()
+        page.click('[data-testid="stage-caliper-btn"]')
+
+        # 4. Heatmap tolerance strip renders BELOW toolbar & layer group does not move
+        # Ensure Heatmap button is enabled by seeding minimal mock metadata/toggle
+        page.evaluate(
+            """() => {
+              const btn = document.getElementById('btnCadHeatmapToggle');
+              if (btn) btn.disabled = false;
+              const ctrl = document.getElementById('cadHeatmapControls');
+              if (ctrl) ctrl.hidden = false;
+            }"""
+        )
+        raw_box = page.locator("#stageLayerGroup").bounding_box()
+        page.click('[data-testid="layer-heatmap-btn"]')
+        page.wait_for_timeout(150)
+        hm_layer_box = page.locator("#stageLayerGroup").bounding_box()
+        toolbar_box = page.locator("#studioStageToolbar").bounding_box()
+        hm_host_box = page.locator("#studioStageHeatmapHost").bounding_box()
+        assert raw_box and hm_layer_box and toolbar_box
+        assert abs(hm_layer_box["x"] - raw_box["x"]) < 1.0
+        assert abs(hm_layer_box["y"] - raw_box["y"]) < 1.0
+        if hm_host_box:
+            assert hm_host_box["y"] >= toolbar_box["y"] + toolbar_box["height"] - 1.0
+        page.click('[data-testid="layer-cad-btn"]')
+        cad_layer_box = page.locator("#stageLayerGroup").bounding_box()
+        assert cad_layer_box and abs(cad_layer_box["x"] - raw_box["x"]) < 1.0
+        assert abs(cad_layer_box["y"] - raw_box["y"]) < 1.0
+        assert page.locator("#studioStageHeatmapHost").is_hidden()
+
+        # 5. Consistent collapsible cards across Stages 1-4 + persistence across reload
+        page.click('[data-testid="stage-tab-1"]')
+        for key in ("s1-radar", "s1-filmstrip", "s1-build"):
+            btn = page.locator(f'[data-testid="card-collapse-toggle-{key}"]')
+            body = page.locator(f"#cardBody-{key}")
+            assert btn.get_attribute("aria-expanded") == "true"
+            btn.click()
+            assert btn.get_attribute("aria-expanded") == "false"
+            assert not body.is_visible()
+
+        page.click('[data-testid="stage-tab-2"]')
+        for key in ("s2-rebuild-setup", "s2-agent-work"):
+            btn = page.locator(f'[data-testid="card-collapse-toggle-{key}"]')
+            btn.click()
+            assert btn.get_attribute("aria-expanded") == "false"
+
+        page.click('[data-testid="stage-tab-3"]')
+        for key in ("s3-deviation", "s3-reviewer", "s3-print"):
+            btn = page.locator(f'[data-testid="card-collapse-toggle-{key}"]')
+            btn.click()
+            assert btn.get_attribute("aria-expanded") == "false"
+
+        page.click('[data-testid="stage-tab-4"]')
+        btn_s4 = page.locator('[data-testid="card-collapse-toggle-s4-pipelines"]')
+        btn_s4.click()
+        assert btn_s4.get_attribute("aria-expanded") == "false"
+
+        # Persistence across reload
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(
+            "() => document.getElementById('studioTopProjectName').textContent === 'UX Polish Part'",
+            timeout=15000,
+        )
+        assert page.locator('[data-testid="card-collapse-toggle-s1-radar"]').get_attribute("aria-expanded") == "false"
+        assert not page.locator("#cardBody-s1-radar").is_visible()
+        # Re-expand cleanly
+        page.click('[data-testid="card-collapse-toggle-s1-radar"]')
+        assert page.locator('[data-testid="card-collapse-toggle-s1-radar"]').get_attribute("aria-expanded") == "true"
 

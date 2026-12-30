@@ -386,8 +386,13 @@ describe("pin_manager.js DOM", () => {
 
 describe("setup_panel.js", () => {
   it("offers whole-scan recipes with a motorized arm and photos per ring with a manual one", () => {
-    assert.deepEqual(scanQualityOptions(false).map((o) => o.label), ["Fast 2-Ring · 36 shots", "High-Detail 4-Ring · 72 shots", "Ultra CAD 4-Ring · 96 shots"]);
-    assert.deepEqual(scanQualityOptions(true).map((o) => o.value), ["12", "18", "24"]);
+    assert.deepEqual(scanQualityOptions(false).map((o) => o.label), [
+      "Fast 2-Ring · 36 shots",
+      "High-Detail 4-Ring · 72 shots",
+      "Ultra CAD 4-Ring · 96 shots",
+      "Max Detail 5-Ring · 180 shots",
+    ]);
+    assert.deepEqual(scanQualityOptions(true).map((o) => o.value), ["12", "18", "24", "36"]);
     assert.equal(scanQualityOptions(false), SCAN_RECIPES);
     assert.equal(scanQualityOptions(true), MANUAL_ARM_SHOTS);
   });
@@ -403,6 +408,12 @@ describe("setup_panel.js", () => {
   it("sums the setup up in chips and leaves out what is not set", () => {
     const chips = summarizeSetup({ name: "Clamp", quality: "High-Detail · 72 shots", filament: "PETG", goal: "fit_dummy", notes: " Keep  the\nholes ", autopilot: true });
     assert.deepEqual(chips.map((c) => c.text), ["Clamp", "High-Detail · 72 shots", "PETG", "Fit Dummy", "Autopilot on", "Notes: Keep the holes"]);
+  });
+
+  it("labels the Stage 1 setup CTA as Save & Continue", async () => {
+    const { readFileSync } = await import("node:fs");
+    const html = readFileSync(new URL("../../frontend/index.html", import.meta.url), "utf8");
+    assert.match(html, /id="btnS1CreateAndScan"[^>]*>Save &amp; Continue →<\/button>/);
   });
 });
 

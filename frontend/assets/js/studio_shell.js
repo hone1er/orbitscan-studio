@@ -16,6 +16,7 @@
  */
 
 import { compactToolSteps } from "./agent_chat_panel.js";
+import { initCollapsibleCards } from "./collapsible_cards.js";
 import { createSetupPanel } from "./setup_panel.js";
 import { createStageView } from "./stage_view.js";
 
@@ -218,6 +219,14 @@ export function createStudioShell({
       },
       onCreated: () => {
         setStage(1);
+        const heroBtn = $("btnHeroMotorizedScan");
+        const rigReady = Boolean(heroBtn && heroBtn.style.display !== "none");
+        callbacks.showToast?.(
+          "Setup saved",
+          rigReady ? "Click Start Motorized 360° Scan [R] when ready." : "Ready to capture photos or import a mesh.",
+          "ok",
+          4000,
+        );
         $("viewScan")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       },
       openPrinters: () => setRigDrawerOpen(true, "printers"),
@@ -309,12 +318,13 @@ export function createStudioShell({
     });
 
     // Sync heatmap & CAD/Scan model toggle
+    const hmControls = $("cadHeatmapControls");
+    const hmHost = $("studioStageHeatmapHost");
     if (activeLayer === "heatmap") {
       if (cadViewport && !cadViewport.isHeatmapActive?.()) {
         const hmBtn = $("btnCadHeatmapToggle");
         if (hmBtn && !hmBtn.disabled) hmBtn.click();
       }
-      const hmControls = $("cadHeatmapControls");
       if (hmControls && !$("btnCadHeatmapToggle")?.disabled) {
         hmControls.hidden = false;
       }
@@ -323,11 +333,16 @@ export function createStudioShell({
         const hmBtn = $("btnCadHeatmapToggle");
         if (hmBtn && !hmBtn.disabled) hmBtn.click();
       }
+      if (hmControls) hmControls.hidden = true;
       const btnCad = $("btnViewCadModel");
       if (btnCad && !btnCad.classList.contains("active")) btnCad.click();
+    } else {
+      if (hmControls) hmControls.hidden = true;
     }
+    if (hmHost) hmHost.hidden = !hmControls || hmControls.hidden;
 
     syncGhostControl();
+    syncStageCaliperButton();
     syncRigButton();
     syncAimRigButton();
     if (typeof win?.requestAnimationFrame === "function") {
@@ -341,6 +356,14 @@ export function createStudioShell({
 
   function hasRebuiltCad() {
     return Boolean(lastState.cadJob?.rebuilt_stl_url || lastState.session?.cad_rebuild?.stl_url);
+  }
+
+  function syncStageCaliperButton() {
+    const btn = $("btnStageCaliper");
+    if (!btn) return;
+    const active = Boolean(getActiveViewportInstance()?.isMeasuring?.());
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("active", active);
   }
 
   function syncRigButton() {
@@ -445,14 +468,18 @@ export function createStudioShell({
     setStage(1);
     if (typeof callbacks.createUntitledProject === "function") {
       creatingNewProject = true;
+      setup.setCreatingProject?.(true);
       try {
         const ok = await callbacks.createUntitledProject();
+        creatingNewProject = false;
+        setup.setCreatingProject?.(false);
         if (ok !== false) {
           setup.openForCurrentProject();
           win?.scrollTo?.({ top: 0, behavior: "smooth" });
         }
       } finally {
         creatingNewProject = false;
+        setup.setCreatingProject?.(false);
       }
       return;
     }
@@ -1623,6 +1650,7 @@ export function createStudioShell({
       pinManager?.setPinMode(false);
       const targetBtn = activeLayer === "raw" ? $("btnMeasureTool") : $("btnCadMeasureTool");
       targetBtn?.click();
+      syncStageCaliperButton();
     });
     $("btnStagePin")?.addEventListener("click", () => {
       if (!pinManager) return;
@@ -1631,13 +1659,10 @@ export function createStudioShell({
         scanViewport?.stopMeasuring?.();
         cadViewport?.stopMeasuring?.();
       }
+      syncStageCaliperButton();
     });
     $("btnStageClearPins")?.addEventListener("click", () => {
       pinManager?.clearAllPins();
-    });
-    $("btnStageEditMesh")?.addEventListener("click", () => {
-      setStage(1);
-      $("btnEditMesh")?.click();
     });
     $("btnStageFlip")?.addEventListener("click", () => {
       setStage(1);
@@ -1901,13 +1926,17 @@ export function createStudioShell({
     agentChat?.syncRouteUi?.();
   }
 
+  let collapsibleCards = null;
+
   function init() {
     mountPersistentStageViewports();
+    collapsibleCards = initCollapsibleCards({ doc, storage: win?.localStorage });
     bindEvents();
     setStage(1, { syncCanonical: false });
     callbacks.refreshProjects?.();
     syncTopBarStatus();
     syncPinsUi();
+    syncStageCaliperButton();
     syncAimRigButton();
   }
 
@@ -1939,8 +1968,10 @@ export function createStudioShell({
     syncStage4ExtensionsBar,
     syncStoppedScanCard,
     syncBudgetControls,
+    syncStageCaliperButton,
     syncRigButton,
     syncAimRigButton,
     applyShotBudgetValue,
+    collapsibleCards,
   };
 }

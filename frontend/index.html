@@ -524,10 +524,11 @@
     }
     .viewer-empty-overlay > span { max-width: 340px; }
     .caliper-readout {
-      position: absolute; top: 12px; left: 12px; z-index: 4;
-      background: rgba(7, 11, 18, 0.9); border: 1px solid rgba(34, 211, 238, 0.45);
+      position: absolute; top: 12px; left: 12px; z-index: 10;
+      background: rgba(7, 11, 18, 0.92); border: 1px solid rgba(34, 211, 238, 0.45);
       border-radius: 9px; padding: 7px 12px; font-size: 12.5px; color: var(--cyan);
-      font-variant-numeric: tabular-nums; display: none; pointer-events: none;
+      font-variant-numeric: tabular-nums; display: none; pointer-events: auto;
+      max-width: calc(100% - 24px);
     }
     .viewer-hud {
       position: absolute; left: 10px; bottom: 10px; right: 10px; z-index: 4;
@@ -1416,37 +1417,6 @@
     /* Editing the scan */
     #viewportPanel.editing { position: static; } /* taller than the window, so it has to scroll */
     #viewportPanel.editing .viewer-hud > :first-child { display: none; } /* "Drag: Orbit" is not true while drawing */
-    @media (max-width: 740px) {
-      #viewportPanel.editing #viewerFitHud { display: none !important; } /* leave room to draw */
-    }
-    #viewer3d canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-    .mesh-edit-loop { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; pointer-events: none; }
-    .mesh-edit-loop path {
-      fill: rgba(245, 158, 11, 0.18); stroke: var(--amber); stroke-width: 2.5; stroke-linejoin: round;
-      vector-effect: non-scaling-stroke;
-    }
-    .mesh-edit-loop.drawing path { fill: none; }
-    .mesh-edit-panel, .mesh-edit-panel > div, .mesh-edit-panel form { display: flex; flex-direction: column; gap: 10px; }
-    .mesh-edit-panel { font-size: 12.5px; }
-    .mesh-edit-panel .mode-switch { display: grid; }
-    .mesh-edit-panel .mesh-edit-row { display: flex; flex-flow: row wrap; gap: 10px; align-items: flex-end; }
-    .mesh-edit-row > .field { flex: 1 1 130px; }
-    .mesh-edit-row > .field.wide { flex-basis: 240px; }
-    .mesh-edit-hint { color: var(--muted); }
-    .mesh-edit-note {
-      padding: 10px 12px; border-radius: 10px; font-size: 12.5px; color: #fde68a;
-      background: rgba(245, 158, 11, 0.11); border: 1px solid rgba(245, 158, 11, 0.45);
-    }
-    .mesh-edit-pending {
-      padding: 12px 14px; border-radius: 11px; border: 1px solid rgba(34, 211, 238, 0.36); background: rgba(34, 211, 238, 0.07);
-    }
-    .mesh-edit-pending.failed { border-color: rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1); }
-    .mesh-edit-key { display: inline-flex; align-items: center; gap: 6px; margin-right: 14px; }
-    .mesh-edit-key::before { content: ""; width: 11px; height: 11px; border-radius: 3px; background: var(--swatch); }
-    #meshEditScaleNote { align-items: flex-start; }
-    .mesh-edit-history { margin: 0; padding-left: 20px; max-height: 130px; overflow-y: auto; color: #cbd5e1; }
-    .mesh-edit-panel[hidden], .mesh-edit-panel [hidden] { display: none; } /* last, to win over the flex rules above */
-
     /* Print Kit Version Filter Pills & Multi-Step Pipeline Builder */
     .kit-filter-bar { display: flex; flex-wrap: wrap; gap: 7px; }
     .kit-filter-pill {
@@ -1759,8 +1729,12 @@
       align-items: center; gap: 8px; flex-wrap: wrap;
     }
     .caliper-deltas { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .caliper-inline-input {
+      width: 88px; min-height: 28px; padding: 3px 8px; font-size: 13px;
+      border-radius: 7px; font-variant-numeric: tabular-nums;
+    }
     .caliper-scale-popover {
-      position: absolute; bottom: 52px; left: 12px; z-index: 12; width: min(360px, calc(100% - 24px));
+      position: absolute; top: 56px; right: 12px; left: auto; bottom: auto; z-index: 14; width: min(360px, calc(100% - 24px));
       padding: 12px 14px; border-radius: 12px; background: var(--card);
       border: 1px solid var(--border-hi); box-shadow: var(--shadow);
       display: flex; flex-direction: column; gap: 9px;
@@ -2345,6 +2319,7 @@
       padding: 8px 12px; background: rgba(13, 19, 31, 0.94);
       border-top: 1px solid var(--border);
     }
+    .studio-stage-toolbar .seg-group { flex-shrink: 0; align-self: flex-start; }
     .studio-stage-toolbar .seg-group button { padding: 5px 10px; font-size: 12px; min-height: 28px; }
     .studio-stage-toolbar .seg-group button.active,
     .studio-stage-toolbar .seg-group button[aria-pressed="true"] {
@@ -2365,9 +2340,35 @@
     }
     .studio-stage-heatmap-host {
       padding: 0 12px; background: rgba(10, 16, 27, 0.92);
+      border-top: 1px solid var(--border);
     }
-    .studio-stage-heatmap-host:empty { display: none; }
+    .studio-stage-heatmap-host:empty,
+    .studio-stage-heatmap-host[hidden],
+    .studio-stage-heatmap-host:has(> [hidden]:only-child) { display: none; }
     .studio-stage-heatmap-host .cad-heatmap-controls { margin: 6px 0; padding: 5px 10px; }
+
+    /* Consistent collapsible cards across Stages 1-4 */
+    .studio-card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .studio-card-toggle {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 0; margin: 0; border: 0; min-height: 0;
+      background: transparent; color: inherit; font: inherit;
+      font-weight: 700; text-align: left; cursor: pointer;
+    }
+    .studio-card-toggle:hover { color: var(--text); }
+    .studio-card-chev {
+      display: inline-block; width: 12px; font-size: 11px; line-height: 1;
+      color: var(--muted); transition: transform 140ms ease; flex-shrink: 0;
+    }
+    .studio-collapsible-card.is-collapsed .studio-card-chev { transform: rotate(0deg); }
+    .studio-collapsible-card:not(.is-collapsed) .studio-card-chev { transform: rotate(90deg); }
+    .studio-card-body { display: flex; flex-direction: column; gap: inherit; min-width: 0; flex: 1 1 auto; }
+    .studio-collapsible-card.is-collapsed .studio-card-body { display: none !important; }
+    .stage4-card.studio-collapsible-card.is-collapsed { min-height: 0; }
+    .stage4-card .studio-card-body { justify-content: space-between; gap: 10px; }
+    .panel.radar-wrap .studio-card-body { align-items: center; width: 100%; }
+    details.drawer > summary .chev { display: inline-block; transition: transform 140ms ease; }
+    details.drawer[open] > summary .chev { transform: rotate(90deg); }
     .studio-stage-resize-handle {
       height: 12px; width: 100%; cursor: ns-resize;
       display: flex; align-items: center; justify-content: center;
@@ -2665,7 +2666,7 @@
     body:not(.s1-drafting) #btnS1Import48, body:not(.s1-drafting) #btnS1ImportMesh { display: none !important; }
     body[data-studio-stage]:not([data-studio-stage="1"]) #stoppedScanRecoveryCard { display: none !important; }
     /* Collapse empty viewport wrappers since real canvases live in Persistent 3D Stage */
-    #viewportPanel:not(:has(#uncalibratedRescaleCard.show)):not(:has(#meshEditPanel:not([hidden]))) { display: none; }
+    #viewportPanel:not(:has(#uncalibratedRescaleCard.show)) { display: none; }
     #viewportPanel > .panel-title { display: none; }
     #cadViewportPanel:not(:has(#cadScaleBar:not([hidden]))) { display: none; }
     #cadViewportPanel > .panel-title { display: none; }
@@ -3347,8 +3348,6 @@
           </div>
         </section>
 
-        <div id="studioStageHeatmapHost" class="studio-stage-heatmap-host"></div>
-
         <!-- Floating Stage Toolbar -->
         <div id="studioStageToolbar" class="studio-stage-toolbar" data-testid="stage-floating-toolbar">
           <div id="stageLayerGroup" class="seg-group" role="group" aria-label="3D Viewport Layer">
@@ -3357,10 +3356,9 @@
             <button type="button" data-stage-layer="cad" data-testid="layer-cad-btn" aria-pressed="false">Rebuilt CAD</button>
           </div>
           <div class="row-auto" style="gap:6px;">
-            <button type="button" id="btnStageCaliper" class="studio-stage-tool-btn" data-testid="stage-caliper-btn">📏 Caliper</button>
+            <button type="button" id="btnStageCaliper" class="studio-stage-tool-btn" data-testid="stage-caliper-btn" aria-pressed="false">📏 Caliper</button>
             <button type="button" id="btnStagePin" class="studio-stage-tool-btn pin-btn" data-testid="stage-pin-btn" aria-pressed="false">📌 Pin</button>
             <button type="button" id="btnStageClearPins" class="studio-stage-tool-btn" data-testid="stage-clear-pins-btn" hidden>Clear All</button>
-            <button type="button" id="btnStageEditMesh" class="studio-stage-tool-btn" data-testid="stage-edit-mesh-btn">✂️ Edit Mesh</button>
             <button type="button" id="btnStageFlip" class="studio-stage-tool-btn" data-testid="stage-flip-btn">🔄 Flip</button>
             <button type="button" id="btnStageGrid" class="studio-stage-tool-btn active" aria-pressed="true">Grid</button>
             <button type="button" id="btnStageRig" class="studio-stage-tool-btn" data-testid="stage-rig-btn" aria-pressed="false" title="Show 3D turntable &amp; camera position">Rig</button>
@@ -3384,6 +3382,7 @@
             </div>
           </div>
         </div>
+        <div id="studioStageHeatmapHost" class="studio-stage-heatmap-host" hidden></div>
         <div id="studioStageResizeHandle" class="studio-stage-resize-handle" data-testid="stage-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Drag to resize 3D viewport height" tabindex="0" title="Drag up or down to resize the 3D viewport (double-click to reset)">
           <span class="studio-stage-resize-grip" aria-hidden="true"></span>
         </div>
@@ -3465,7 +3464,7 @@
                 <button type="button" id="btnS1Printer" class="sm ghost s1-printer-link" data-testid="s1-printer-link" title="Change the target printer in Rig &amp; Defaults">🖨 Printer…</button>
                 <select id="s1PrinterSelect" data-testid="s1-printer-select" aria-label="Target 3D printer" hidden></select>
               </div>
-              <button type="button" id="btnS1CreateAndScan" class="accent-cta" data-testid="s1-create-scan-btn">Create &amp; Scan →</button>
+              <button type="button" id="btnS1CreateAndScan" class="accent-cta" data-testid="s1-create-scan-btn">Save &amp; Continue →</button>
             </div>
           </div>
 
@@ -3701,11 +3700,13 @@
                 <option value="fast">Fast 2-Ring (18°, 50° · 36 shots)</option>
                 <option value="high" selected>High-Detail 4-Ring (15°, 30°, 46°, 62° · 72 shots)</option>
                 <option value="ultra">Ultra CAD 4-Ring (18°, 34°, 50°, 65° · 96 shots)</option>
+                <option value="maximum">Max Detail 5-Ring (15°, 27°, 39°, 51°, 64° · 180 shots)</option>
               </select>
               <select id="manualArmShotsSelect" class="s1-owned" aria-label="Shots per 360° Ring" style="display:none;">
                 <option value="12">12 shots (Fast · 30°)</option>
                 <option value="18" selected>18 shots (Recommended · 20°)</option>
                 <option value="24">24 shots (High Detail · 15°)</option>
+                <option value="36">36 shots (Max Detail · 10°)</option>
               </select>
               <label id="autoReconRow" style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
                 <input type="checkbox" id="chkAutoRecon" checked style="width:auto;" />
@@ -4089,7 +4090,7 @@
 
         <!-- Coverage Radar + Filmstrip -->
         <div class="grid-2">
-          <div class="panel radar-wrap">
+          <div class="panel radar-wrap" id="radarPanel" data-collapsible-card="s1-radar">
             <div class="panel-title" style="width:100%;">
               <span>4-Ring 360° Coverage Radar</span>
               <span id="coveragePct" style="color:var(--green);">0%</span>
@@ -4109,7 +4110,7 @@
             </div>
           </div>
 
-          <div class="panel" id="filmstripPanel">
+          <div class="panel" id="filmstripPanel" data-collapsible-card="s1-filmstrip">
             <div class="panel-title">
               <span>Captured Frames &amp; Quality Gate</span>
               <div class="row-auto" style="gap:6px;">
@@ -4139,7 +4140,7 @@
 
         <!-- Reconstruction + 3D CAD Caliper Viewer -->
         <div class="recon-grid">
-          <div class="panel" id="buildCard">
+          <div class="panel" id="buildCard" data-collapsible-card="s1-build">
             <div class="panel-title">
               <div class="row-auto" style="gap:7px;">
                 <span id="buildCardTitle">3. Build Calibrated Millimeter STL</span>
@@ -4280,7 +4281,6 @@
               </div>
               <div class="viewer-toolbar">
                 <button type="button" id="btnToggleGrid" class="active" aria-pressed="true" title="Show or hide the 10 mm reference grid">Grid</button>
-                <button type="button" id="btnEditMesh" aria-expanded="false" aria-controls="meshEditPanel" title="Remove a part of the scan, or add a hole">Edit</button>
                 <button id="btnMeasureTool" title="Click two points on the 3D part to measure distance in mm">Measure (mm)</button>
                 <button id="btnClearMeasure" style="display:none;">Clear</button>
                 <span id="viewerStatus" style="color:var(--cyan);font-size:11px;text-transform:none;letter-spacing:0;">No model yet</span>
@@ -4313,10 +4313,6 @@
                 </label>
               </div>
             </div>
-            <div id="meshEditNotice" class="mesh-edit-note" role="status" hidden>
-              <span id="meshEditNoticeText"></span>
-              <a id="meshEditPreviousLink" style="color:var(--cyan);font-weight:600;" download>Download the earlier edited part</a>
-            </div>
             <div id="viewer3d" class="viewer-box" data-testid="viewport-canvas">
               <div id="viewerLivePill" class="viewer-live-pill" data-testid="viewer-live-pill" role="status" aria-live="polite" hidden>
                 <button type="button" id="viewerLivePillToggle" class="viewer-live-pill-btn" aria-expanded="false">
@@ -4337,7 +4333,6 @@
                   </span>
                 </button>
               </div>
-              <svg id="meshEditLoop" class="mesh-edit-loop" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true"><path /></svg>
               <div id="caliperSnapHint" class="caliper-snap-hint" hidden></div>
               <div id="caliperReadout" class="caliper-readout" role="status" aria-live="polite"></div>
               <div id="caliperScalePopover" class="caliper-scale-popover" role="dialog" aria-label="Set true distance" hidden>
@@ -4362,64 +4357,6 @@
                 <span id="viewerFitHud" style="display:none;font-weight:700;"></span>
               </div>
             </div>
-            <section id="meshEditPanel" class="mesh-edit-panel" aria-label="Edit this scan" hidden>
-              <div id="meshEditChoose">
-                <div class="mode-switch" role="group" aria-label="What to do on the model">
-                  <button type="button" id="btnEditTap" aria-pressed="true">Tap a spot</button>
-                  <button type="button" id="btnEditLoop" aria-pressed="false">Draw a circle</button>
-                </div>
-                <div id="meshEditHint" class="mesh-edit-hint" role="status"></div>
-                <div id="meshEditLoopActions" class="mesh-edit-row" hidden>
-                  <button type="button" id="btnEditRemove" class="amber">Remove this</button>
-                  <label class="check-pill"><input type="checkbox" id="meshEditFrontOnly" /><span>Only the front piece, not what is behind it</span></label>
-                  <button type="button" class="ghost" data-mesh-edit-clear>Clear circle</button>
-                </div>
-                <form id="meshEditHoleForm" class="mesh-edit-row" hidden>
-                  <div class="field" data-needs-size><label for="meshEditHoleMm">Hole size (mm)</label>
-                    <input id="meshEditHoleMm" type="number" inputmode="decimal" min="0.1" max="1000" step="any" required /></div>
-                  <div class="field" data-needs-size><label for="meshEditDepthMm">Depth (mm)</label>
-                    <input id="meshEditDepthMm" type="number" inputmode="decimal" min="0.1" max="10000" step="any" placeholder="Through" /></div>
-                  <button type="submit" class="amber" data-needs-size>Make a hole</button>
-                  <button type="button" id="btnEditCutFlat" title="Cut straight across at this spot and keep what stands on the surface">Cut flat here</button>
-                  <button type="button" class="ghost" data-mesh-edit-clear>Clear spot</button>
-                </form>
-                <div id="meshEditScaleNote" class="mesh-edit-note mesh-edit-row" hidden>
-                  <span style="flex:1 1 200px;">This scan has no real size yet, so a hole can't be given a size in mm. Measure one side of the part first. Cutting flat works without it.</span>
-                  <button type="button" id="btnEditSetScale" class="amber sm">📏 Set 1 Known Dimension</button>
-                </div>
-                <form id="meshEditTextForm" class="mesh-edit-row">
-                  <div class="field wide"><label for="meshEditText">Or say what you want (uses your AI)</label>
-                    <input id="meshEditText" type="text" maxlength="1000" autocomplete="off" required /></div>
-                  <button type="submit">Show me</button>
-                </form>
-              </div>
-              <div id="meshEditPending" class="mesh-edit-pending" tabindex="-1" hidden>
-                <div id="meshEditStatus" role="status" style="font-weight:700;"></div>
-                <div id="meshEditColors">
-                  <span><span class="mesh-edit-key" style="--swatch:var(--red);">Taken away</span><span class="mesh-edit-key" style="--swatch:var(--green);">Added</span></span>
-                  <div>Drag the model to check every side before you keep it.</div>
-                </div>
-                <div id="meshEditReport" class="mesh-edit-hint"></div>
-                <form id="meshEditReplyForm" class="mesh-edit-row">
-                  <div class="field wide"><label for="meshEditReply">Your answer</label>
-                    <input id="meshEditReply" type="text" maxlength="1000" autocomplete="off" required /></div>
-                  <button type="submit">Send</button>
-                </form>
-                <div class="mesh-edit-row">
-                  <button type="button" id="btnEditKeep" class="emerald">Keep</button>
-                  <button type="button" id="btnEditOtherSide" title="Keep the other side of this cut instead">Other side</button>
-                  <button type="button" id="btnEditDiscard">Discard</button>
-                </div>
-              </div>
-              <div id="meshEditHistoryBox">
-                <div class="row-auto" style="justify-content:space-between;">
-                  <strong id="meshEditHistoryTitle">Edits</strong>
-                  <button type="button" id="btnEditUndo" class="sm">↶ Undo last edit</button>
-                </div>
-                <ol id="meshEditHistory" class="mesh-edit-history"></ol>
-              </div>
-            </section>
-          </div>
         </div>
 
         <!-- Collapsible Pro Optics & CAD Tools Drawer -->
@@ -4621,12 +4558,12 @@
       <div id="stage4Panel" class="stage4-panel" data-testid="stage-4-panel" role="region" aria-label="Review and Print" hidden>
         <div class="stage4-grid">
           <!-- Card 1: Per-Face Deviation & 3D Pins -->
-          <div class="stage4-card" data-testid="s4-card-deviation">
+          <div class="stage4-card" data-testid="s4-card-deviation" data-collapsible-card="s3-deviation">
+            <div class="panel-title">
+              <span>1. Per-Face Deviation &amp; Pins</span>
+              <span class="badge b-a">Click Face to Orbit</span>
+            </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="panel-title">
-                <span>1. Per-Face Deviation &amp; Pins</span>
-                <span class="badge b-a">Click Face to Orbit</span>
-              </div>
               <div id="s4FaceBars" class="s4-face-bars"></div>
               <div id="s4FaceInsight" class="s1-hint"></div>
               <div id="s4PinTray" class="studio-pin-tray"></div>
@@ -4640,12 +4577,12 @@
           </div>
 
           <!-- Card 2: Independent Reviewer (AI provider and model are set in Stage 2) -->
-          <div class="stage4-card" data-testid="s4-card-reviewer">
+          <div class="stage4-card" data-testid="s4-card-reviewer" data-collapsible-card="s3-reviewer">
+            <div class="panel-title">
+              <span>2. Independent Reviewer</span>
+              <span id="s4ReviewerBadge" class="badge b-muted">Ready</span>
+            </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="panel-title">
-                <span>2. Independent Reviewer</span>
-                <span id="s4ReviewerBadge" class="badge b-muted">Ready</span>
-              </div>
               <div id="s4ReviewerSummary" style="font-size:12px;color:var(--muted);line-height:1.45;">Change the AI for a second pass, or discuss findings in Agent Chat.</div>
             </div>
             <div class="row-auto" style="gap:6px;">
@@ -4655,12 +4592,12 @@
           </div>
 
           <!-- Card 3: Print & Export Readiness -->
-          <div class="stage4-card" data-testid="s4-card-print">
+          <div class="stage4-card" data-testid="s4-card-print" data-collapsible-card="s3-print">
+            <div class="panel-title">
+              <span>3. Print &amp; Export Readiness</span>
+              <span class="badge b-pass">1:1 mm</span>
+            </div>
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <div class="panel-title">
-                <span>3. Print &amp; Export Readiness</span>
-                <span class="badge b-pass">1:1 mm</span>
-              </div>
               <div id="s4PrintMeta" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">Ready for slicing &amp; export.</div>
               <button type="button" id="btnS4OpenSlicer" class="emerald" data-testid="s4-open-slicer-btn" style="width:100%;">🖨 Open in Bambu Studio / Slicer</button>
               <div class="s4-export-row">
@@ -4862,7 +4799,7 @@
       <!-- Active Mesh -> CAD Workspace (Front & Center Above the Fold!) -->
       <div class="cad-work-grid">
         <!-- Convert Scan to CAD Form -->
-        <div class="panel">
+        <div class="panel" id="cadRebuildSetupPanel" data-collapsible-card="s2-rebuild-setup">
           <div class="panel-title">
             <span>Rebuild Setup</span>
             <div class="row-auto" style="gap:6px;">
@@ -5192,7 +5129,7 @@
           </div>
 
           <!-- Live Stage Timeline, 4-View Comparison & Jobs -->
-          <div class="panel">
+          <div class="panel" id="cadAgentWorkPanel" data-collapsible-card="s2-agent-work">
             <div class="panel-title">
               <div class="row-auto" style="gap:8px;"><span id="cadWorkTitle">Agent Work</span><span id="s2PhaseBadge" class="badge b-muted" data-testid="s2-phase-badge">Ready</span></div>
               <span id="cadActiveJobId" style="font-size:11.5px;color:var(--muted);font-family:ui-monospace,monospace;">No active job</span>
@@ -5396,8 +5333,8 @@
       </div>
 
       <!-- Multi-Step Workflow Pipelines Builder & Runner -->
-      <div id="extPipelinesPanel" class="pipe-panel">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
+      <div id="extPipelinesPanel" class="pipe-panel" data-collapsible-card="s4-pipelines">
+        <div data-card-header style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
           <div>
             <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
               <span style="font-size:16px;font-weight:800;letter-spacing:-0.02em;">Multi-Step Workflow Pipelines</span>
@@ -5488,7 +5425,7 @@
       <!-- Connected / Discovered Extensions Workspace -->
       <div id="extWorkspace" class="ext-grid" style="display:none;">
         <!-- Left Sidebar: Extension List -->
-        <aside class="panel ext-sidebar">
+        <aside class="panel ext-sidebar" id="extListCard" data-collapsible-card="s4-ext-list">
           <div class="panel-title">
             <span>Installed &amp; Connected</span>
             <div class="row-auto" style="gap:6px;">
@@ -5502,8 +5439,8 @@
         <!-- Right Workspace: Run Selected Extension + Live Jobs -->
         <div class="ext-workspace">
           <!-- Run Extension Card -->
-          <div id="extRunCard" class="panel">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
+          <div id="extRunCard" class="panel" data-collapsible-card="s4-ext-run">
+            <div data-card-header style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
               <div>
                 <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
                   <span id="extSelectedIcon" style="font-size:20px;">🔌</span>
@@ -5547,7 +5484,7 @@
           </div>
 
           <!-- Extension Jobs & Output Card -->
-          <div id="extJobsCard" class="panel">
+          <div id="extJobsCard" class="panel" data-collapsible-card="s4-ext-jobs">
             <div class="panel-title">
               <span>Extension Jobs &amp; Artifacts</span>
               <div class="row-auto" style="gap:8px;">

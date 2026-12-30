@@ -1802,6 +1802,8 @@ export function createOrbit3DViewport({
   measureHint,
   onCaliperMeasured = null,
   onRequestScalePopover = null,
+  onApplyTrueDistance = null,
+  onMeasureModeChange = null,
   onMeasureStart = null,
   onMeshLoaded = null,
   onHeatmapHover = null,
@@ -2492,22 +2494,58 @@ export function createOrbit3DViewport({
     deltaSpan.textContent = `(ΔX ${dx.toFixed(1)} · ΔY ${dy.toFixed(1)} · ΔZ ${dz.toFixed(1)})`;
 
     const children = [strong, deltaSpan];
-    if (typeof onRequestScalePopover === "function") {
+    if (typeof onRequestScalePopover === "function" || typeof onApplyTrueDistance === "function") {
+      const inlineInput = document.createElement("input");
+      inlineInput.type = "number";
+      inlineInput.step = "0.01";
+      inlineInput.min = "0.1";
+      inlineInput.placeholder = "True mm";
+      inlineInput.id = "caliperInlineTrueMm";
+      inlineInput.className = "caliper-inline-input";
+      inlineInput.setAttribute("data-testid", "caliper-inline-true-mm");
+      inlineInput.setAttribute("aria-label", "True distance in millimeters");
+      inlineInput.addEventListener("pointerdown", (e) => e.stopPropagation());
+      inlineInput.addEventListener("click", (e) => e.stopPropagation());
+      const triggerSetDistance = (e) => {
+        e?.stopPropagation?.();
+        const raw = inlineInput.value.trim();
+        const val = Number(raw);
+        if (raw !== "" && Number.isFinite(val) && val > 0) {
+          const factor = val / dist;
+          if (factor >= 0.2 && factor <= 5.0 && typeof onApplyTrueDistance === "function") {
+            onApplyTrueDistance(payload, val, setDistBtn);
+            return;
+          }
+          onRequestScalePopover?.(payload, val);
+          return;
+        }
+        onRequestScalePopover?.(payload);
+      };
+      inlineInput.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          triggerSetDistance(e);
+        } else if (e.key === "Escape") {
+          inlineInput.blur();
+        }
+      });
+
       const setDistBtn = document.createElement("button");
       setDistBtn.type = "button";
       setDistBtn.id = "btnOpenCaliperScalePopover";
       setDistBtn.className = "sm primary";
       setDistBtn.setAttribute("data-testid", "caliper-set-distance-btn");
-      setDistBtn.textContent = "Set True Distance (mm)";
-      setDistBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        onRequestScalePopover(payload);
-      });
-      children.push(setDistBtn);
+      setDistBtn.textContent = "Set True Distance";
+      setDistBtn.addEventListener("click", triggerSetDistance);
+
+      children.push(inlineInput, setDistBtn);
     }
     const inlineClear = document.createElement("button");
     inlineClear.type = "button";
+    inlineClear.id = "btnInlineClearMeasure";
     inlineClear.className = "sm ghost";
+    inlineClear.setAttribute("data-testid", "caliper-clear-btn");
     inlineClear.setAttribute("aria-label", "Clear caliper measurement");
     inlineClear.textContent = "Clear";
     inlineClear.addEventListener("click", (e) => {
@@ -2521,14 +2559,15 @@ export function createOrbit3DViewport({
   }
 
   function setMeasureMode(on) {
-    measureMode = on;
-    measureBtn.classList.toggle("active", on);
-    if (!on) {
+    measureMode = Boolean(on);
+    measureBtn?.classList.toggle("active", measureMode);
+    if (!measureMode) {
       if (snapReticle) snapReticle.visible = false;
       updateSnapHint("");
     } else {
       updateSnapHint("Click Point A · Snaps to vertices/edges (hold Shift for free surface)");
     }
+    onMeasureModeChange?.(measureMode);
   }
 
   function handlePointerMove(ev) {
@@ -2545,16 +2584,17 @@ export function createOrbit3DViewport({
 
   function handlePointerDown(ev) {
     pointerDownPos = { x: ev.clientX, y: ev.clientY };
-    if (measureMode) {
-      addMeasurePoint(ev);
-    }
   }
 
   function handlePointerUp(ev) {
     if (!pointerDownPos) return;
     const moved = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
     pointerDownPos = null;
-    if (moved > 5 || measureMode) return;
+    if (moved > 5) return;
+    if (measureMode) {
+      if (ev.button === 0) addMeasurePoint(ev);
+      return;
+    }
     if (heatmapMesh && typeof onHeatmapPick === "function") {
       const hit = pickAt(ev);
       if (hit) {
@@ -2641,6 +2681,8 @@ export function createOrbit3DViewport({
     }
 
     raycaster = new THREE.Raycaster();
+    readout?.addEventListener("pointerdown", (e) => e.stopPropagation());
+    readout?.addEventListener("click", (e) => e.stopPropagation());
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
     renderer.domElement.addEventListener("pointermove", handlePointerMove);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
@@ -3110,7 +3152,7 @@ export function createOrbit3DViewport({
     hasMesh: () => Boolean(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.()),
     canEdit: () => Boolean(renderer),
     shownKey: () => shownKey,
-    isMeasuring: () => measureMode,
+    isMeasuring: () => Boolean(measureMode),
     startMeasuring,
     stage: () => ({ scene, camera, controls, canvas: renderer.domElement, mesh: activeMesh, stlToView }),
     stopMeasuring: () => {

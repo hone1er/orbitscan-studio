@@ -715,3 +715,44 @@ def test_new_project_keeps_the_setup_notes_scan_quality_and_cad_brief() -> None:
         odd = server_mod._blank_session("s1", {"notes": "outer", "auto_pipeline": {"notes": "inner", "manual_shots_per_ring": 13}})
         assert (odd["auto_pipeline"]["notes"], odd["auto_pipeline"]["manual_shots_per_ring"]) == ("inner", 18)
         assert len(server_mod._blank_session("s2", {"notes": "x" * 9000})["auto_pipeline"]["notes"]) <= 4000
+
+        # Max Detail 5-ring (180-photo) recipe and 36 manual shots/ring persist cleanly and pass start_auto_scan bounds
+        max_made = client.post(
+            "/api/projects/new",
+            json={
+                "name": "Max Detail Bracket",
+                "auto_pipeline": {"scan_recipe": "maximum", "manual_shots_per_ring": 36},
+            },
+        )
+        assert max_made.status_code == 200
+        max_sid = max_made.json()["id"]
+        max_ap = client.get(f"/api/sessions/{max_sid}").json()["auto_pipeline"]
+        assert (max_ap["scan_recipe"], max_ap["manual_shots_per_ring"]) == ("maximum", 36)
+
+        rig = server_mod.hub.rig
+        prev_rig = (rig.connected, rig.is_simulated, rig.url, rig.arm_homed, rig.elev_mode)
+        rig.connected = True
+        rig.is_simulated = True
+        rig.url = "mock://simulator"
+        rig.arm_homed = True
+        rig.elev_mode = "servo"
+        try:
+            max_scan = client.post(
+                f"/api/sessions/{max_sid}/auto-scan/start",
+                json={
+                    "elevation_angles": [15.0, 27.0, 39.0, 51.0, 64.0],
+                    "shots_per_ring": 36,
+                    "settle_ms": 0,
+                    "dry_run": True,
+                    "auto_reconstruct": False,
+                    "auto_connect_rig": False,
+                },
+            )
+            assert max_scan.status_code == 200, max_scan.text
+            body = max_scan.json()
+            assert body["total_shots"] == 180
+            assert body["shots_per_ring"] == 36
+            assert len(body["elevation_angles"]) == 5
+            client.post(f"/api/sessions/{max_sid}/auto-scan/stop")
+        finally:
+            rig.connected, rig.is_simulated, rig.url, rig.arm_homed, rig.elev_mode = prev_rig

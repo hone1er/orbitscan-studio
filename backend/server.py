@@ -1112,6 +1112,7 @@ class HubState:
                                 "fast": ([18.0, 50.0], 18),
                                 "high": ([15.0, 30.0, 46.0, 62.0], 18),
                                 "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
+                                "maximum": ([15.0, 27.0, 39.0, 51.0, 64.0], 36),
                             }
                             elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
                             await start_auto_scan(
@@ -3891,7 +3892,7 @@ async def list_sessions() -> List[Dict]:
     return await asyncio.to_thread(_list_sessions_sync)
 
 
-_AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra")
+_AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra", "maximum")
 _AUTOPILOT_RECON_DETAILS = ("preview", "reduced", "medium", "full")
 
 
@@ -3947,7 +3948,7 @@ def _sanitize_preflight_confirmed_at(raw: Any) -> Optional[str]:
     return cleaned[:40]
 
 
-_MANUAL_ARM_SHOTS = (12, 18, 24)
+_MANUAL_ARM_SHOTS = (12, 18, 24, 36)
 
 
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:

@@ -5,7 +5,7 @@
  * This panel is the one visible home of the project's settings. The original controls stay in the page, out of
  * sight, because the scan, mesh and CAD code reads them. The panel works in one of two modes:
  * - Project: shows and changes the open project. Each change goes to the original control and is saved.
- * - New project: the open project already holds work, so nothing here touches it until "Create & Scan".
+ * - New project: the open project already holds work, so nothing here touches it until "Save & Continue".
  *
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
  */
@@ -19,13 +19,16 @@ const displayNameForInput = (name) => (!name || name === UNTITLED_NAME ? "" : na
 export const SCAN_RECIPES = Object.freeze([
   { value: "fast", label: "Fast 2-Ring · 36 shots", short: "Fast · 36 shots", hint: "2 rings of 18 photos. A quick look at the part." },
   { value: "high", label: "High-Detail 4-Ring · 72 shots", short: "High-Detail · 72 shots", hint: "4 rings of 18 photos. The best start for CAD." },
-  { value: "ultra", label: "Ultra CAD 4-Ring · 96 shots", short: "Ultra CAD · 96 shots", hint: "4 rings of 24 photos. The finest detail and the longest scan." },
+  { value: "ultra", label: "Ultra CAD 4-Ring · 96 shots", short: "Ultra CAD · 96 shots", hint: "4 rings of 24 photos. High detail for complex parts." },
+  { value: "maximum", label: "Max Detail 5-Ring · 180 shots", short: "Max Detail · 180 shots", hint: "5 rings of 36 photos (180 total). Maximum capture density for complex geometry." },
 ]);
-export const MANUAL_ARM_SHOTS = Object.freeze(["12", "18", "24"].map((n) => ({
+export const MANUAL_ARM_SHOTS = Object.freeze(["12", "18", "24", "36"].map((n) => ({
   value: n,
   label: `${n} shots/ring · Manual Arm`,
   short: `${n} shots/ring`,
-  hint: `${n} photos per ring. You move the arm to the next angle between rings.`,
+  hint: n === "36"
+    ? "36 photos per ring (every 10° · max detail). You move the arm to the next angle between rings."
+    : `${n} photos per ring. You move the arm to the next angle between rings.`,
 })));
 
 const GOAL_LABELS = { exact_replica: "Exact Replica", functional_replacement: "Functional", fit_dummy: "Fit Dummy" };
@@ -79,6 +82,7 @@ export function createSetupPanel({
   let openChoice = { id: null, open: null }; // the user's own expand/collapse choice, per project
   let saveTimer = null;
   let creating = false;
+  let creatingProject = false;
 
   const $ = (id) => doc?.getElementById(id) || null;
   const session = () => getState().session || null;
@@ -161,7 +165,7 @@ export function createSetupPanel({
       setValue($("s1PartName"), displayNameForInput(s?.name));
       setValue($("s1ScaleSelect"), s?.mat_preset || "standard");
     } else {
-      setValue($("s1PartName"), isProjectEmpty(s) ? $("s1PartName")?.value || "" : displayNameForInput(s?.name));
+      setValue($("s1PartName"), isProjectEmpty(s) ? ($("s1PartName")?.value || displayNameForInput(s?.name)) : displayNameForInput(s?.name));
       const scale = $("s1ScaleSelect");
       if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
     }
@@ -180,7 +184,7 @@ export function createSetupPanel({
   }
 
   function isOpen() {
-    if (draft) return true;
+    if (draft || creatingProject) return true;
     const s = session();
     if (openChoice.id === s?.id && openChoice.open !== null) return openChoice.open;
     return isProjectEmpty(s);
@@ -202,8 +206,13 @@ export function createSetupPanel({
     $("s1SetupBody").hidden = !open;
     $("btnS1CancelNew").hidden = !draft;
     const create = $("btnS1CreateAndScan");
-    create.hidden = !(draft || empty);
-    create.disabled = creating;
+    const pendingSession = !draft && (creatingProject || !s?.id);
+    create.hidden = !(draft || empty || creatingProject);
+    create.disabled = creating || pendingSession;
+    for (const id of ["s1PartName", "s1ScaleSelect", "s1SurfaceSelect", "s1FilamentSelect", "s1ScanQuality", "s1DualPass", "s1AgentNotes"]) {
+      const field = $(id);
+      if (field) field.disabled = pendingSession;
+    }
     $("s1PartName").placeholder = !draft && empty ? (s?.name || UNTITLED_NAME) : "e.g. Clamp Bracket v2";
 
     const armed = Boolean(state.activeVision?.session_armed || s?.active_vision_armed);
@@ -290,7 +299,7 @@ export function createSetupPanel({
           cad: defs.default_autopilot_auto_cad !== false,
         },
       };
-      $("s1PartName").value = "";
+      $("s1PartName").value = values.fresh ? "" : displayNameForInput(session()?.name || values.name);
       $("s1AgentNotes").value = "";
       $("s1ScaleSelect").value = MAT_PRESETS.includes(defs.default_mat_preset) ? defs.default_mat_preset : "standard";
       $("s1SurfaceSelect").value = defs.default_surface_mode === "smooth_plastic" ? "smooth_plastic" : "standard";
@@ -349,7 +358,7 @@ export function createSetupPanel({
       if (ok === false) return false;
       draft = null;
       onDraftChange(false);
-      $("s1PartName").value = "";
+      $("s1PartName").value = values.fresh ? "" : displayNameForInput(session()?.name || values.name);
       openChoice = { id: session()?.id, open: false }; // the setup is done, the capture controls are next
       return true;
     } finally {
@@ -477,7 +486,17 @@ export function createSetupPanel({
     endDraft();
     openChoice = { id: session()?.id || null, open: true };
     sync();
-    setTimeout(() => $("s1PartName")?.focus?.(), 20);
+    setTimeout(() => {
+      const active = doc?.activeElement;
+      if (!active || !$("s1SetupBody")?.contains(active)) {
+        $("s1PartName")?.focus?.({ preventScroll: true });
+      }
+    }, 20);
+  }
+
+  function setCreatingProject(on) {
+    creatingProject = Boolean(on);
+    sync();
   }
 
   return {
@@ -486,6 +505,7 @@ export function createSetupPanel({
     sync,
     startNew,
     openForCurrentProject,
+    setCreatingProject,
     endDraft,
     focusNotes,
     isDrafting: () => Boolean(draft),

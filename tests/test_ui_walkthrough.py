@@ -1299,8 +1299,6 @@ def test_print_version_picker() -> None:
     app_js = APP_JS.read_text(encoding="utf-8")
     assert re.search(r'<select id="scanPrintVersion" aria-label="Model version to print" style="display:none;', html)
     assert "renderPrintChoice(s);" in _extract_js_function(app_js, "renderSession")
-    # Keep and Undo change which model is the best one without sending the project again
-    assert "if (before) refreshPrintChoice();" in _extract_js_function(app_js, "applyMeshEdit")
     accepted = re.search(r"^    const acceptedCad = .*;$", app_js, re.M)
     block = re.search(r"    const artifactUrl = .*?(?=    async function printCurrentModel\()", app_js, re.S)
     assert accepted and block and "innerHTML" not in block.group(0)
