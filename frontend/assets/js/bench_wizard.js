@@ -12,7 +12,7 @@ export const BENCH_STEP_TITLES = [
   "Step 0: Safety Gate",
   "Step 1: Buck Converter Voltage",
   "Step 2: GPIO 14 & GPIO 27 Inputs",
-  "Step 3: Optional 1602A I2C LCD",
+  "Step 3: Optional screen",
   "Step 4: -2° Elevation Direction Probe",
   "Step 5: 3°/s Arm Homing",
   "Step 6: 360° Spin & Sign-Off",
@@ -636,7 +636,7 @@ export function createBenchWizardController({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         line1: "OrbitScan Bench",
-        line2: "LCD Pattern OK",
+        line2: "Screen works!",
         backlight: true,
         ttl_s: 8.0,
       }),
@@ -647,11 +647,11 @@ export function createBenchWizardController({
       if (typeof res.data?.display_detected === "boolean") {
         state.telemetry.display_detected = res.data.display_detected;
       }
-      setActionMessage("Sent 1602A LCD test pattern (8 s TTL).", "pass");
-      notify("LCD Test Sent", "Verify text readability on the 1602A display.", "ok");
+      setActionMessage("Test text sent. It stays for 8 seconds.", "pass");
+      notify("Test sent", "Can you read the text on the screen of your rig?", "ok");
     } else {
-      setActionMessage(`LCD test failed: ${res.error}`, "fail");
-      notify("LCD Test Failed", res.error, "error");
+      setActionMessage(`The test text did not arrive: ${res.error}`, "fail");
+      notify("Test failed", res.error, "error");
     }
     render();
     return res;
@@ -1009,19 +1009,19 @@ export function createBenchWizardController({
       "div",
       { css: "display:flex;flex-direction:column;gap:12px;" },
       makeEl("p", {
-        text: "Send a temporary test pattern to the optional 1602A I2C LCD, or skip cleanly if your build omits the display.",
+        text: "Send a short test text to the screen on your rig. Skip this step if it has none.",
         css: "margin:0;font-size:13px;color:var(--muted);",
       }),
       renderTelemetryRow(),
       makeEl(
         "div",
         { css: "display:flex;align-items:center;gap:10px;flex-wrap:wrap;" },
-        makeBadge(det ? "b-pass" : "b-muted", det ? "1602A Detected" : "LCD Not Detected"),
+        makeBadge(det ? "b-pass" : "b-muted", det ? `Found: ${info?.title || "1602 text display"}` : "No screen found"),
         makeEl("span", { text: `Info: ${infoText}`, css: "font-size:12px;color:var(--muted);" }),
         makeEl("button", {
           type: "button",
           className: "primary sm",
-          text: "Send LCD Test Pattern",
+          text: "Send test text",
           disabled: state.busy,
           attrs: { "data-testid": "bench-lcd-test-btn" },
           on: { click: () => sendLcdTestPattern() },
@@ -1044,7 +1044,7 @@ export function createBenchWizardController({
         makeEl("button", {
           type: "button",
           className: `sm ${state.lcdStatus === "skipped_not_installed" ? "primary" : "ghost"}`,
-          text: "Skip — LCD Not Installed",
+          text: "Skip: this rig has no screen",
           on: {
             click: () => {
               state.lcdStatus = "skipped_not_installed";

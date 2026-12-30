@@ -4528,11 +4528,7 @@ import {
           sideTelRow.style.display = "flex";
           sideTelTxt.textContent = telParts.join(" · ");
           sideBtnBadge.style.display = btnReady ? "inline-flex" : "none";
-          const lcdDetected = Boolean(effRig.display?.detected);
-          const sideLcdBadge = document.getElementById("rigSideLcdBadge");
-          const lcdCtrlRow = document.getElementById("rigLcdControlsRow");
-          if (sideLcdBadge) sideLcdBadge.style.display = lcdDetected ? "inline-flex" : "none";
-          if (lcdCtrlRow) lcdCtrlRow.style.display = lcdDetected ? "flex" : "none";
+          renderRigScreen(effRig);
           if (effRig.rig_calibration) lastRigCalibration = effRig.rig_calibration;
           updateRigCalibrationPill();
           renderScanPresetBar();
@@ -4558,10 +4554,7 @@ import {
           navLbl.textContent = "Connections";
           physChip.classList.remove("show");
           sideTelRow.style.display = "none";
-          const sideLcdBadgeOff = document.getElementById("rigSideLcdBadge");
-          const lcdCtrlRowOff = document.getElementById("rigLcdControlsRow");
-          if (sideLcdBadgeOff) sideLcdBadgeOff.style.display = "none";
-          if (lcdCtrlRowOff) lcdCtrlRowOff.style.display = "none";
+          renderRigScreen(null);
           connStatusBadge.className = "badge b-muted";
           connStatusBadge.textContent = "Rig Offline";
           connBtnBadge.className = "badge b-muted";
@@ -5948,6 +5941,92 @@ import {
 
     document.getElementById("btnDismissStopAlert")?.addEventListener("click", hideRigStopFailedAlert);
 
+    // The screens the rig knows. Asked once per rig, because only a software update can change them.
+    let rigScreens = { rig: null, list: [] };
+
+    function renderRigScreen(rig) {
+      const info = rig?.display_info || {};
+      const show = (id, visible, display = "flex") => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = visible ? display : "none";
+        return el;
+      };
+      const badge = show("rigSideLcdBadge", Boolean(info.detected), "inline-flex");
+      if (badge) {
+        badge.textContent = info.title ? "Screen ✓" : "LCD 16×2";
+        badge.title = info.title || "1602 text display";
+      }
+      show("rigLcdControlsRow", Boolean(info.detected));
+
+      const canChoose = typeof info.screen === "string";  // Not with older rig software
+      show("rigScreenRow", canChoose);
+      if (!canChoose) return;
+      const rigKey = `${rig.url} ${rig.fw_version || ""}`;
+      if (rigScreens.rig !== rigKey) {
+        rigScreens = { rig: rigKey, list: [] };
+        loadRigScreens(rigKey);
+      }
+      const select = document.getElementById("rigScreenSelect");
+      if (select && document.activeElement !== select) fillRigScreenSelect(select, info.screen);
+      const privacy = document.getElementById("chkRigPrivacy");
+      if (privacy) privacy.checked = info.privacy_mode !== false;
+    }
+
+    function fillRigScreenSelect(select, chosen) {
+      const options = [
+        ["auto", "Find it automatically"],
+        ...rigScreens.list.map((s) => [s.id, s.title]),
+        ["off", "None, or only the small 1602 text display"],
+      ];
+      if (!options.some(([id]) => id === chosen)) options.push([chosen, chosen]);
+      select.replaceChildren(...options.map(([id, title]) => new Option(title, id, false, id === chosen)));
+    }
+
+    async function loadRigScreens(rigKey) {
+      try {
+        const res = await fetch("/api/rig/screens");
+        if (!res.ok) throw new Error(res.statusText);
+        const { screens } = await res.json();
+        if (rigScreens.rig !== rigKey) return;
+        rigScreens.list = screens;
+        renderRigScreen(lastRigSnapshot);
+      } catch (_) {
+        if (rigScreens.rig === rigKey) rigScreens.rig = null;  // Try again with the next update from the rig
+      }
+    }
+
+    async function saveRigScreen(change, message) {
+      try {
+        const res = await fetch("/api/rig/screens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(change),
+        });
+        const out = await res.json().catch(() => ({ detail: res.statusText }));
+        if (!res.ok) throw new Error(out.detail || res.statusText);
+        renderRigState(out, null);
+        showToast("Saved on the rig", message, "ok");
+      } catch (err) {
+        showToast("The rig did not take the change", err.message, "error");
+        renderRigScreen(lastRigSnapshot);
+      }
+    }
+
+    document.getElementById("rigScreenSelect")?.addEventListener("change", (e) => {
+      const select = e.currentTarget;
+      const title = select.selectedOptions[0].textContent;
+      const id = select.value;
+      select.blur();
+      saveRigScreen({ screen: id }, `Screen: ${title}`);
+    });
+    document.getElementById("chkRigPrivacy")?.addEventListener("change", (e) => {
+      const hide = e.currentTarget.checked;
+      saveRigScreen(
+        { privacy_mode: hide },
+        hide ? "Two quick presses on the knob show the details for 20 seconds." : "The Wi-Fi name and address are always visible."
+      );
+    });
+
     let rigLcdBacklightOn = true;
     document.getElementById("btnRigLcdBacklight")?.addEventListener("click", async () => {
       rigLcdBacklightOn = !rigLcdBacklightOn;
@@ -5963,7 +6042,7 @@ import {
             ttl_s: 3.0,
           }),
         });
-        if (btn) btn.textContent = rigLcdBacklightOn ? "LCD Backlight: On" : "LCD Backlight: Off";
+        if (btn) btn.textContent = rigLcdBacklightOn ? "Screen light: On" : "Screen light: Off";
       } catch (_) {}
     });
     document.getElementById("btnRigLcdTest")?.addEventListener("click", async () => {
@@ -5971,9 +6050,9 @@ import {
         const res = await fetch("/api/rig/display", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ line1: "OrbitScan LCD OK", line2: "16x2 I2C Ready", backlight: true, ttl_s: 5.0 }),
+          body: JSON.stringify({ line1: "Screen works!", line2: "Hello from Studio", backlight: true, ttl_s: 5.0 }),
         });
-        if (res.ok) showToast("LCD test sent", "Check the 16×2 screen on your rig.", "ok");
+        if (res.ok) showToast("Test sent", "Look at the screen on your rig.", "ok");
       } catch (_) {}
     });
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Unit tests for optional 1602 I2C Character LCD support in RigController."""
+"""Unit tests for the rig's optional displays in RigController: the 1602 text display and other screens."""
 
 from __future__ import annotations
 
@@ -42,6 +42,9 @@ class _RecordingClient:
         if self._exc is not None:
             raise self._exc
         return self._response
+
+    async def get(self, url: str, *, headers: Any = None, timeout: Any = None) -> _FakeResponse:
+        return await self.post(url, headers=headers, timeout=timeout)
 
     async def aclose(self) -> None:
         self.is_closed = True
@@ -233,5 +236,59 @@ def test_set_display_handles_404_undetected_and_timeout_silently() -> None:
         rig._client = _RecordingClient(_FakeResponse(200, {"ok": True, "detected": False}))  # type: ignore[assignment]
         assert await rig.set_display("Unplugged", "LCD") is False
         assert rig.display_detected is False
+
+    asyncio.run(_run())
+
+
+def _rig_with_screen(client: _RecordingClient) -> RigController:
+    rig = RigController()
+    rig.connected = True
+    rig.is_simulated = False
+    rig.url = rig.saved_url = "http://orbitscan-rig.local"
+    rig._client = client  # type: ignore[assignment]
+    rig._apply_remote_status({"display": {"detected": True, "type": "ender3-v2", "screen": "auto", "title": "Ender 3 V2"}})
+    return rig
+
+
+def test_screens_the_rig_knows_and_choosing_one() -> None:
+    async def _run() -> None:
+        known = {"screen": "auto", "screens": [{"id": "ender3-v2", "title": "Ender 3 V2"}, {"id": 7}, "odd"]}
+        client = _RecordingClient(_FakeResponse(200, known))
+        rig = _rig_with_screen(client)
+        assert await rig.list_screens() == {"screen": "auto", "screens": [{"id": "ender3-v2", "title": "Ender 3 V2"}]}
+
+        now = {"detected": True, "type": "ender3-v2", "screen": "ender3-v2", "answered": True, "privacy_mode": False}
+        rig._client = client = _RecordingClient(_FakeResponse(200, {"display": now}))  # type: ignore[assignment]
+        state = await rig.set_screen(screen="ender3-v2", privacy_mode=False)
+        assert client.calls[0]["url"] == "http://orbitscan-rig.local/config"
+        assert client.calls[0]["json"] == {"screen": "ender3-v2", "privacy_mode": False}
+        assert state["display_info"].items() >= now.items() and "title" not in state["display_info"]
+
+        # Only what changes is sent, and nothing at all for a value that cannot be right
+        await rig.set_screen(privacy_mode=True)
+        assert client.calls[1]["json"] == {"privacy_mode": True}
+        for wrong in ({}, {"screen": ""}, {"screen": "../config"}, {"screen": "x" * 40}):
+            with pytest.raises(ValueError):
+                await rig.set_screen(**wrong)
+        assert len(client.calls) == 2
+
+        rig._client = _RecordingClient(_FakeResponse(400, {"error": "unknown"}))  # type: ignore[assignment]
+        with pytest.raises(ValueError, match="does not know that screen"):
+            await rig.set_screen(screen="from-the-future")
+
+    asyncio.run(_run())
+
+
+def test_choosing_a_screen_needs_a_rig_that_can_do_it() -> None:
+    async def _run() -> None:
+        client = _RecordingClient()
+        rig = _rig_with_screen(client)
+        rig._apply_remote_status({"display": {"detected": True, "type": "lcd1602_i2c"}})
+        with pytest.raises(ValueError, match="too old"):
+            await rig.list_screens()
+        rig.connected = False
+        with pytest.raises(ValueError, match="Connect a rig"):
+            await rig.set_screen(screen="off")
+        assert client.calls == []
 
     asyncio.run(_run())

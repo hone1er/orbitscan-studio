@@ -14,8 +14,10 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
 from urllib.parse import urlparse
@@ -845,4 +847,95 @@ def test_flow_10_mobile_375px_one_handed_zero_horizontal_overflow(
         assert console_errors == []
     finally:
         page.unroute_all(behavior="ignoreErrors")
+        ctx.close()
+
+
+@pytest.fixture()
+def pretend_rig() -> Iterator[Dict[str, Any]]:
+    """A rig on this computer that knows two screens and remembers what it is told."""
+    display = {"detected": True, "type": "screen-one", "title": "Screen one", "screen": "auto", "privacy_mode": True}
+    rig: Dict[str, Any] = {"display": display, "changes": [], "refuse": False}
+
+    class Rig(BaseHTTPRequestHandler):
+        def _answer(self, body: Dict[str, Any], status: int = 200) -> None:
+            data = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _status(self) -> Dict[str, Any]:
+            return {"online": True, "firmware": "9.9.9", "turntable_deg": 0.0, "arm_deg": 20.0, "display": display}
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/screens":
+                screens = [{"id": "screen-one", "title": "Screen one"}, {"id": "screen-two", "title": "Screen <b>two</b>"}]
+                return self._answer({"screen": display["screen"], "screens": screens})
+            self._answer(self._status())
+
+        def do_POST(self) -> None:  # noqa: N802
+            change = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/config" and change.keys() & {"screen", "privacy_mode"}:
+                if rig["refuse"]:
+                    return self._answer({"error": "unknown"}, 400)
+                rig["changes"].append(change)
+                display.update(change)
+            self._answer(self._status())
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Rig)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield {**rig, "url": f"http://127.0.0.1:{server.server_port}", "state": rig}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any, pretend_rig: Dict[str, Any]) -> None:
+    """The rig card lists the screens the rig knows, and passes the choice and the privacy switch on to it."""
+    ctx, page, console_errors, page_errors, _blocked = _open_offline_context(browser)
+    try:
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.evaluate(
+            "url => fetch('/api/rig/connect', {method: 'POST', headers: {'Content-Type': 'application/json'},"
+            " body: JSON.stringify({url})}).then(r => r.json()).then(st => { if (!st.connected) throw new Error(JSON.stringify(st)); })",
+            pretend_rig["url"],
+        )
+        page.reload(wait_until="domcontentloaded")
+        page.evaluate("() => { document.getElementById('esp32Drawer').open = true; }")
+        page.wait_for_function("() => document.querySelectorAll('#rigScreenSelect option').length === 4", timeout=10000)
+        options = page.eval_on_selector_all("#rigScreenSelect option", "all => all.map(o => o.textContent)")
+        assert options == [
+            "Find it automatically",
+            "Screen one",
+            "Screen <b>two</b>",
+            "None, or only the small 1602 text display",
+        ]
+        assert page.eval_on_selector("#rigScreenSelect", "s => s.value") == "auto"
+        assert page.eval_on_selector("#chkRigPrivacy", "c => c.checked") is True
+        assert page.eval_on_selector("#rigSideLcdBadge", "b => b.textContent + ' / ' + b.title") == "Screen ✓ / Screen one"
+
+        choose = "([id, value]) => { const s = document.getElementById(id); if (s.type === 'checkbox') s.checked = value; else s.value = value; s.dispatchEvent(new Event('change', {bubbles: true})); }"
+        page.evaluate(choose, ["rigScreenSelect", "screen-two"])
+        page.wait_for_function("() => document.body.textContent.includes('Saved on the rig')", timeout=5000)
+        page.evaluate(choose, ["chkRigPrivacy", False])
+        deadline = time.monotonic() + 5
+        while len(pretend_rig["changes"]) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(50)
+        assert pretend_rig["changes"] == [{"screen": "screen-two"}, {"privacy_mode": False}]
+
+        # A rig that says no: the list goes back to what the rig really uses
+        pretend_rig["state"]["refuse"] = True
+        page.evaluate(choose, ["rigScreenSelect", "off"])
+        page.wait_for_function("() => document.body.textContent.includes('The rig did not take the change')", timeout=5000)
+        assert page.eval_on_selector("#rigScreenSelect", "s => s.value") == "screen-two"
+        assert page_errors == []
+        assert [e for e in console_errors if "400" not in e] == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
+        urllib.request.urlopen(urllib.request.Request(f"{live_server['base_url']}/api/rig/disconnect", method="POST"), timeout=5).close()
         ctx.close()

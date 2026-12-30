@@ -841,9 +841,55 @@ class RigController:
                     "sda_pin": sda_pin,
                     "scl_pin": scl_pin,
                 }
+                # Newer rig software: which screen was chosen, and which one was found
+                for key, kind in (("screen", str), ("title", str), ("answered", bool), ("privacy_mode", bool)):
+                    if isinstance(disp.get(key), kind):
+                        self.display_info[key] = disp[key]
             else:
                 self.display_detected = False
                 self.display_info = None
+
+    def _screen_settings_url(self, path: str) -> str:
+        """Address of the rig, if its software lets the user choose a screen."""
+        if not self.connected or not self.url or self.is_simulated:
+            raise ValueError("Connect a rig first.")
+        if "screen" not in (self.display_info or {}):
+            raise ValueError("The software on this rig is too old to choose a screen. Update the rig first.")
+        return f"{self.url}{path}"
+
+    async def list_screens(self) -> Dict[str, Any]:
+        """The screens this rig knows, as `{"screen": "auto", "screens": [{"id": ..., "title": ...}]}`."""
+        url = self._screen_settings_url("/screens")
+        resp = await self._get_client().get(url, headers=self._headers(self.url), timeout=3.0)
+        resp.raise_for_status()
+        data = resp.json()
+        found = data.get("screens") if isinstance(data, dict) else None
+        screens = [
+            {"id": one["id"][:40], "title": one["title"][:80]}
+            for one in (found if isinstance(found, list) else [])
+            if isinstance(one, dict) and isinstance(one.get("id"), str) and isinstance(one.get("title"), str)
+        ]
+        return {"screen": str((self.display_info or {}).get("screen", "auto")), "screens": screens}
+
+    async def set_screen(self, *, screen: Optional[str] = None, privacy_mode: Optional[bool] = None) -> Dict[str, Any]:
+        """Choose the screen ("auto", "off" or its id), or whether it hides network details. The rig remembers both."""
+        change: Dict[str, Any] = {}
+        if screen is not None:
+            if not re.fullmatch(r"[a-z0-9-]{1,31}", screen):
+                raise ValueError("screen must be 'auto', 'off' or the id of a screen")
+            change["screen"] = screen
+        if privacy_mode is not None:
+            change["privacy_mode"] = privacy_mode
+        if not change:
+            raise ValueError("Provide 'screen' or 'privacy_mode'.")
+        url = self._screen_settings_url("/config")
+        resp = await self._get_client().post(url, json=change, headers=self._headers(self.url), timeout=5.0)
+        if resp.status_code == 400:
+            raise ValueError("This rig does not know that screen.")
+        resp.raise_for_status()
+        self._apply_remote_status(resp.json())
+        await self._emit_status_update()
+        return self.status_dict()
 
     async def rename(self, name: str) -> Dict[str, Any]:
         """Set or clear a friendly display name (persisted in Studio and pushed best-effort to ESP32 NVS)."""

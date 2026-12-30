@@ -7449,6 +7449,36 @@ async def rig_config(payload: Dict) -> Dict:
     return st
 
 
+async def _rig_screen_call(call: Awaitable[Dict[str, Any]]) -> Dict[str, Any]:
+    try:
+        return await call
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"The rig did not answer: {exc}") from exc
+
+
+@app.get("/api/rig/screens")
+async def rig_screens() -> Dict:
+    """The screens the connected rig knows, and which one is chosen."""
+    return await _rig_screen_call(hub.rig.list_screens())
+
+
+@app.post("/api/rig/screens")
+async def rig_set_screen(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Choose the rig's `screen` ("auto", "off" or an id), or set `privacy_mode` for all of its displays."""
+    payload = payload or {}
+    screen, privacy_mode = payload.get("screen"), payload.get("privacy_mode")
+    if not isinstance(screen, (str, type(None))) or not isinstance(privacy_mode, (bool, type(None))):
+        raise HTTPException(status_code=400, detail="'screen' must be a string and 'privacy_mode' true or false.")
+    if hub.active_autoscan_session():
+        raise HTTPException(status_code=409, detail="Wait until the scan is finished, then change the screen.")
+    st = await _rig_screen_call(hub.rig.set_screen(screen=screen, privacy_mode=privacy_mode))
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
 @app.get("/api/rig/discover")
 async def rig_discover_get(
     scan_lan: bool = Query(True),
