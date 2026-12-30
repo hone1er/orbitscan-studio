@@ -40,6 +40,7 @@ from backend.recon_engine import (
     parse_engine_capabilities,
     recommended_live_hull_grid_res,
 )
+from backend.recon_engine.live_hull import _extract_live_foreground_mask
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -1272,3 +1273,46 @@ def test_live_visual_hull_auto_masks_captured_frames_without_sidecar(tmp_path: P
         assert magic == OSMB_MAGIC and v_cnt >= 8 and f_cnt >= 12
 
     asyncio.run(_run_cases())
+
+
+@pytest.mark.parametrize(("part_gray", "platter_gray", "room_gray"), [(25, 128, 220), (150, 40, 70)])
+def test_live_auto_mask_keeps_a_tall_part_that_covers_the_far_edge_of_the_platter(
+    tmp_path: Path, part_gray: int, platter_gray: int, room_gray: int
+) -> None:
+    """Without depth data, the live hull used to lose every bit of the part seen in front of the platter's outer edge."""
+    import cv2
+
+    w, h = 320, 240
+    k_mat = np.array([[320.0, 0.0, w / 2], [0.0, 320.0, h / 2], [0.0, 0.0, 1.0]])
+    angles = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
+    ring = np.stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)], axis=1)
+    for arm_deg in (20.0, 40.0, 60.0):
+        el = np.radians(arm_deg)
+        cam = 400.0 * np.array([np.cos(el), 0.0, np.sin(el)])
+        r_mat, t_vec = _look_at_world_to_cam(cam, np.array([0.0, 0.0, 28.0]))
+
+        def project(pts: np.ndarray, r: np.ndarray = r_mat, t: np.ndarray = t_vec) -> np.ndarray:
+            uvw = (pts @ r.T + t) @ k_mat.T
+            return np.rint(uvw[:, :2] / uvw[:, 2:]).astype(np.int32)
+
+        img = np.full((h, w, 3), room_gray, dtype=np.uint8)
+        cv2.fillConvexPoly(img, project(ring * 100.0), (platter_gray,) * 3)
+        column = np.vstack([ring * 25.0, ring * 25.0 + [0.0, 0.0, 80.0]])
+        outline = cv2.convexHull(project(column))
+        cv2.fillConvexPoly(img, outline, (part_gray,) * 3)
+        part = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillConvexPoly(part, outline, 1)
+
+        thumb = tmp_path / "tall.jpg"
+        cv2.imwrite(str(thumb), img)
+        pose = np.vstack([np.hstack([r_mat, t_vec[:, None]]), [0.0, 0.0, 0.0, 1.0]])
+        record = {
+            "analysis": {
+                "pose": {"pose_valid": True, "image_size": [w, h], "K": k_mat.tolist(), "T_mat_to_cam": pose.tolist()}
+            }
+        }
+        mask = _extract_live_foreground_mask(record, session_dir=tmp_path, thumb_path=thumb, mat_preset="standard")
+        assert mask is not None
+        kept = np.count_nonzero(mask[part > 0]) / np.count_nonzero(part)
+        assert kept > 0.95, f"arm {arm_deg}: kept only {kept:.0%} of the part"
+        assert np.count_nonzero(mask) < 0.5 * mask.size, "the mask must still leave out most of the photo"

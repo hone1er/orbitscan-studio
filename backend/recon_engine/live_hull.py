@@ -416,8 +416,9 @@ def _extract_auto_grabcut_mask(
 
     gc_mask = np.full((h, w), cv2.GC_BGD, dtype=np.uint8)
     inside_cyl = cyl_mask > 0
-    above_platter = inside_cyl & (platter_mask == 0)
-    gc_mask[above_platter | (inside_cyl & (core_mask > 0))] = cv2.GC_PR_FGD
+    # A tall part can cover any of the platter, so nothing over it starts as certain background.
+    # A missed pixel cuts a hole in the hull for good; an extra one is trimmed by the next views.
+    gc_mask[inside_cyl] = cv2.GC_PR_FGD
     if has_platter_ref:
         bare_platter = inside_cyl & (platter_mask > 0) & (dist_lab < 18.0) & (grad < 28.0)
         gc_mask[bare_platter] = cv2.GC_PR_BGD
