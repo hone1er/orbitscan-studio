@@ -2975,7 +2975,63 @@
     .studio-phone-pip-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .studio-phone-pip-stage > #studioStageViewportSlot { position: absolute; inset: 0; height: 100%; }
     .studio-phone-pip-stage .viewer-hud, .studio-phone-pip-stage .caliper-readout,
-    .studio-phone-pip-stage .viewer-empty-overlay { display: none; }
+    .studio-phone-pip-stage .viewer-empty-overlay, .studio-phone-pip-stage .viewport-viewcube { display: none; }
+
+    /* Interactive 3D ViewCube orientation gizmo + Home/Reset button at bottom-left of viewport */
+    .viewport-viewcube {
+      position: absolute;
+      left: 8px;
+      bottom: 26px;
+      z-index: 6;
+      display: flex;
+      align-items: flex-end;
+      gap: 2px;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .viewport-viewcube-svg {
+      pointer-events: none;
+      display: block;
+      overflow: visible;
+    }
+    .viewport-viewcube-svg .viewcube-face {
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    .viewport-viewcube-svg .viewcube-face-label {
+      pointer-events: none;
+      font-size: 11px;
+      font-weight: 600;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .viewport-viewcube-svg .viewcube-axis {
+      pointer-events: none;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .viewport-viewcube-home {
+      pointer-events: auto;
+      width: 28px;
+      height: 28px;
+      min-height: 28px;
+      padding: 0;
+      margin-bottom: 8px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 18, 24, 0.86);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      color: #e2e8f0;
+      cursor: pointer;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .viewport-viewcube-home:hover {
+      background: rgba(30, 41, 59, 0.95);
+      border-color: rgba(34, 211, 238, 0.65);
+      color: #f8fafc;
+    }
     .studio-phone-pip-stage .studio-3d-pin .studio-pin-note-preview { display: none; }
     .studio-phone-pip.is-swapped .studio-phone-pip-meta { visibility: hidden; } /* it is about the phone, not the 3D view */
     .studio-phone-pip.is-swapped { width: 320px; }

@@ -22,7 +22,18 @@ import {
   createScanRigLayer,
   computeFrustumOrbitPosition,
   computeViewportViewVectorStl,
+  transformViewDirectionBetweenSpaces,
+  computeCameraPoseFromStlDirection,
+  shouldShowRigCameraIndicator,
 } from "../../frontend/assets/js/viewport3d.js";
+
+import {
+  VIEWCUBE_FACES,
+  rotateVecByInvQuat,
+  projectViewCubeFaces,
+  hitTestViewCubeFace,
+  createViewCubeWidget,
+} from "../../frontend/assets/js/viewcube.js";
 
 import { clampStageHeightPx, createStageView } from "../../frontend/assets/js/stage_view.js";
 
@@ -974,5 +985,167 @@ describe("Live AI Rig Control UI helpers", () => {
     assert.equal(sv.getStageHeight(), null);
     assert.equal(els.studioStageHost.style.getPropertyValue("--stage-h"), "");
     assert.equal(store.has("orbitscan_stage_height_px"), false);
+  });
+});
+
+describe("Raw Scan <-> Rebuilt CAD cross-viewport angle sync", () => {
+  it("transforms viewing directions accurately between scan and CAD STL spaces and round-trips", () => {
+    // 40° yaw rotation around +Z (column-major)
+    const ang = (40 * Math.PI) / 180;
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const scanToCad = [
+      c, s, 0, 0,
+      -s, c, 0, 0,
+      0, 0, 1, 0,
+      12, -8, 4, 1,
+    ];
+    const scanDir = [0.6, 0.7, 0.387298];
+    const cadDir = transformViewDirectionBetweenSpaces(scanDir, scanToCad, "scan_to_cad");
+    assert.ok(cadDir);
+    assert.ok(Math.abs(Math.hypot(...cadDir) - 1) < 1e-6);
+
+    // Round-trip back to scan space must recover the exact original normalized direction
+    const roundTrip = transformViewDirectionBetweenSpaces(cadDir, scanToCad, "cad_to_scan");
+    const scanLen = Math.hypot(...scanDir);
+    for (let i = 0; i < 3; i += 1) {
+      assert.ok(Math.abs(roundTrip[i] - scanDir[i] / scanLen) < 1e-5);
+    }
+
+    // Mapping CAD direction into Three.js view pose and reading it back recovers the exact CAD STL direction
+    const pose = computeCameraPoseFromStlDirection(cadDir, MAT_WORLD_TO_VIEW, [329.5, 157.0, 110.9], 1.8);
+    assert.ok(pose);
+    const readBack = computeViewportViewVectorStl(pose.position, pose.target, MAT_WORLD_TO_VIEW);
+    for (let i = 0; i < 3; i += 1) {
+      assert.ok(Math.abs(readBack.view_dir_stl[i] - cadDir[i]) < 1e-5);
+    }
+  });
+});
+
+describe("Rig camera/arc auto-hide after scan complete & platter-only mode", () => {
+  it("hides phone and elevation arc when scan_complete is true, and restores them when AI moves the rig", () => {
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: false }), true);
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: true }), false);
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: true, ai_active: true }), true);
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: true, busy: true }), true);
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: true, scanning: true }), true);
+    assert.equal(shouldShowRigCameraIndicator({ scan_complete: false, ai_active: true, platter_only: true }), false);
+
+    class MockObj {
+      constructor() {
+        this.children = [];
+        this.position = { set: () => {} };
+        this.rotation = { x: 0, y: 0, z: 0 };
+        this.visible = true;
+      }
+      add(...items) { this.children.push(...items); }
+      remove(item) { this.children = this.children.filter((c) => c !== item); }
+    }
+    const mockThree = {
+      Group: MockObj,
+      Mesh: class extends MockObj { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
+      Line: class extends MockObj { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
+      LineSegments: class extends MockObj { constructor(g, m) { super(); this.geometry = g; this.material = m; } },
+      CylinderGeometry: class { dispose() {} },
+      RingGeometry: class { dispose() {} },
+      BoxGeometry: class { dispose() {} },
+      TorusGeometry: class { dispose() {} },
+      ConeGeometry: class { rotateZ() {} dispose() {} },
+      BufferGeometry: class { setAttribute() {} dispose() {} },
+      BufferAttribute: class {},
+      MeshStandardMaterial: class { constructor() { this.color = { setHex() {} }; } dispose() {} },
+      MeshBasicMaterial: class { constructor() { this.color = { setHex() {} }; } dispose() {} },
+      LineBasicMaterial: class { constructor() { this.color = { setHex() {} }; } dispose() {} },
+    };
+
+    const layer = createScanRigLayer(mockThree);
+    layer.setVisible(true);
+    layer.setPose({ turntable_deg: 30, arm_deg: 25, scan_complete: false }, { immediate: true });
+    assert.equal(layer.isCameraIndicatorVisible(), true);
+    assert.equal(layer.armAzimuthGroup.children[1].visible, true); // trackGroup
+    assert.equal(layer.armElevGroup.children[0].visible, true); // cameraHeadGroup
+
+    // Scan complete: platter stays visible, phone + angle arc hide
+    layer.setPose({ turntable_deg: 30, arm_deg: 25, scan_complete: true, ai_active: false, busy: false }, { immediate: true });
+    assert.equal(layer.isVisible(), true);
+    assert.equal(layer.isCameraIndicatorVisible(), false);
+    assert.equal(layer.armAzimuthGroup.children[1].visible, false);
+    assert.equal(layer.armElevGroup.children[0].visible, false);
+
+    // AI starts moving rig: phone + angle arc reappear
+    layer.setPose({ turntable_deg: 60, arm_deg: 40, scan_complete: true, ai_active: true }, { immediate: true });
+    assert.equal(layer.isCameraIndicatorVisible(), true);
+    assert.equal(layer.armAzimuthGroup.children[1].visible, true);
+    assert.equal(layer.armElevGroup.children[0].visible, true);
+
+    // Platter-only layer for CAD / Heatmap tabs keeps platter visible and phone + arc always hidden
+    const cadPlatter = createScanRigLayer(mockThree, { platterOnly: true });
+    cadPlatter.setVisible(true);
+    cadPlatter.setPose({ mat_preset: "xl_450", ai_active: true, platter_only: true }, { immediate: true });
+    assert.equal(cadPlatter.isVisible(), true);
+    assert.equal(cadPlatter.isCameraIndicatorVisible(), false);
+    assert.equal(cadPlatter.getState().dimKey, "xl_450");
+  });
+});
+
+describe("Interactive 3D ViewCube gizmo", () => {
+  it("projects front-facing cube faces and hit-tests clicked faces accurately", () => {
+    assert.equal(VIEWCUBE_FACES.length, 6);
+    const v = rotateVecByInvQuat([0, 0, 1], [0, 0, 0, 1]);
+    assert.deepEqual(v, [0, 0, 1]);
+
+    const projected = projectViewCubeFaces([0, 0, 0, 1], { centerX: 50, centerY: 50, scale: 24 });
+    assert.equal(projected.length, 1);
+    assert.equal(projected[0].key, "front");
+    assert.equal(hitTestViewCubeFace(50, 50, projected), "front");
+    assert.equal(hitTestViewCubeFace(2, 2, projected), null);
+  });
+
+  it("wires SVG face clicks and home button clicks on createViewCubeWidget", () => {
+    const faceClickHandlers = new Map();
+    let homeClick = null;
+    const mkNode = (tag) => {
+      const node = {
+        tag,
+        style: {},
+        attrs: {},
+        children: [],
+        get firstChild() { return this.children[0] || null; },
+        setAttribute(k, v) { this.attrs[k] = v; },
+        append(...items) { this.children.push(...items); },
+        appendChild(item) { this.children.push(item); return item; },
+        removeChild(item) { this.children = this.children.filter((c) => c !== item); return item; },
+        addEventListener(type, fn) {
+          if (type === "click" && this.attrs["data-face"]) faceClickHandlers.set(this.attrs["data-face"], fn);
+          if (type === "click" && tag === "button") homeClick = fn;
+        },
+        removeEventListener() {},
+        remove() {},
+      };
+      return node;
+    };
+    const container = mkNode("div");
+    const doc = {
+      createElement: (tag) => mkNode(tag),
+      createElementNS: (_ns, tag) => mkNode(tag),
+    };
+    let selectedFace = null;
+    let resetCount = 0;
+    const widget = createViewCubeWidget({
+      container,
+      doc,
+      onSelectFace: (f) => { selectedFace = f; },
+      onResetView: () => { resetCount += 1; },
+      testIdPrefix: "viewer3d-viewcube",
+    });
+    widget.update([0, 0, 0, 1]);
+    assert.equal(widget.element.attrs["data-testid"], "viewer3d-viewcube-widget");
+    assert.equal(widget.svg.attrs["data-testid"], "viewer3d-viewcube-svg");
+    assert.equal(widget.homeBtn.attrs["data-testid"], "viewer3d-viewcube-home-btn");
+
+    faceClickHandlers.get("top")({ stopPropagation() {} });
+    assert.equal(selectedFace, "top");
+    homeClick({ stopPropagation() {} });
+    assert.equal(resetCount, 1);
   });
 });

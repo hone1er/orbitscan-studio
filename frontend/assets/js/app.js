@@ -31,6 +31,7 @@ import {
   MESH_SURFACE,
   createOrbit3DViewport,
   resolveRigVisualDimensions,
+  transformViewDirectionBetweenSpaces,
   invalidateViewportMeshCache,
   parseDeviationBinary,
   resolveHeatmapGhostOverlay,
@@ -1330,9 +1331,12 @@ import { createStudioShell } from "./studio_shell.js";
       onCaliperMeasured: null, // CAD measurements must never feed the scan's rescale card
       onHeatmapHover: (sample) => handleCadHeatmapHover(sample),
       onHeatmapPick: (sample) => handleCadHeatmapPick(sample),
+      enableRigOverlay: true,
+      rigPlatterOnly: true,
       onMeshLoaded: () => {
         paintFitHuds();
         applyScanBlend(); // the overlay was placed over the previous model
+        syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState);
       },
     });
     const VIEWPORT_BY_TAB = { "scan": scanViewport, "cad-agent": cadViewport };
@@ -2070,6 +2074,7 @@ import { createStudioShell } from "./studio_shell.js";
         checkPrinterFitForActivePart();
       }
       renderMeshEdit();
+      syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState);
     }
 
     /** Keep the 3D view in step with the pending edit. */
@@ -3174,6 +3179,11 @@ import { createStudioShell } from "./studio_shell.js";
       renderCoaching(s.coaching, s);
       renderRigState(s.rig, s.auto_scan);
       syncScanViewportRigOverlay(s.rig, s.auto_scan);
+      const preCad = currentCadModel(s);
+      const preScan = scanModel(s);
+      if (preCad && preScan && (preCad.needsViewAlignmentFetch || cadViewAlignmentVersionFor(s, preCad, preScan.key || preScan.url || "") < 2)) {
+        ensureCadViewAlignment(s, preCad, preScan.key || preScan.url || "");
+      }
       if (switchedSession && Array.isArray(s.frames) && s.frames.length > 0 && !scanModel(s)) {
         const radiusMm = resolveRigVisualDimensions(s.mat_preset, (s.rig || lastRigSnapshot)?.rig_profile).armRadiusMm;
         for (const f of s.frames) {
@@ -4605,25 +4615,55 @@ import { createStudioShell } from "./studio_shell.js";
     });
 
     function syncScanViewportRigOverlay(rig, autoScan, poseOverride = null) {
-      if (!scanViewport?.setRigPose) return;
       const effRig = rig || lastRigSnapshot || null;
       const effScan = autoScan || lastAutoScanState || null;
       const scanning = Boolean(
         autoScanRunning
         || (effScan && ["running", "waiting_for_arm"].includes(String(effScan.status || "").toLowerCase()))
       );
+      const reconRunning = String(currentSession?.reconstruction?.status || "").toLowerCase() === "running";
+      const hasScanMesh = Boolean(scanModel(currentSession) || scanViewport?.hasMesh?.());
+      const scanComplete = Boolean(
+        poseOverride?.scan_complete !== undefined
+          ? poseOverride.scan_complete
+          : (hasScanMesh && !scanning && !reconRunning)
+      );
+      const aiActive = isAiRigHardwareActive();
       const ttDeg = poseOverride?.turntable_deg ?? effRig?.turntable_deg ?? 0;
       const armDeg = poseOverride?.arm_deg ?? effRig?.arm_deg ?? 25;
-      scanViewport.setRigPose({
-        turntable_deg: Number(ttDeg) || 0,
-        arm_deg: Number(armDeg ?? 25),
-        mat_preset: currentSession?.mat_preset || "standard",
-        rig_profile: effRig?.rig_profile || "",
-        connected: Boolean(effRig?.connected),
-        busy: Boolean(effRig?.busy),
-        ai_active: isAiRigHardwareActive(),
-        scanning,
-      });
+      const matPreset = currentSession?.mat_preset || "standard";
+      const rigProfile = effRig?.rig_profile || "";
+
+      if (scanViewport?.setRigPose) {
+        scanViewport.setRigPose({
+          turntable_deg: Number(ttDeg) || 0,
+          arm_deg: Number(armDeg ?? 25),
+          mat_preset: matPreset,
+          rig_profile: rigProfile,
+          connected: Boolean(effRig?.connected),
+          busy: Boolean(effRig?.busy),
+          ai_active: aiActive,
+          scanning,
+          scan_complete: scanComplete,
+          show_platter: Boolean(hasScanMesh || effRig?.connected || scanning || aiActive),
+        });
+      }
+      if (cadViewport?.setRigPose) {
+        const hasCad = Boolean(currentSession && (currentCadModel(currentSession) || cadViewport.hasMesh?.()));
+        cadViewport.setRigPose({
+          turntable_deg: Number(ttDeg) || 0,
+          arm_deg: Number(armDeg ?? 25),
+          mat_preset: matPreset,
+          rig_profile: rigProfile,
+          connected: Boolean(effRig?.connected),
+          busy: Boolean(effRig?.busy),
+          ai_active: aiActive,
+          scanning,
+          scan_complete: true,
+          platter_only: true,
+          show_platter: hasCad,
+        });
+      }
       studioShellRef?.syncRigButton?.();
     }
 
@@ -5320,10 +5360,7 @@ import { createStudioShell } from "./studio_shell.js";
         } else if (msg.type === "reconstruction_complete") {
           renderJob(msg.job);
           scanViewport.clearCameraFrustums();
-          if (!scanViewport.hasRigUserOverride?.()) {
-            scanViewport.setRigVisible?.(false);
-            studioShellRef?.syncRigButton?.();
-          }
+          syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState, { scan_complete: true });
           updateViewerLivePill({
             stage: "ready",
             elapsed_s: msg.job?.elapsed_s ?? msg.job?.elapsed_seconds ?? null,
@@ -15857,6 +15894,7 @@ import { createStudioShell } from "./studio_shell.js";
           tolMm: cadHeatmapTolMm,
           resetOrigin: prevMode !== "cad",
         });
+        syncScanViewportRigOverlay(lastRigSnapshot, lastAutoScanState);
         seedCadViewAlignmentFromMeta(cadHeatmapMeta);
         const cadModel = currentCadModel(currentSession);
         const scanUrl = scanModel(currentSession)?.url;
@@ -16734,6 +16772,30 @@ import { createStudioShell } from "./studio_shell.js";
       callbacks: {
         switchTab: (tab, opts) => switchTab(tab, opts),
         showToast,
+        syncLayerCameraAngle: ({ fromLayer, toLayer }) => {
+          const fromVp = fromLayer === "raw" ? scanViewport : cadViewport;
+          const toVp = toLayer === "raw" ? scanViewport : cadViewport;
+          const viewState = fromVp?.getViewSyncState?.();
+          if (viewState?.dirStl) {
+            const cad = currentSession ? currentCadModel(currentSession) : null;
+            const scan = currentSession ? scanModel(currentSession) : null;
+            if (cad && scan && !cad.scanToCadColMajor) {
+              ensureCadViewAlignment(currentSession, cad, scan.key || scan.url || "");
+            }
+            const dir = fromLayer === "raw" ? "scan_to_cad" : "cad_to_scan";
+            const nextDirStl = transformViewDirectionBetweenSpaces(
+              viewState.dirStl,
+              cad?.scanToCadColMajor || null,
+              dir
+            );
+            if (nextDirStl) {
+              toVp?.syncViewDirectionStl?.(nextDirStl, viewState.relDist);
+            }
+          }
+          if (toLayer === "cad" && currentSession && !cadViewport.hasMesh()) {
+            syncCadViewportFromSession(currentSession, true);
+          }
+        },
         setLiveViewEnabled: (enabled) => {
           if (Boolean(enabled) !== Boolean(liveViewOn)) {
             sendStudioCommand({ type: "set_live_view", enabled: Boolean(enabled) }, "Live View");

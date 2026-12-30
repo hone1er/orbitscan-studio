@@ -466,7 +466,11 @@ export function createStudioShell({
       callbacks.showToast?.("Heatmap available after CAD rebuild", "Run AI Mesh → CAD to compare surface deviation.", "info");
       return;
     }
+    const prevLayer = activeLayer;
     activeLayer = next;
+    if ((prevLayer === "raw") !== (next === "raw")) {
+      callbacks.syncLayerCameraAngle?.({ fromLayer: prevLayer, toLayer: next });
+    }
     applyStageLayerVisibility();
   }
 
@@ -1652,9 +1656,11 @@ export function createStudioShell({
       }
     });
     $("btnStageRig")?.addEventListener("click", () => {
-      if (!scanViewport?.setRigVisible) return;
-      const next = !scanViewport.isRigVisible?.();
-      scanViewport.setRigVisible(next, { userOverride: true });
+      const vp = getActiveViewportInstance();
+      if (!vp?.setRigVisible) return;
+      const next = !vp.isRigVisible?.();
+      scanViewport?.setRigVisible?.(next, { userOverride: true });
+      cadViewport?.setRigVisible?.(next, { userOverride: true });
       syncRigButton();
     });
     $("btnStageAimRig")?.addEventListener("click", () => {

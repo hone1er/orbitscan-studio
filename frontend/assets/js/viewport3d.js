@@ -7,6 +7,7 @@
 
 import { cacheBustUrl, showToast } from "./dom.js";
 import { applyCreaseNormals } from "./crease_normals.js";
+import { createViewCubeWidget } from "./viewcube.js";
 
 const CREASE_NORMALS_MAX_FACES = 120_000;
 
@@ -331,6 +332,100 @@ export function computeViewportViewVectorStl(cameraPos, targetPos, stlToView = M
 }
 
 /**
+ * Transform a unit viewing direction in STL space (+Z up) between Raw Scan and Rebuilt CAD spaces
+ * using the column-major 4x4 `scanToCadColMajor` rigid/rotation matrix (or identity if unavailable).
+ */
+export function transformViewDirectionBetweenSpaces(dirStl, scanToCadColMajor = null, direction = "scan_to_cad") {
+  if (!Array.isArray(dirStl) || dirStl.length < 3) return null;
+  const dx = Number(dirStl[0]);
+  const dy = Number(dirStl[1]);
+  const dz = Number(dirStl[2]);
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return null;
+  const dLen = Math.hypot(dx, dy, dz);
+  if (dLen < 1e-6) return null;
+  const ux = dx / dLen;
+  const uy = dy / dLen;
+  const uz = dz / dLen;
+
+  const hasTf = (Array.isArray(scanToCadColMajor) || ArrayBuffer.isView(scanToCadColMajor))
+    && scanToCadColMajor.length === 16;
+  if (!hasTf) return [ux, uy, uz];
+
+  const m = scanToCadColMajor;
+  let ox;
+  let oy;
+  let oz;
+  if (direction === "cad_to_scan") {
+    // R^T * u (columns of column-major matrix become rows)
+    ox = m[0] * ux + m[1] * uy + m[2] * uz;
+    oy = m[4] * ux + m[5] * uy + m[6] * uz;
+    oz = m[8] * ux + m[9] * uy + m[10] * uz;
+  } else {
+    // R * u
+    ox = m[0] * ux + m[4] * uy + m[8] * uz;
+    oy = m[1] * ux + m[5] * uy + m[9] * uz;
+    oz = m[2] * ux + m[6] * uy + m[10] * uz;
+  }
+  const oLen = Math.hypot(ox, oy, oz);
+  if (!Number.isFinite(oLen) || oLen < 1e-6) return [ux, uy, uz];
+  return [ox / oLen, oy / oLen, oz / oLen];
+}
+
+/**
+ * Map a unit STL viewing direction (+Z up) into a Three.js Y-up camera position & target
+ * centered on the model while preserving relative zoom distance (`relDist = dist / maxDim`).
+ */
+export function computeCameraPoseFromStlDirection(dirStl, stlToView = MAT_WORLD_TO_VIEW, size = [80, 80, 80], relDist = 2.0) {
+  if (!Array.isArray(dirStl) || dirStl.length < 3) return null;
+  const dx = Number(dirStl[0]);
+  const dy = Number(dirStl[1]);
+  const dz = Number(dirStl[2]);
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return null;
+
+  const m = (Array.isArray(stlToView) || ArrayBuffer.isView(stlToView)) && stlToView.length === 16
+    ? stlToView
+    : MAT_WORLD_TO_VIEW;
+  const vx = m[0] * dx + m[4] * dy + m[8] * dz;
+  const vy = m[1] * dx + m[5] * dy + m[9] * dz;
+  const vz = m[2] * dx + m[6] * dy + m[10] * dz;
+  const vLen = Math.hypot(vx, vy, vz);
+  if (!Number.isFinite(vLen) || vLen < 1e-6) return null;
+
+  const s0 = Math.max(0, Number(size?.[0]) || 0);
+  const s1 = Math.max(0, Number(size?.[1]) || 0);
+  const s2 = Math.max(0, Number(size?.[2]) || 0);
+  const maxDim = Math.max(s0, s1, s2, 30);
+  const clampedRel = Number.isFinite(Number(relDist)) ? Math.max(0.6, Math.min(8, Number(relDist))) : 2.0;
+  const dist = Math.max(maxDim * clampedRel, 45);
+  const target = [0, s2 * 0.45, 0];
+  return {
+    position: [
+      target[0] + (vx / vLen) * dist,
+      target[1] + (vy / vLen) * dist,
+      target[2] + (vz / vLen) * dist,
+    ],
+    target,
+  };
+}
+
+/**
+ * Decide whether the rig's phone camera head + elevation angle arc should be shown.
+ * Hides them once the scan mesh is complete unless the rig is actively scanning, moving, or under AI control.
+ */
+export function shouldShowRigCameraIndicator({
+  scan_complete = false,
+  scanning = false,
+  ai_active = false,
+  busy = false,
+  platter_only = false,
+} = {}) {
+  if (platter_only) return false;
+  if (ai_active || scanning || busy) return true;
+  if (scan_complete) return false;
+  return true;
+}
+
+/**
  * Resolve visual dimensions (mm) for the 3D turntable & camera position overlay.
  */
 export function resolveRigVisualDimensions(matPreset = "standard", rigProfile = "") {
@@ -354,6 +449,7 @@ export function createScanRigLayer(
   threeMod,
   {
     onUpdate = null,
+    platterOnly = false,
     rafFn = (cb) => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(cb) : setTimeout(() => cb(Date.now()), 16)),
     cancelRafFn = (id) => (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame(id) : clearTimeout(id)),
     nowFn = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()),
@@ -374,6 +470,7 @@ export function createScanRigLayer(
   let currentDimKey = "";
   let accentMats = [];
   let fovMat = null;
+  let cameraIndicatorVisible = !platterOnly;
 
   let curAzDeg = 0;
   let curElDeg = 25;
@@ -393,6 +490,9 @@ export function createScanRigLayer(
     busy: false,
     ai_active: false,
     scanning: false,
+    scan_complete: false,
+    platter_only: Boolean(platterOnly),
+    show_platter: false,
   };
 
   function disposeGroup(grp) {
@@ -560,6 +660,8 @@ export function createScanRigLayer(
     cameraHeadGroup.add(fovCone);
 
     armElevGroup.add(cameraHeadGroup);
+    if (trackGroup) trackGroup.visible = cameraIndicatorVisible;
+    if (cameraHeadGroup) cameraHeadGroup.visible = cameraIndicatorVisible;
     currentDimKey = dims.key;
   }
 
@@ -596,6 +698,15 @@ export function createScanRigLayer(
     if (dims.key !== currentDimKey) {
       rebuildGeometry(dims);
     }
+    cameraIndicatorVisible = shouldShowRigCameraIndicator({
+      scan_complete: Boolean(merged.scan_complete),
+      scanning: Boolean(merged.scanning),
+      ai_active: Boolean(merged.ai_active),
+      busy: Boolean(merged.busy),
+      platter_only: Boolean(platterOnly || merged.platter_only),
+    });
+    if (trackGroup) trackGroup.visible = cameraIndicatorVisible;
+    if (cameraHeadGroup) cameraHeadGroup.visible = cameraIndicatorVisible;
     applyAccentColor(Boolean(merged.ai_active), Boolean(merged.busy));
 
     // Shortest angular path for turntable azimuth interpolation
@@ -644,7 +755,15 @@ export function createScanRigLayer(
     setPose,
     setVisible,
     isVisible: () => Boolean(root.visible),
-    getState: () => ({ ...lastPose, curAzDeg, curElDeg, dimKey: currentDimKey, visible: Boolean(root.visible) }),
+    isCameraIndicatorVisible: () => Boolean(root.visible && cameraIndicatorVisible),
+    getState: () => ({
+      ...lastPose,
+      curAzDeg,
+      curElDeg,
+      dimKey: currentDimKey,
+      visible: Boolean(root.visible),
+      cameraIndicatorVisible: Boolean(cameraIndicatorVisible),
+    }),
     dispose,
   };
 }
@@ -1235,16 +1354,25 @@ export function classifyFaceFromNormal(normalVec) {
  * Compute camera position & target in Three.js view space (+Y up) looking straight at a canonical STL face.
  * Matches `stlToViewMatrix` mapping: `(x, y, z) -> (x - cx, z - zmin, cy - y)`.
  */
-export function computeFaceCameraPose(faceKey, size = [80, 80, 80]) {
+export function computeFaceCameraPose(faceKey, size = [80, 80, 80], { straightOn = false } = {}) {
   const key = String(faceKey || "front").trim().toLowerCase();
-  const dirs = {
-    top: [0.01, 1.0, 0.12],
-    bottom: [0.01, -1.0, 0.12],
-    front: [0.0, 0.18, 1.0],
-    back: [0.0, 0.18, -1.0],
-    left: [-1.0, 0.18, 0.0],
-    right: [1.0, 0.18, 0.0],
-  };
+  const dirs = straightOn
+    ? {
+        top: [0.0, 1.0, 0.002],
+        bottom: [0.0, -1.0, 0.002],
+        front: [0.0, 0.0, 1.0],
+        back: [0.0, 0.0, -1.0],
+        left: [-1.0, 0.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+      }
+    : {
+        top: [0.01, 1.0, 0.12],
+        bottom: [0.01, -1.0, 0.12],
+        front: [0.0, 0.18, 1.0],
+        back: [0.0, 0.18, -1.0],
+        left: [-1.0, 0.18, 0.0],
+        right: [1.0, 0.18, 0.0],
+      };
   const safeFace = Object.prototype.hasOwnProperty.call(dirs, key) ? key : "front";
   const raw = dirs[safeFace];
   const len = Math.hypot(raw[0], raw[1], raw[2]) || 1;
@@ -1484,6 +1612,8 @@ export function createOrbit3DViewport({
   onHeatmapPick = null,
   onFrame = null,
   enableRigOverlay = false,
+  rigPlatterOnly = false,
+  enableViewCube = true,
   stlToViewMatrixFn = null,
   reframeFn = null,
   toastFn = showToast,
@@ -1518,6 +1648,8 @@ export function createOrbit3DViewport({
   let liveMeshLayer = null;
   let frustumLayer = null;
   let rigLayer = null;
+  let viewCube = null;
+  let pendingSyncedView = null;
   let rigUserOverride = null; // null = auto, true = pinned on, false = pinned off
   let rigFramedDimKey = "";
   let activeCrossFade = null;
@@ -1583,6 +1715,9 @@ export function createOrbit3DViewport({
     controls.update();
     onFrame?.();
     renderer.render(scene, camera);
+    if (viewCube && camera) {
+      viewCube.update(camera.quaternion);
+    }
     for (const fn of frameListeners) {
       try {
         fn();
@@ -1695,11 +1830,11 @@ export function createOrbit3DViewport({
     if (!rigLayer) return false;
     const prevVisible = rigLayer.isVisible();
     rigLayer.setPose(pose);
-    const shouldAutoShow = Boolean(pose?.connected || pose?.scanning || pose?.ai_active);
+    const shouldAutoShow = Boolean(
+      pose?.connected || pose?.scanning || pose?.ai_active || pose?.show_platter
+    );
     if (rigUserOverride === null) {
-      if (shouldAutoShow) {
-        rigLayer.setVisible(true);
-      }
+      rigLayer.setVisible(shouldAutoShow);
     } else {
       rigLayer.setVisible(rigUserOverride);
     }
@@ -1981,10 +2116,25 @@ export function createOrbit3DViewport({
     setEmpty(false);
     heatmapData = { values, meshHash };
     if ((Boolean(resetOrigin) || !hadActive) && Array.isArray(shownSize) && camera && controls) {
-      const maxDim = Math.max(...shownSize, 30);
-      camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
-      controls.target.set(0, shownSize[2] * 0.45, 0);
-      controls.update();
+      const synced = pendingSyncedView
+        ? computeCameraPoseFromStlDirection(
+            pendingSyncedView.dirStl,
+            stlToView || Array.from(MAT_WORLD_TO_VIEW),
+            shownSize,
+            pendingSyncedView.relDist
+          )
+        : null;
+      if (synced) {
+        pendingSyncedView = null;
+        camera.position.set(...synced.position);
+        controls.target.set(...synced.target);
+        controls.update();
+      } else {
+        const maxDim = Math.max(...shownSize, 30);
+        camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+        controls.target.set(0, shownSize[2] * 0.45, 0);
+        controls.update();
+      }
     }
     applySectionClipping();
     render();
@@ -2275,8 +2425,21 @@ export function createOrbit3DViewport({
     frustumLayer = createCameraFrustumRingLayer(THREE);
     scene.add(liveMeshLayer.mesh, frustumLayer.mesh);
     if (enableRigOverlay) {
-      rigLayer = createScanRigLayer(THREE, { onUpdate: render });
+      rigLayer = createScanRigLayer(THREE, { onUpdate: render, platterOnly: Boolean(rigPlatterOnly) });
       scene.add(rigLayer.group);
+    }
+    if (enableViewCube && container) {
+      viewCube = createViewCubeWidget({
+        container,
+        onSelectFace: (faceKey) => {
+          orientToFace(faceKey, { straightOn: true });
+        },
+        onResetView: () => {
+          frameHomeView();
+        },
+        testIdPrefix: `${containerId}-viewcube`,
+      });
+      viewCube.update(camera.quaternion);
     }
 
     raycaster = new THREE.Raycaster();
@@ -2385,7 +2548,20 @@ export function createOrbit3DViewport({
         if (heatmapMesh) activeMesh.visible = false;
         scene.add(activeMesh);
 
-        if (reframeAngle) {
+        const synced = pendingSyncedView
+          ? computeCameraPoseFromStlDirection(
+              pendingSyncedView.dirStl,
+              stlToView || Array.from(MAT_WORLD_TO_VIEW),
+              size,
+              pendingSyncedView.relDist
+            )
+          : null;
+        if (synced) {
+          pendingSyncedView = null;
+          camera.position.set(...synced.position);
+          controls.target.set(...synced.target);
+          controls.update();
+        } else if (reframeAngle) {
           const nextView = getReframe(
             camera.position.toArray(),
             controls.target.toArray(),
@@ -2471,6 +2647,70 @@ export function createOrbit3DViewport({
     controls.update();
   }
 
+  function frameHomeView() {
+    if (!camera || !controls) return false;
+    if (Array.isArray(shownSize) && shownSize.length >= 3) {
+      const maxDim = Math.max(shownSize[0], shownSize[1], shownSize[2], 30);
+      camera.position.set(maxDim * 1.45, maxDim * 1.15, maxDim * 1.45);
+      controls.target.set(0, shownSize[2] * 0.45, 0);
+      controls.update();
+      render();
+      return true;
+    }
+    resetCamera();
+    render();
+    return true;
+  }
+
+  function orientToFace(faceKey, opts = {}) {
+    if (!camera || !controls) return false;
+    const pose = computeFaceCameraPose(faceKey, shownSize || [80, 80, 80], opts);
+    camera.position.set(...pose.position);
+    controls.target.set(...pose.target);
+    controls.update();
+    render();
+    return true;
+  }
+
+  function getViewSyncState() {
+    if (!camera || !controls || !(activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.())) {
+      return null;
+    }
+    const pose = computeViewportViewVectorStl(
+      camera.position.toArray(),
+      controls.target.toArray(),
+      stlToView || Array.from(MAT_WORLD_TO_VIEW)
+    );
+    if (!pose?.view_dir_stl) return null;
+    const camPos = camera.position.toArray();
+    const tgtPos = controls.target.toArray();
+    const dist = Math.hypot(camPos[0] - tgtPos[0], camPos[1] - tgtPos[1], camPos[2] - tgtPos[2]);
+    const maxDim = Array.isArray(shownSize) ? Math.max(shownSize[0], shownSize[1], shownSize[2], 30) : 80;
+    const relDist = Number.isFinite(dist) && maxDim > 0 ? dist / maxDim : 2.0;
+    return { dirStl: pose.view_dir_stl, relDist };
+  }
+
+  function syncViewDirectionStl(dirStl, relDist = 2.0) {
+    if (!Array.isArray(dirStl) || dirStl.length < 3) return false;
+    if (camera && controls && (activeMesh || heatmapMesh || liveMeshLayer?.isVisible?.()) && Array.isArray(shownSize)) {
+      const nextPose = computeCameraPoseFromStlDirection(
+        dirStl,
+        stlToView || Array.from(MAT_WORLD_TO_VIEW),
+        shownSize,
+        relDist
+      );
+      if (!nextPose) return false;
+      pendingSyncedView = null;
+      camera.position.set(...nextPose.position);
+      controls.target.set(...nextPose.target);
+      controls.update();
+      render();
+      return true;
+    }
+    pendingSyncedView = { dirStl: [...dirStl], relDist };
+    return true;
+  }
+
   /**
    * Empty the viewport for another project: no model, preview, heatmap, ghost, live mesh or camera poses stay behind.
    * Drawing comes last. A viewport on a hidden stage is not in the render loop, so an earlier frame would stay on it.
@@ -2480,6 +2720,7 @@ export function createOrbit3DViewport({
     cancelCrossFade();
     loadedKey = null;
     pendingLoad = null;
+    pendingSyncedView = null;
     liveMeshLayer?.clear();
     frustumLayer?.clear();
     detachHeatmap();
@@ -2604,15 +2845,10 @@ export function createOrbit3DViewport({
     setScanGhostOpacity,
     setSectionPlane,
     clearHeatmap,
-    orientToFace: (faceKey) => {
-      if (!camera || !controls) return false;
-      const pose = computeFaceCameraPose(faceKey, shownSize || [80, 80, 80]);
-      camera.position.set(...pose.position);
-      controls.target.set(...pose.target);
-      controls.update();
-      render();
-      return true;
-    },
+    orientToFace,
+    frameHomeView,
+    getViewSyncState,
+    syncViewDirectionStl,
     updateLiveMesh,
     clearLiveMesh,
     addCameraFrustum,
@@ -2620,6 +2856,7 @@ export function createOrbit3DViewport({
     setRigPose,
     setRigVisible,
     isRigVisible: () => Boolean(rigLayer?.isVisible?.()),
+    isRigCameraIndicatorVisible: () => Boolean(rigLayer?.isCameraIndicatorVisible?.()),
     hasRigUserOverride: () => rigUserOverride !== null,
     getViewPoseStl: () => {
       if (!camera || !controls) return null;
