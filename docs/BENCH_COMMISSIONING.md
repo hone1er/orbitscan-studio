@@ -77,8 +77,10 @@ Verify with a multimeter in continuity (`Ω`) mode before powering on, then conf
 
 - Connect only `5V` and `GND` first. `DOUT`, `ENT`, `A` and `B` must not show 5 V against `GND`. Then connect them through `1 kΩ` each.
 - After power-up the screen must change from its own logo to OrbitScan, and `GET /status` must show `"display": {"answered": true, ...}`.
-- Turn the knob: the menu opens. Hold the knob while the table moves: the table stops.
-- In the menu, choose **Move**, then **Go to start**. Press and turn the knob while the rig moves: nothing happens, and the menu has not moved on when the rig stops.
+- Turn the knob: with every click the highlight moves by one, and nothing else happens. Press it: the rig does what is highlighted.
+- In the menu, choose **Move**, then **Go to start**. The screen must show **Stop** before anything moves. Press the knob: the rig stops at once. Try the same again, but hold the knob this time.
+- Turn the knob while the rig moves: nothing happens, and nothing has changed when the rig stops.
+- In the menu, choose **Pair phone**, and point the camera of a phone at the code: Studio opens on the phone, and the rig shows **Phone Paired!**
 
 ---
 

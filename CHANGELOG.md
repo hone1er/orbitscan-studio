@@ -9,7 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Color screen for the rig.** The rig can use the screen of a Creality Ender 3 V2 printer. It shows how the scan is going, and its knob opens a menu: start a scan, set the number of photos, move the table and the arm, and change settings. Wi-Fi details stay hidden until you press the knob twice. The screens live in their own repository, [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), so that more of them can be added. See [Optional Color Screen with a Knob](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob).
+- **Color screen for the rig.** The rig can use the screen of a Creality Ender 3 V2 printer. It shows how the scan is going. Turning its knob moves a highlight, and pressing it selects what is highlighted: start or stop a scan, show the Wi-Fi details, or open a menu to set the number of photos, move the table and the arm, and change settings. The screens live in their own repository, [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), so that more of them can be added. See [Optional Color Screen with a Knob](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob).
+- **Pair a phone at the rig.** **Pair phone** in the menu of the color screen shows a QR code that opens Studio on the phone. The owner of Studio has to allow this once. [SECURITY.md](SECURITY.md) says how it works and who can get in this way.
+
+### Changed
+- **Displays on the rig hide the Wi-Fi name and the address.** On a `1602A`, press the button twice to see the address. You can turn this off in Studio, in the rig card.
 
 ### Fixed
 - **The rig no longer drops off the network.** After a while some rigs stopped answering although their Wi-Fi was still connected.

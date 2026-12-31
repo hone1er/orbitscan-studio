@@ -151,10 +151,11 @@ Want a live bench readout (IP address, Wi-Fi/SoftAP status, homing/probe progres
 
 - **Bench Setup Tips:** Keep the black **`LED` backlight jumper** installed on the backpack header. If the screen lights up blank or shows solid top-row blocks on first boot, slowly turn the **blue `3362` contrast trimpot** on the back until text snaps into sharp focus.
 - **Status & Remote API:** Detected screens appear in `GET /status` under `"display"` (`detected`, `type: "lcd1602_i2c"`, `address: "0x3f"` or `"0x27"`, `sda_pin: 4`, `scl_pin: 5`), and OrbitScan Studio can push custom 2-line ASCII messages via authenticated `POST /display` (`{"line1", "line2", "backlight", "ttl_s"}`).
+- **Privacy:** The address of the rig stays hidden until you press the Start button twice. You can turn this off in Studio, in the rig card under **Screen on the rig**.
 
 ### Optional Color Screen with a Knob
 
-The rig can also use the color screen of a **Creality Ender 3 V2**. It shows how the scan is going, and its knob opens a menu. The page [Ender 3 V2](https://github.com/hone1er/orbitscan-screens/tree/main/screens/ender3-v2) has pictures and help if something does not work. It is part of [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), where more screens can be added.
+The rig can also use the color screen of a **Creality Ender 3 V2**. It shows how the scan is going, and you can use the rig with its knob. The page [Ender 3 V2](https://github.com/hone1er/orbitscan-screens/tree/main/screens/ender3-v2) has pictures and help if something does not work. It is part of [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), where more screens can be added.
 
 | Screen | ESP32 | Notes |
 |---|---|---|
@@ -162,19 +163,22 @@ The rig can also use the color screen of a **Creality Ender 3 V2**. It shows how
 | `GND` | Star `GND` | |
 | `DIN` | `GPIO 33` | Through `1 kΩ` |
 | `DOUT` | `GPIO 32` | Through `1 kΩ` |
-| `ENT` (pressing the knob) | `GPIO 27` | Through `1 kΩ`. Does the same as the Start button, and you can connect both |
-| `A` and `B` (turning the knob) | `GPIO 4` and `GPIO 5` | Each through `1 kΩ`. Only needed for the menu |
+| `ENT` (pressing the knob) | `GPIO 27` | Through `1 kΩ`. Same pin as the Start button. You can connect both, and then both do the same |
+| `A` and `B` (turning the knob) | `GPIO 4` and `GPIO 5` | Each through `1 kΩ`. Without them you can only start and stop a scan |
 
 > [!CAUTION]
 > Connect only `5V` and `GND` first, and measure `DOUT`, `ENT`, `A` and `B` against `GND`. If one of them shows 5 V, do not connect it: it would damage the ESP32.
 
 - **Only with a NEMA 17 turntable.** On Compact Standard the ULN2003 needs `GPIO 32` and `GPIO 33`.
 - **The menu or a `1602A`.** Both use `GPIO 4` and `GPIO 5`, so a rig has one or the other.
-- **Knob:** press to start a scan, hold to stop the motors, turn to open the menu.
-- **Menu:** start a scan, set the number of photos, move the table and the arm, switch the light ring, and change the settings of the screen, the arm motor and the Wi-Fi. While a motor moves the menu waits, but holding the knob always stops the motors.
+- **Knob:** turning it moves the highlight, and pressing it selects what is highlighted. Holding it always stops the motors.
+- **Main page:** choose **Start scan**, **Menu** or the box with the Wi-Fi. While the rig moves or scans, there is only **Stop**.
+- **Menu:** set the number of photos, move the table and the arm, switch the light ring, pair a phone, and change the settings of the screen and the rig.
+- **Pair phone:** shows a QR code. Point the camera of a phone at it, and Studio opens there. The code works once and for two minutes. The rig can only show one if you allow it in Studio, in the rig card under **Screen on the rig**. For the first rig that you connect, this is already switched on. [SECURITY.md](../../SECURITY.md) says who can get in this way.
+- **Setting up the Wi-Fi:** when the rig has its own Wi-Fi, choose **Show code** to join it with a phone.
 - **Number of photos:** counts for scans you start at the rig. When you move the arm by hand, Studio's own setting counts.
-- **Privacy:** the Wi-Fi name, the address and the setup password stay hidden until you press the knob twice. You can turn this off in the menu or in Studio, next to the choice of the screen.
-- **Remote API:** `GET /status` shows the screen under `"display"` (`type`, `answered`, `privacy_mode`, `knob_counts`) and the number of photos as `"scan_photos"` (`0` means as set in Studio).
+- **Privacy:** the Wi-Fi name, the address and the setup password stay hidden. Choose the box with the Wi-Fi to see them for 20 seconds. You can turn this off in the menu or in Studio, next to the choice of the screen.
+- **Remote API:** `GET /status` shows the screen under `"display"` (`type`, `answered`, `privacy_mode`, `knob_counts`), the number of photos as `"scan_photos"` (`0` means as set in Studio) and the key for sealing pairing codes as `"pairing_key"`. Studio sends a sealed code with `POST /pairing-code`.
 
 ### KW11-3Z 15.0° Elevation Home Microswitch (`SW2`) Wiring
 1. Hold the **`KW11-3Z`** microswitch with the **lever hinge on the left** and solder tabs pointing down: the three tabs from left to right are **`COM`** (Common), **`NO`** (Normally Open — center tab), and **`NC`** (Normally Closed — leave unconnected). Always confirm against the tiny letters molded on the switch body.
