@@ -559,3 +559,21 @@ def test_sync_filaments_api_auth_redaction_and_slot_dispatch(
     assert d1["ok"] is True and d1["filament_id"] == "GFG02"
     assert d2["ok"] is True and d2["filament_slot"] == "ext:254"
     assert seen_uploads == [(True, 1), (False, 254)]
+
+    # Verify Stage 1 auto_pipeline.filament_slot normalizes cleanly and serves as dispatch default
+    ap_ok = server_mod._normalize_auto_pipeline({"material": "PLA", "filament_slot": "ams:0:0"})
+    ap_bad = server_mod._normalize_auto_pipeline({"material": "PLA", "filament_slot": "bad;value"})
+    assert ap_ok["filament_slot"] == "ams:0:0"
+    assert ap_bad["filament_slot"] == ""
+
+    sdata_s1 = {
+        "id": sid,
+        "name": "Part",
+        "metrology": {"calibrated": True},
+        "auto_pipeline": ap_ok,
+    }
+    d3 = asyncio.run(printer_bridge.dispatch_session_to_printer(sid, sdir, sdata_s1, conn_id=cid, filament_slot=None))
+    d4 = asyncio.run(printer_bridge.dispatch_session_to_printer(sid, sdir, sdata_s1, conn_id=cid, filament_slot="ext:254"))
+    assert d3["ok"] is True and d3["filament_slot"] == "ams:0:0"
+    assert d4["ok"] is True and d4["filament_slot"] == "ext:254"
+    assert seen_uploads[-2:] == [(True, 0), (False, 254)]

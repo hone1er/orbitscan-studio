@@ -4177,6 +4177,8 @@ _MANUAL_ARM_SHOTS = (12, 18, 24, 36)
 
 
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
+    from backend.printer_bridge import _normalize_selected_filament_slot
+
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
     scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
@@ -4208,6 +4210,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "fields": dict(fields),
         "notes": str(raw.get("notes") or "").strip(),
         "material": str(raw.get("material") or "PETG").strip() or "PETG",
+        "filament_slot": _normalize_selected_filament_slot(raw.get("filament_slot")),
         "dry_run": raw.get("dry_run") is True,
         "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
         "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),

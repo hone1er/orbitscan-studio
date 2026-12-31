@@ -160,6 +160,7 @@ import {
 
     function syncStudioShellState() {
       if (!studioShellRef) return;
+      const activePrinterConn = printerConnectRef?.getState?.()?.activeConnection || null;
       studioShellRef.updateState({
         session: currentSession,
         projects: allProjects,
@@ -176,6 +177,10 @@ import {
         remoteZoomFactor,
         remoteZoomStops,
         activePrinterId,
+        printerFilaments: {
+          printerName: activePrinterConn?.name || "",
+          filaments: Array.isArray(activePrinterConn?.synced_filaments) ? activePrinterConn.synced_filaments : [],
+        },
         studioDefaults,
         rigCalBadge: lastRigCalBadgeState || { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
       });
@@ -3556,6 +3561,9 @@ import {
           recon_detail: document.getElementById("reconDetail")?.value || "full",
           recon_max_polys: getSelectedReconMaxPolys(),
           material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
+          filament_slot: patch.filament_slot !== undefined
+            ? String(patch.filament_slot || "").trim()
+            : String(existingAp.filament_slot || "").trim(),
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
           manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
             ? Number(patch.manual_shots_per_ring)
@@ -17041,6 +17049,7 @@ import {
               clean_mesh: v.autopilot.clean,
               auto_cad: v.autopilot.cad,
               material: v.filament,
+              filament_slot: v.filamentSlot || "",
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || currentSession.auto_pipeline?.cad_ai_provider || "",
@@ -17059,6 +17068,7 @@ import {
               clean_mesh: v.autopilot.clean,
               auto_cad: v.autopilot.cad,
               material: v.filament,
+              filament_slot: v.filamentSlot || "",
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || "",
@@ -17097,8 +17107,10 @@ import {
       showToastFn: showToast,
       getCurrentSessionId: () => currentSession?.id || "",
       getActivePrinterProfileId: () => activePrinterId || defaultPrinterId || "bambu_h2d_h2c",
+      getCurrentSessionFilamentSlot: () => currentSession?.auto_pipeline?.filament_slot || "",
       onOpenPrintersDrawer: () => studioShellRef?.setRigDrawerOpen?.(true, "printers"),
-      onFilamentsSynced: () => { fetchExtensions(); },
+      onConnectionsChanged: () => syncStudioShellState(),
+      onFilamentsSynced: () => { syncStudioShellState(); fetchExtensions(); },
     });
     // Expose safe non-PII diagnostic handle for browser verification tests
     window.__orbitscanStudio = {

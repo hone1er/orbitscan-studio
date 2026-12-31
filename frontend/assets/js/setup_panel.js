@@ -35,6 +35,91 @@ const GOAL_LABELS = { exact_replica: "Exact Replica", functional_replacement: "F
 const MAT_PRESETS = ["standard", "xl_450", "macro"];
 const AP_STEPS = { infill: "chkAutopilotNbv", clean: "chkAutopilotClean", cad: "chkAutopilotCad" };
 
+export const STANDARD_FILAMENT_OPTIONS = Object.freeze(["PETG", "PETG-CF", "ASA", "PLA", "TPU"]);
+
+const COLOR_DOT_EMOJI = Object.freeze({
+  white: "⚪",
+  black: "⚫",
+  gray: "⚪",
+  silver: "⚪",
+  red: "🔴",
+  orange: "🟠",
+  yellow: "🟡",
+  green: "🟢",
+  teal: "🟢",
+  blue: "🔵",
+  navy: "🔵",
+  purple: "🟣",
+  pink: "🟣",
+  brown: "🟤",
+  beige: "🟤",
+});
+
+function sanitizeHexColor(rawHex) {
+  const s = String(rawHex || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : "";
+}
+
+export function filamentColorDotEmoji(colorName) {
+  const key = String(colorName || "").trim().toLowerCase();
+  return COLOR_DOT_EMOJI[key] || "🔘";
+}
+
+export function formatStage1FilamentOption(tray) {
+  if (!tray || typeof tray !== "object") return "Filament";
+  const dot = filamentColorDotEmoji(tray.color_name);
+  const slot = String(tray.slot_label || tray.slot_key || "Slot").trim();
+  const name = String(tray.filament_name || tray.material || "Filament").trim();
+  const safeHex = sanitizeHexColor(tray.color_hex);
+  const colorName = String(tray.color_name || "").trim();
+  let colorPart = "";
+  if (colorName && safeHex) colorPart = ` — ${colorName} (${safeHex})`;
+  else if (colorName) colorPart = ` — ${colorName}`;
+  else if (safeHex) colorPart = ` — ${safeHex}`;
+  const remain = Number(tray.remain_pct);
+  const remainPart = (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(remain) && remain >= 0)
+    ? ` · ${Math.max(0, Math.min(100, Math.round(remain)))}%`
+    : "";
+  const activePart = tray.is_active ? " [Active]" : "";
+  return `${dot} ${slot} · ${name}${colorPart}${remainPart}${activePart}`;
+}
+
+export function mapTrayMaterialToStudioMaterial(rawMaterial) {
+  const s = String(rawMaterial || "").trim().toUpperCase();
+  if (!s) return "PETG";
+  if (s.includes("PETG-CF") || s.includes("PETG CF")) return "PETG-CF";
+  if (s.includes("PETG")) return "PETG";
+  if (s.includes("PLA")) return "PLA";
+  if (s.includes("ASA")) return "ASA";
+  if (s.includes("TPU") || s.includes("TPE")) return "TPU";
+  return "PETG";
+}
+
+export function resolveStage1FilamentChoice(value, syncedFilaments = []) {
+  const raw = String(value || "").trim();
+  const list = Array.isArray(syncedFilaments) ? syncedFilaments : [];
+  const tray = raw ? list.find((t) => t && t.slot_key === raw) || null : null;
+  if (tray) {
+    const slot = String(tray.slot_label || tray.slot_key || "").trim();
+    const name = String(tray.filament_name || tray.material || "Filament").trim();
+    const colorName = String(tray.color_name || "").trim();
+    const summaryLabel = `${slot ? `${slot} · ` : ""}${name}${colorName ? ` (${colorName})` : ""}`;
+    return {
+      material: mapTrayMaterialToStudioMaterial(tray.material || tray.filament_name),
+      filamentSlot: String(tray.slot_key || ""),
+      tray,
+      summaryLabel,
+    };
+  }
+  const mat = STANDARD_FILAMENT_OPTIONS.includes(raw) ? raw : "PETG";
+  return {
+    material: mat,
+    filamentSlot: "",
+    tray: null,
+    summaryLabel: mat,
+  };
+}
+
 export function scanQualityOptions(manualArm) {
   return manualArm ? MANUAL_ARM_SHOTS : SCAN_RECIPES;
 }
@@ -156,6 +241,95 @@ export function createSetupPanel({
     return scanQualityOptions(sel?.dataset.kind === "manual").find((o) => o.value === sel?.value) || null;
   }
 
+  function getSyncedPrinterFilaments() {
+    const pf = getState().printerFilaments;
+    return {
+      printerName: String(pf?.printerName || "").trim(),
+      filaments: Array.isArray(pf?.filaments) ? pf.filaments.filter((t) => t && t.slot_key) : [],
+    };
+  }
+
+  function fillFilamentOptions() {
+    const sel = $("s1FilamentSelect");
+    if (!sel) return;
+    const { printerName, filaments } = getSyncedPrinterFilaments();
+    const sig = `${printerName}|${filaments.map((t) => [
+      t.slot_key,
+      t.filament_name || t.material || "",
+      t.color_hex || "",
+      t.color_name || "",
+      t.remain_pct ?? "",
+      t.is_active ? 1 : 0,
+    ].join(":")).join("|")}`;
+    if (sel.dataset.filSig === sig) return;
+    const prevVal = sel.value;
+    sel.dataset.filSig = sig;
+    if (filaments.length > 0) {
+      const syncedGroup = doc.createElement("optgroup");
+      syncedGroup.label = printerName ? `Synced · ${printerName}` : "Synced Printer Filaments";
+      for (const tray of filaments) {
+        const opt = doc.createElement("option");
+        opt.value = String(tray.slot_key);
+        opt.textContent = formatStage1FilamentOption(tray);
+        syncedGroup.appendChild(opt);
+      }
+      const stdGroup = doc.createElement("optgroup");
+      stdGroup.label = "Standard Materials";
+      for (const mat of STANDARD_FILAMENT_OPTIONS) {
+        const opt = doc.createElement("option");
+        opt.value = mat;
+        opt.textContent = mat;
+        stdGroup.appendChild(opt);
+      }
+      sel.replaceChildren(syncedGroup, stdGroup);
+    } else {
+      sel.replaceChildren(...STANDARD_FILAMENT_OPTIONS.map((mat) => {
+        const opt = doc.createElement("option");
+        opt.value = mat;
+        opt.textContent = mat;
+        return opt;
+      }));
+    }
+    if (prevVal && Array.from(sel.options).some((o) => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  }
+
+  function renderFilamentColorPreview() {
+    const box = $("s1FilamentColorPreview");
+    const sel = $("s1FilamentSelect");
+    if (!box || !sel) return;
+    const { filaments } = getSyncedPrinterFilaments();
+    const choice = resolveStage1FilamentChoice(sel.value, filaments);
+    if (!choice.tray) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const tray = choice.tray;
+    const safeHex = sanitizeHexColor(tray.color_hex);
+    const dot = doc.createElement("span");
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid rgba(255,255,255,0.45);background-color:${safeHex || "#64748b"};flex-shrink:0;`;
+
+    const parts = [];
+    if (tray.unit_label && tray.slot_label) parts.push(`${tray.unit_label} · ${tray.slot_label}`);
+    else if (tray.slot_label) parts.push(String(tray.slot_label));
+    parts.push(String(tray.filament_name || tray.material || "Filament"));
+    const colorName = String(tray.color_name || "").trim();
+    if (colorName && safeHex) parts.push(`${colorName} (${safeHex})`);
+    else if (colorName) parts.push(colorName);
+    else if (safeHex) parts.push(safeHex);
+    const remain = Number(tray.remain_pct);
+    if (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(remain) && remain >= 0) {
+      parts.push(`${Math.max(0, Math.min(100, Math.round(remain)))}%`);
+    }
+    const textEl = doc.createElement("span");
+    textEl.textContent = parts.join(" · ");
+    box.replaceChildren(dot, textEl);
+    box.hidden = false;
+  }
+
   function readOriginals() {
     const s = session();
     const sid = s?.id || null;
@@ -170,7 +344,14 @@ export function createSetupPanel({
       if (scale && MAT_PRESETS.includes(scale.value)) setValue(scale, s?.mat_preset || "standard");
     }
     setValue($("s1SurfaceSelect"), $("surfaceModeSelect")?.value || "standard");
-    setValue($("s1FilamentSelect"), $("cadMaterial")?.value || "PETG");
+    fillFilamentOptions();
+    const apSlot = String(s?.auto_pipeline?.filament_slot || "").trim();
+    const filSel = $("s1FilamentSelect");
+    if (apSlot && filSel && Array.from(filSel.options).some((o) => o.value === apSlot)) {
+      setValue(filSel, apSlot);
+    } else {
+      setValue(filSel, $("cadMaterial")?.value || "PETG");
+    }
     setValue($("s1ScanQuality"), $($("s1ScanQuality")?.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "high");
     pressGoal(callbacks.getGoal?.() || "exact_replica");
     if ($("s1DualPass")) $("s1DualPass").checked = Boolean(callbacks.isDualPass?.());
@@ -193,7 +374,9 @@ export function createSetupPanel({
   function sync() {
     if (!doc || !$("stage1Panel")) return;
     fillQualityOptions();
+    fillFilamentOptions();
     if (!draft) readOriginals();
+    renderFilamentColorPreview();
     const state = getState();
     const s = session();
     const ap = autopilotState();
@@ -216,12 +399,13 @@ export function createSetupPanel({
     $("s1PartName").placeholder = !draft && empty ? (s?.name || UNTITLED_NAME) : "e.g. Clamp Bracket v2";
 
     const armed = Boolean(state.activeVision?.session_armed || s?.active_vision_armed);
+    const filChoice = resolveStage1FilamentChoice($("s1FilamentSelect")?.value, getSyncedPrinterFilaments().filaments);
     const chips = open ? [] : summarizeSetup({
       name: s?.name,
       quality: currentQuality()?.short,
       dualPass: $("s1DualPass")?.checked,
       surface: $("s1SurfaceSelect")?.value,
-      filament: $("s1FilamentSelect")?.value,
+      filament: filChoice.summaryLabel,
       goal: pressedGoal(),
       notes: $("s1AgentNotes")?.value,
       autopilot: ap.enabled,
@@ -338,11 +522,13 @@ export function createSetupPanel({
     const scale = $("s1ScaleSelect").value;
     const dualPass = $("s1DualPass").checked;
     const manual = $("s1ScanQuality").dataset.kind === "manual";
+    const filChoice = resolveStage1FilamentChoice($("s1FilamentSelect").value, getSyncedPrinterFilaments().filaments);
     const values = {
       name,
       matPreset: MAT_PRESETS.includes(scale) ? scale : "standard",
       surfaceMode: $("s1SurfaceSelect").value || "standard",
-      filament: $("s1FilamentSelect").value || "PETG",
+      filament: filChoice.material,
+      filamentSlot: filChoice.filamentSlot,
       goal: pressedGoal(),
       notes: $("s1AgentNotes").value.trim(),
       scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",
@@ -421,7 +607,15 @@ export function createSetupPanel({
       if (MAT_PRESETS.includes(e.target.value)) saveSoon({ mat_preset: e.target.value });
     });
     on("s1SurfaceSelect", "change", (e) => { if (!draft) { drive("surfaceModeSelect", e.target.value); saveSoon(); } });
-    on("s1FilamentSelect", "change", (e) => { if (!draft) { drive("cadMaterial", e.target.value); saveSoon(); } });
+    on("s1FilamentSelect", "change", (e) => {
+      const choice = resolveStage1FilamentChoice(e.target.value, getSyncedPrinterFilaments().filaments);
+      if (!draft) {
+        drive("cadMaterial", choice.material);
+        saveSoon({ material: choice.material, filament_slot: choice.filamentSlot });
+      }
+      renderFilamentColorPreview();
+      sync();
+    });
     on("s1PrinterSelect", "change", (e) => drive("printerSelect", e.target.value));
     on("s1ScanQuality", "change", (e) => {
       if (!draft) {

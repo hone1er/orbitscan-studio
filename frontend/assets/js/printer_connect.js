@@ -172,8 +172,10 @@ export function createPrinterConnectController({
   showToastFn = () => {},
   getCurrentSessionId = () => "",
   getActivePrinterProfileId = () => "bambu_h2d_h2c",
+  getCurrentSessionFilamentSlot = () => "",
   onOpenPrintersDrawer = () => {},
   onFilamentsSynced = () => {},
+  onConnectionsChanged = () => {},
 } = {}) {
   let connections = [];
   let defaultConnectionId = "";
@@ -185,6 +187,7 @@ export function createPrinterConnectController({
   let busy = false;
   let stage3SelectedFilamentSlot = "printer_default";
   let lastActiveConnId = "";
+  let lastStage3SessionId = "";
   let drawerSelectedFilamentSlot = "";
   let lastDrawerEditId = "";
 
@@ -246,6 +249,7 @@ export function createPrinterConnectController({
       renderDrawer();
       renderStage3AndStage1();
       try {
+        onConnectionsChanged(data);
         onFilamentsSynced(data);
       } catch (_) {}
       return data;
@@ -288,6 +292,7 @@ export function createPrinterConnectController({
       renderDrawer();
       renderStage3AndStage1();
       try {
+        onConnectionsChanged(data);
         onFilamentsSynced(data);
       } catch (_) {}
     } finally {
@@ -552,6 +557,9 @@ export function createPrinterConnectController({
           editingId = data.connection?.id || "";
           showToastFn("Printer saved", `${payload.name} stored securely (0600).`, "ok");
           renderDrawer();
+          try {
+            onConnectionsChanged(data);
+          } catch (_) {}
           await refreshDispatchStatus();
         } finally {
           busy = false;
@@ -588,6 +596,7 @@ export function createPrinterConnectController({
           renderStage3AndStage1();
           if (Array.isArray(data.connection?.synced_filaments) && data.connection.synced_filaments.length > 0) {
             try {
+              onConnectionsChanged(data);
               onFilamentsSynced(data);
             } catch (_) {}
           }
@@ -688,6 +697,9 @@ export function createPrinterConnectController({
           editingId = connections[0]?.id || "";
           showToastFn("Printer removed", editing.name, "ok");
           renderDrawer();
+          try {
+            onConnectionsChanged(data);
+          } catch (_) {}
           await refreshDispatchStatus();
         } finally {
           busy = false;
@@ -787,9 +799,15 @@ export function createPrinterConnectController({
   function renderStage3AndStage1() {
     const conn = dispatchState?.connection || activeConnection();
     const activeId = conn?.id || "";
-    if (activeId !== lastActiveConnId) {
+    const curSid = String(getCurrentSessionId() || "");
+    if (activeId !== lastActiveConnId || curSid !== lastStage3SessionId) {
       lastActiveConnId = activeId;
-      stage3SelectedFilamentSlot = "printer_default";
+      lastStage3SessionId = curSid;
+      const projectSlot = String(getCurrentSessionFilamentSlot() || "").trim();
+      const trays = Array.isArray(conn?.synced_filaments) ? conn.synced_filaments : [];
+      stage3SelectedFilamentSlot = (projectSlot && trays.some((t) => t.slot_key === projectSlot))
+        ? projectSlot
+        : "printer_default";
     }
     const arm = dispatchState?.auto_print_arm || { armed: false };
     const gates = summarizeGateChecklist(dispatchState?.gates);
@@ -975,6 +993,9 @@ export function createPrinterConnectController({
       if (!editingId && connections.length > 0) editingId = defaultConnectionId || connections[0].id;
       renderDrawer();
       renderStage3AndStage1();
+      try {
+        onConnectionsChanged({ connections, default_connection_id: defaultConnectionId });
+      } catch (_) {}
     } catch (_) {}
   }
 
@@ -1004,6 +1025,6 @@ export function createPrinterConnectController({
     refreshConnections,
     refreshDispatchStatus,
     handleDispatchEvent,
-    getState: () => ({ connections, defaultConnectionId, dispatchState, hasForm: Boolean(formRefs) }),
+    getState: () => ({ connections, defaultConnectionId, activeConnection: activeConnection(), dispatchState, hasForm: Boolean(formRefs) }),
   };
 }

@@ -2193,8 +2193,11 @@ async def dispatch_session_to_printer(
             _update_session_dispatch_state(sdir, last_dispatch=record, clear_arm=True)
         return record
 
-    session_material = str((job or {}).get("material") or (session_data.get("auto_pipeline") or {}).get("material") or "PETG")
-    fil_sel = resolve_filament_selection(conn, slot_key=filament_slot, material=session_material)
+    auto_pl = session_data.get("auto_pipeline") if isinstance(session_data.get("auto_pipeline"), dict) else {}
+    session_material = str((job or {}).get("material") or auto_pl.get("material") or "PETG")
+    req_slot = str(filament_slot or "").strip()
+    eff_slot_key = req_slot if (req_slot and req_slot != "printer_default") else str(auto_pl.get("filament_slot") or "").strip() or None
+    fil_sel = resolve_filament_selection(conn, slot_key=eff_slot_key, material=session_material)
     eff_conn = dict(conn)
     eff_conn["use_ams"] = bool(fil_sel["use_ams"])
     eff_conn["ams_slot"] = int(fil_sel["ams_slot"])
