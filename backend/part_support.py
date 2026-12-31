@@ -82,6 +82,7 @@ class _Skin:
     p_center: np.ndarray
     p_lab: np.ndarray
     p_side: np.ndarray  # UP, SIDE or DOWN
+    p_up: np.ndarray  # 1.0 faces straight up, -1.0 straight down
     border: csr_matrix  # length of the shared border between patches
     seam: csr_matrix  # the same, shorter where the surface folds inwards (likely contact line)
 
@@ -148,7 +149,7 @@ def _build_skin(verts: np.ndarray, faces: np.ndarray, lab: np.ndarray, zone: np.
     p_side[patch] = side
     return _Skin(
         verts, faces, center, normal, area, lab, patch_of, (a, b, length, inward), e, p_area, mean(center[idx]), mean(lab[idx]), p_side,
-        graph(length + 1e-6), graph(length * np.where(inward, FOLD, 1.0) + 1e-6),
+        mean(normal[idx, 2:])[:, 0], graph(length + 1e-6), graph(length * np.where(inward, FOLD, 1.0) + 1e-6),
     )
 
 
@@ -168,7 +169,7 @@ def _largest_region(skin: _Skin, members: np.ndarray) -> np.ndarray:
     return region == int(np.argmax(np.bincount(region[region >= 0], skin.p_area[region >= 0])))
 
 
-def _distance_to(lab: np.ndarray, centers: np.ndarray) -> np.ndarray:
+def _distance_to(lab: np.ndarray, centers: np.ndarray, *, brighter: float = SHADE_WEIGHT) -> np.ndarray:
     """Color distance to the nearest center. More or less light on the same material counts only a little."""
     out = np.full(len(lab), np.inf)
     for center in centers:
@@ -176,7 +177,8 @@ def _distance_to(lab: np.ndarray, centers: np.ndarray) -> np.ndarray:
         ray = ray / np.linalg.norm(ray)
         off = lab - center
         along = off @ ray
-        out = np.minimum(out, np.maximum((off**2).sum(axis=1) - along**2, 0.0) + (SHADE_WEIGHT * along) ** 2)
+        weight = np.where(along > 0.0, brighter, SHADE_WEIGHT)
+        out = np.minimum(out, np.maximum((off**2).sum(axis=1) - along**2, 0.0) + (weight * along) ** 2)
     return np.sqrt(out)
 
 
@@ -451,9 +453,9 @@ def _is_plain_shape(skin: _Skin, under: np.ndarray, top: float) -> bool:
     return bool(upright > 0.9 and _footprint_overlap(skin, lower, upper) > 0.85)
 
 
-def _describe(skin: _Skin, under: np.ndarray, lab: np.ndarray) -> Dict[str, Any]:
+def _describe(skin: _Skin, under: np.ndarray, foot: np.ndarray, lab: np.ndarray) -> Dict[str, Any]:
     pts = skin.p_center[under]
-    size = pts.max(axis=0) - pts.min(axis=0) + PATCH_MM / 2.0
+    size = np.ptp(skin.p_center[foot], axis=0) + PATCH_MM / 2.0  # an invented slope would make the upper end look wider
     lab8 = np.clip(np.round([[lab[0] * 2.55, lab[1] + 128.0, lab[2] + 128.0]]), 0, 255).astype(np.uint8)
     rgb = cv2.cvtColor(lab8.reshape(1, 1, 3), cv2.COLOR_LAB2RGB).reshape(3)
     return {
@@ -535,7 +537,7 @@ def _find_sheet(skin: _Skin, on_platter: np.ndarray, platter: np.ndarray) -> Und
     clues = {"same_color_as_part": round(float(alike), 3), "sharp_edge": round(sharp, 2), "part_on_it": round(share, 2)}
     if alike > 0.15 or sharp < 0.6 or share < 0.6:
         return _none("flat area does not look like a sheet under the part", clues)
-    info = {**_describe(skin, sheet, lab), "clues": clues}
+    info = {**_describe(skin, sheet, sheet, lab), "clues": clues}
     level = float(_median(z[sheet][:, None], area[sheet])[0])
     info["height_mm"] = round(max(level, 0.0), 1)
     faces_under &= skin.center[:, 2] < top + 2.0
@@ -558,12 +560,38 @@ class _Contact:
     level_share: float
 
 
+def _made_up_slope(skin: _Skin, body: np.ndarray, under: np.ndarray) -> np.ndarray:
+    """Patches that hang between the support and the part in a color that the part does not have.
+
+    A scan closes the gap under an overhanging part with a slope that does not exist. Its color is a mix of all
+    that the cameras saw behind it. A real lower side is never lighter than the walls: no light reaches it.
+    """
+    rest, slope = body & ~under, np.zeros(len(body), dtype=bool)
+    hangs = rest & (skin.p_up < -0.25)
+    walls = rest & ~hangs
+    if skin.p_area[walls].sum() < 100.0:
+        return slope
+    colors = _material(skin.p_lab[walls], skin.p_area[walls], skin.p_side[walls], 4)[1]
+    region, pairs = _regions(skin, hangs), skin.border.tocoo()
+    for number in np.unique(region[pairs.col[under[pairs.row] & hangs[pairs.col]]]):
+        ids = np.flatnonzero(region == number)
+        off = _distance_to(skin.p_lab[ids], colors, brighter=1.0)
+        if _median(off[:, None], skin.p_area[ids])[0] > SAME_COLOR:
+            slope[ids] = True
+    return slope
+
+
 def _find_contact(skin: _Skin, body: np.ndarray, seed_under: np.ndarray, seed_part: np.ndarray) -> Optional[_Contact]:
     split = _split(skin, body, seed_under, seed_part)
     if split is None:
         return None
     under, faces_under = split
-    on_body, slope = _faces_of(skin, body), np.zeros(len(body), dtype=bool)
+    on_body, slope = _faces_of(skin, body), _made_up_slope(skin, body, under)
+    if slope.any():
+        under = under | slope
+        side = np.where(slope, SIDE, skin.p_side)  # lower sides are compared with the colors of the walls
+        models = tuple(_material(skin.p_lab[k], skin.p_area[k], side[k], 4) for k in (under, body & ~under))
+        faces_under = _sharpen(skin, under, body, models)
 
     def measure() -> Optional[_Contact]:
         rest = on_body & ~faces_under
@@ -580,7 +608,7 @@ def _find_contact(skin: _Skin, body: np.ndarray, seed_under: np.ndarray, seed_pa
     low = on_body & ~faces_under & (skin.center[:, 2] < contact.level - 1.5)
     facing, weight = skin.normal[low, 2], skin.area[low]
     if weight.sum() > 0 and weight[facing < -0.2].sum() > 0.9 * weight.sum() and weight[facing > 0.2].sum() < 0.03 * weight.sum():
-        slope = body & ~under & (skin.p_center[:, 2] < contact.level - 1.0) & (skin.p_side != UP)
+        slope = slope | (body & ~under & (skin.p_center[:, 2] < contact.level - 1.0) & (skin.p_side != UP))
         under, faces_under = under | slope, faces_under | low
         contact = measure()
     return contact
@@ -669,7 +697,7 @@ def _find_stand(skin: _Skin, on_platter: np.ndarray) -> UnderPart:
     lab = _median(skin.p_lab[own], area[own])
     return UnderPart(
         faces_under, faces_part, "stand", bool(sure), _lower_edge(skin, faces_under, faces_part, level) if flat else None,
-        {**_describe(skin, under, lab), "clues": clues},
+        {**_describe(skin, under, foot, lab), "clues": clues},
     )
 
 
