@@ -78,7 +78,10 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
                                                 orbitscan::SweepPlan* planOut = nullptr);
 orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest& req);
 void stopLedSequenceAndLedsOff();
-void startScanAtRig(uint32_t pressMs);  // Asks OrbitScan Studio to start a scan
+void startScanAtRig(uint32_t pressMs);  // Asks OrbitScan Studio to start a scan, or to go on with the next ring
 void stopAtRig(uint32_t pressMs);       // Stops the motors at once, and tells OrbitScan Studio
+uint32_t askForPairingCode();           // Asks OrbitScan Studio, and returns the number of this request
+void withdrawRequest(uint32_t number);  // Studio has not seen it yet, and it is not needed any more
+bool studioIsKnown();                   // OrbitScan Studio has connected to this rig before
 void emergencyStopImmediate();          // Everything stays where it is, and nothing starts again by itself
 void zeroTurntablePosition();

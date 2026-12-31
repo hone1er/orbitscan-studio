@@ -3,7 +3,7 @@
 struct Servo {
   void setPeriodHertz(int) {}
   void attach(int, int, int) {}
-  void detach() {}
+  void detach();
   void writeMicroseconds(int us);
 };
 struct ESP32PWM {

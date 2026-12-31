@@ -2,8 +2,8 @@
 /**
  * Privacy mode of the rig's displays (pure C++, zero Arduino dependencies).
  *
- * With privacy mode on, the displays leave out the Wi-Fi name, the address, the setup password and the name of
- * the rig, so the rig can be filmed or stand in a shared room. Two quick presses show them for a short time.
+ * With privacy mode on, the displays leave out the Wi-Fi name, the address and the name of the rig, so the rig can be
+ * filmed or stand in a shared room. They are shown for a short time when someone asks for them at the rig.
  */
 
 #pragma once

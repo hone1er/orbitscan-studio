@@ -7,13 +7,21 @@ How a real screen draws the page is tested in the OrbitScan Screens library: htt
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+from backend.rig_pairing import seal_for_rig
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / "firmware" / "esp32_orbitscan_rig"
@@ -56,9 +64,9 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
         pytest.skip("C++ host compiler unavailable")
     library = screens_library / "src"
     sources = [*PRETEND_RIG.glob("*.cpp"), library / "screens.cpp", library / "screen_page.cpp"]
-    ours = ("main", "motion_controller", "sweep_controller", "lcd_ui", "knob", "rig_menu", "display_privacy", "safety_interlocks")
+    ours = ("main", "motion_controller", "sweep_controller", "lcd_ui", "knob", "rig_home", "rig_menu", "code_page", "display_privacy", "safety_interlocks")
     sources += [SRC_DIR / f"{name}.cpp" for name in ours]
-    flags = ["-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-DORBITSCAN_NATIVE_TEST=1", '-DORBITSCAN_FW_VERSION="0.3.0"', "-DORBITSCAN_FW_VERSION_CODE=300U"]
+    flags = ["-std=gnu++17", "-O1", "-Wall", "-Wextra", "-Werror", "-DORBITSCAN_NATIVE_TEST=1", '-DORBITSCAN_FW_VERSION="0.3.0"', "-DORBITSCAN_FW_VERSION_CODE=300U"]
     includes = [f"-I{path}" for path in (PRETEND_RIG / "stubs", SRC_DIR, library)]
     binary = tmp_path_factory.mktemp("displays") / "displays"
     built = subprocess.run([compiler, *flags, *includes, *map(str, sources), "-o", str(binary)], capture_output=True, text=True)
@@ -66,22 +74,62 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
     return binary
 
 
-SCENARIOS = ("privacy", "page", "choice", "small motor", "menu", "settings", "presses", "motors", "stop", "servo", "menu limits", "anything")
+def _answer(question: str) -> str:
+    """The rig decrypts what Studio has sealed. The cryptography is the real thing, and so is Studio's part."""
+    what, *rest = question.split()
+    if what == "studio":
+        request, rig_key, link = rest
+        return " ".join(seal_for_rig(link, rig_key, int(request)))
+    given = [bytes.fromhex(text) for text in rest]
+    if what == "public":
+        return X25519PrivateKey.from_private_bytes(given[0]).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+    if what == "sha256":
+        return hashlib.sha256(given[0]).hexdigest()
+    try:
+        if what == "shared":
+            return X25519PrivateKey.from_private_bytes(given[0]).exchange(X25519PublicKey.from_public_bytes(given[1])).hex()
+        assert what == "open", question
+        return ChaCha20Poly1305(given[0]).decrypt(given[1], given[2], None).hex()
+    except (InvalidTag, ValueError):
+        return "no"
+
+
+def play(displays: Path, scenario: str) -> tuple[bool, str]:
+    """Whether the scenario went well, and what the pretend rig says about it."""
+    with subprocess.Popen([str(displays), scenario], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1) as rig:
+        limit = threading.Timer(120, rig.kill)
+        limit.start()
+        for line in rig.stdout:
+            if line.strip() == "ok":
+                break
+            rig.stdin.write(_answer(line) + "\n")
+        said = rig.stderr.read()
+        limit.cancel()
+    return rig.returncode == 0, said
+
+
+SCENARIOS = ("privacy", "small display", "page", "choice", "small motor", "home", "menu", "settings", "presses", "motors", "stop", "servo",
+             "menu limits", "code", "anything")
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_displays(displays: Path, scenario: str) -> None:
-    result = subprocess.run([str(displays), scenario], capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr
+    went_well, said = play(displays, scenario)
+    assert went_well, said
 
 
-def test_studio_stops_the_rig_as_in_the_scenarios() -> None:
-    """studioStops() in tests/rig_screen/pretend_rig.cpp takes the place of the network code."""
+def test_the_network_code_does_the_same_as_in_the_scenarios() -> None:
+    """tests/rig_screen/pretend_rig.cpp takes its place there."""
     http_api = (SRC_DIR / "http_api.cpp").read_text(encoding="utf-8")
-    stop = http_api.split("static void handleStop() {", 1)[1].split("sendCorsHeaders", 1)[0]
-    pretend = (PRETEND_RIG / "pretend_rig.cpp").read_text(encoding="utf-8").split("void studioStops() {", 1)[1].split("\n}\n", 1)[0]
-    calls = re.findall(r"^ +(\w.*;)$", stop, re.MULTILINE)
-    assert calls and calls == re.findall(r"^ +(\w.*;)$", pretend, re.MULTILINE)
+    pretend = (PRETEND_RIG / "pretend_rig.cpp").read_text(encoding="utf-8")
+
+    def lines_of(source: str, start: str, end: str) -> list[str]:
+        return re.findall(r"^ +(\w.*;)$", source.split(start, 1)[1].split(end, 1)[0], re.MULTILINE)
+
+    stops = lines_of(http_api, "static void handleStop() {", "sendCorsHeaders")
+    assert stops and stops == lines_of(pretend, "void studioStops() {", "\n}\n")
+    restarts = lines_of(pretend, "void httpApiRestart(bool) {", "\n}\n")
+    assert restarts and restarts == lines_of(http_api, "void httpApiRestart(bool intoSetup) {", "\n}\n")[:1]
 
 
 def _config_pins() -> dict[str, int]:
@@ -107,11 +155,11 @@ def test_screen_pins_are_free_on_a_nema_17_build() -> None:
     assert motor_setup.index("lcdStopScreen();") < pins_set < motor_setup.index("lcdStartScreen(g_motorType == 1);")
 
 
-def test_the_knob_is_served_while_a_motor_moves_but_the_displays_are_not() -> None:
-    """Turns that the screen cannot answer would otherwise count when the motor stops (tests/rig_screen/menu.cpp)."""
+def test_the_displays_wait_while_a_motor_moves_but_the_stop_button_does_not() -> None:
     main = (SRC_DIR / "main.cpp").read_text(encoding="utf-8")
     loop = main.split("void loop() {", 1)[1]
-    assert loop.index("knobService();") < loop.index("if (!motionActive) {") < loop.index("lcdService(")
+    order = [loop.index(call) for call in ("updateButton();", "if (!motionActive) {", "knobService();", "lcdService(")]
+    assert order == sorted(order)
 
 
 def test_only_the_display_code_draws() -> None:

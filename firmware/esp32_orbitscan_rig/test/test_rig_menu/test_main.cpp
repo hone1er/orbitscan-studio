@@ -59,7 +59,7 @@ static void test_every_line_can_be_reached_and_left() {
   menu.open(0);
   std::set<int> seen;
   visit(menu, seen);
-  TEST_ASSERT_EQUAL_INT(MENU_SOFTWARE - MENU_SCAN + 1, static_cast<int>(seen.size()));
+  TEST_ASSERT_EQUAL_INT(MENU_RESTART - MENU_PHOTOS + 1, static_cast<int>(seen.size()));
 }
 
 static void test_opening_and_closing() {
@@ -69,7 +69,7 @@ static void test_opening_and_closing() {
   TEST_ASSERT_EQUAL_INT(MENU_NONE, menu.turn(1, 0));
   TEST_ASSERT_FALSE(menu.isOpen());
   menu.open(0);
-  TEST_ASSERT_TRUE(showing(menu, "Menu") && on(menu, "Scan"));
+  TEST_ASSERT_TRUE(showing(menu, "Menu") && on(menu, "Photos"));
   choose(menu, "Close");
   TEST_ASSERT_FALSE(menu.isOpen());
 
@@ -79,7 +79,7 @@ static void test_opening_and_closing() {
   choose(menu, "Brightness");
   menu.close();
   menu.open(0);
-  TEST_ASSERT_TRUE(showing(menu, "Menu") && on(menu, "Scan") && !menu.setting());
+  TEST_ASSERT_TRUE(showing(menu, "Menu") && on(menu, "Photos") && !menu.setting());
 }
 
 static void test_turning_stops_at_the_ends() {
@@ -88,9 +88,9 @@ static void test_turning_stops_at_the_ends() {
   menu.turn(-5, 0);
   TEST_ASSERT_TRUE(on(menu, "Close"));
   menu.turn(100, 0);
-  TEST_ASSERT_TRUE(on(menu, "About"));
-  menu.turn(-1, 0);
   TEST_ASSERT_TRUE(on(menu, "Rig"));
+  menu.turn(-1, 0);
+  TEST_ASSERT_TRUE(on(menu, "Screen"));
 }
 
 static void test_a_value_is_changed_by_turning() {
@@ -113,31 +113,30 @@ static void test_things_that_happen_at_once() {
   menu.open(0);
   TEST_ASSERT_EQUAL_INT(MENU_LIGHT, choose(menu, "Light"));
   TEST_ASSERT_EQUAL_INT(MENU_LIGHT, menu.press(0));  // The menu stays where it is
-  choose(menu, "Scan");
-  TEST_ASSERT_EQUAL_INT(MENU_START_SCAN, menu.press(0));
+  TEST_ASSERT_EQUAL_INT(MENU_PAIR_PHONE, choose(menu, "Pair phone"));
 }
 
 static void test_a_question_needs_a_yes() {
-  struct Question { const char* label; MenuItem item; };
-  for (Question q : {Question{"Reverse arm", MENU_REVERSE_ARM}, Question{"Wi-Fi setup", MENU_WIFI_SETUP},
-                     Question{"Restart", MENU_RESTART}}) {
+  struct Question { const char* list; const char* label; MenuItem item; };
+  for (Question q : {Question{"Move", "Reverse arm", MENU_REVERSE_ARM}, Question{"Rig", "Wi-Fi setup", MENU_WIFI_SETUP},
+                     Question{"Rig", "Restart", MENU_RESTART}}) {
     RigMenu menu;
     menu.open(0);
-    choose(menu, "Rig");
+    choose(menu, q.list);
     TEST_ASSERT_EQUAL_INT(MENU_NONE, choose(menu, q.label));
     TEST_ASSERT_TRUE(menu.asking() && showing(menu, q.label) && on(menu, "No"));
 
     // Pressing again without turning says no, however often
     TEST_ASSERT_EQUAL_INT(MENU_NONE, menu.press(0));
-    TEST_ASSERT_TRUE(!menu.asking() && showing(menu, "Rig") && on(menu, q.label));
+    TEST_ASSERT_TRUE(!menu.asking() && showing(menu, q.list) && on(menu, q.label));
     for (int i = 0; i < 10; i++) TEST_ASSERT_EQUAL_INT(MENU_NONE, menu.press(0));
 
-    TEST_ASSERT_TRUE(showing(menu, "Rig"));
+    TEST_ASSERT_TRUE(showing(menu, q.list));
     menu.press(0);
     menu.turn(1, 0);
     TEST_ASSERT_TRUE(on(menu, "Yes"));
     TEST_ASSERT_EQUAL_INT(q.item, menu.press(0));
-    TEST_ASSERT_TRUE(showing(menu, "Rig") && on(menu, q.label));
+    TEST_ASSERT_TRUE(showing(menu, q.list) && on(menu, q.label));
   }
 }
 
@@ -161,16 +160,18 @@ static void test_what_the_rig_does_not_have_is_left_out() {
   RigMenu menu;
   menu.leaveOut(MENU_REVERSE_ARM, true);
   menu.open(0);
-  choose(menu, "Rig");
-  TEST_ASSERT_EQUAL_INT(3, menu.count());
-  TEST_ASSERT_TRUE(on(menu, "Wi-Fi setup"));
+  choose(menu, "Move");
+  TEST_ASSERT_EQUAL_INT(4, menu.count());
+  menu.turn(100, 0);
+  TEST_ASSERT_TRUE(on(menu, "Go to start"));
   menu.leaveOut(MENU_REVERSE_ARM, true);  // No change
   TEST_ASSERT_TRUE(menu.isOpen());
   menu.leaveOut(MENU_REVERSE_ARM, false);  // Now a press could hit another line than the one on the screen
   TEST_ASSERT_FALSE(menu.isOpen());
   menu.open(0);
-  choose(menu, "Rig");
-  TEST_ASSERT_TRUE(on(menu, "Reverse arm") && menu.count() == 4);
+  choose(menu, "Move");
+  menu.turn(100, 0);
+  TEST_ASSERT_TRUE(on(menu, "Reverse arm") && menu.count() == 5);
 }
 
 int main() {

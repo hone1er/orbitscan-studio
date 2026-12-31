@@ -238,7 +238,7 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
   if (!check.allowed) {
     return check;
   }
-  lcdPrepareForMotion();
+  lcdPrepareForMotion("Turntable Move", "Continuous");
 
   g_sweep = orbitscan::SweepRuntimeState{};
   g_sweep.plan = plan;
@@ -463,11 +463,8 @@ void startElevationHoming() {
     startArmMove(ARM_PARK_DEG);
     return;
   }
-  lcdPrepareForMotion();
+  lcdPrepareForMotion("Homing Arm...", "Seeking 15 deg");
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
-  if (!isMotionActive() && !lcdIsOverrideActive()) {
-    lcdShowImmediate("Homing Arm...", "Seeking 15 deg");
-  }
   g_interlock.elevProbeActive = false;
   g_elevProbeStepsRemaining = 0;
   g_interlock.elevNetProbeSteps = 0;
@@ -516,12 +513,9 @@ bool startArmProbe(float deltaDeg) {
     g_interlock.armMoving = false;
     return true;
   }
-  lcdPrepareForMotion();
-  if (!isMotionActive() && !lcdIsOverrideActive()) {
-    char probeBuf[17];
-    snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
-    lcdShowImmediate("Arm Dir Probe", probeBuf);
-  }
+  char probeBuf[17];
+  snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
+  lcdPrepareForMotion("Arm Dir Probe", probeBuf);
   bool movingUp = (deltaDeg > 0.0f);
   g_elevProbeDir = movingUp ? 1 : -1;
   g_elevProbeStepsRemaining = steps;
@@ -539,7 +533,8 @@ bool startArmProbe(float deltaDeg) {
 bool startArmMove(float targetDeg, float degPerSec) {
   if (!isfinite(targetDeg)) return false;
   targetDeg = constrain(targetDeg, ARM_MIN_DEG, ARM_MAX_DEG);
-  lcdPrepareForMotion();
+  char armBuf[17];
+  snprintf(armBuf, sizeof(armBuf), "Arm %.1f deg", targetDeg);
 
   if (g_interlock.elevMode == 1) {
     // SAFETY INTERLOCK: Refuse unhomed stepper arm moves so a 3+ N·m planetary never crashes a hard stop!
@@ -555,12 +550,7 @@ bool startArmMove(float targetDeg, float degPerSec) {
       g_interlock.armMoving = false;
       return true;
     }
-    if (!isMotionActive() && !lcdIsOverrideActive() &&
-        static_cast<unsigned long>(millis() - lcdLastWriteMs()) >= LCD_MIN_UPDATE_MS) {
-      char armBuf[17];
-      snprintf(armBuf, sizeof(armBuf), "Arm %.1f deg", targetDeg);
-      lcdShowImmediate("Elevation Move", armBuf);
-    }
+    lcdPrepareForMotion("Elevation Move", armBuf);
     g_elevMoveStartSteps = g_elevCurrSteps;
     g_elevTargetSteps = tgtSteps;
     g_armStartDeg = g_armDeg;
@@ -575,8 +565,9 @@ bool startArmMove(float targetDeg, float degPerSec) {
     return true;
   }
 
-  ensureServoAttached();
   float delta = fabsf(targetDeg - g_armDeg);
+  if (delta >= 0.2f) lcdPrepareForMotion("Elevation Move", armBuf);
+  ensureServoAttached();  // Which can already make it twitch
   if (delta < 0.2f) {
     g_interlock.armMoving = false;
     return true;
@@ -624,13 +615,9 @@ void startTurntableMove(float targetDeg) {
     g_interlock.stepperMoving = false;
     return;
   }
-  lcdPrepareForMotion();
-  if (!isMotionActive() && !lcdIsOverrideActive() &&
-      static_cast<unsigned long>(millis() - lcdLastWriteMs()) >= LCD_MIN_UPDATE_MS) {
-    char ttBuf[17];
-    snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
-    lcdShowImmediate("Turntable Move", ttBuf);
-  }
+  char ttBuf[17];
+  snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
+  lcdPrepareForMotion("Turntable Move", ttBuf);
   long totalSteps = labs(tgt - g_currSteps);
   g_ttCoilHoldPending = false;
   g_moveStartSteps = g_currSteps;
@@ -970,7 +957,8 @@ static void buttonCallbackTask(void* arg) {
   vTaskDelete(nullptr);
 }
 
-static void dispatchButtonAction(const char* action, uint32_t pressMs) {
+// Tells OrbitScan Studio what was chosen at the rig. Studio also asks the rig, in case this message does not arrive.
+static uint32_t tellStudio(const char* action, uint32_t pressMs) {
   uint32_t seq = g_buttonTriggerSeq.fetch_add(1) + 1;
 
   char cbUrl[sizeof(g_shared.studioCallbackUrl)];
@@ -984,15 +972,6 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
 
   Serial.printf("[Button] Trigger #%lu: action=%s press_ms=%lu\n",
                 static_cast<unsigned long>(seq), action, static_cast<unsigned long>(pressMs));
-
-  if (strcmp(action, "abort_scan") == 0) {
-    emergencyStopImmediate();
-    triggerStatusBlink(4, 70UL);
-    lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
-  } else {
-    triggerStatusBlink(2, 110UL);
-    lcdTriggerBanner("Button Pressed", "Starting Scan...", 3000UL, !lcdOverrideHasExpiry());
-  }
 
   if (cbUrl[0] != '\0' && !httpApiIsApMode() && WiFi.status() == WL_CONNECTED) {
     JsonDocument doc;
@@ -1021,10 +1000,36 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
       }
     }
   }
+  return seq;
 }
 
-void startScanAtRig(uint32_t pressMs) { dispatchButtonAction("start_scan", pressMs); }
-void stopAtRig(uint32_t pressMs) { dispatchButtonAction("abort_scan", pressMs); }
+void startScanAtRig(uint32_t pressMs) {
+  triggerStatusBlink(2, 110UL);
+  lcdTriggerBanner("Button Pressed", "Starting Scan...", 3000UL, !lcdOverrideHasExpiry());
+  tellStudio("start_scan", pressMs);
+}
+
+void stopAtRig(uint32_t pressMs) {
+  emergencyStopImmediate();
+  triggerStatusBlink(4, 70UL);
+  lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
+  tellStudio("abort_scan", pressMs);
+}
+
+uint32_t askForPairingCode() { return tellStudio("pair_phone", 0U); }
+
+void withdrawRequest(uint32_t number) {
+  lockState();
+  if (number == g_buttonTriggerSeq.load()) g_shared.pendingAction[0] = '\0';
+  unlockState();
+}
+
+bool studioIsKnown() {
+  lockState();
+  const bool known = g_shared.studioCallbackUrl[0] != '\0';
+  unlockState();
+  return known;
+}
 
 void updateButton() {
   bool raw = digitalRead(PIN_START_BUTTON);  // HIGH = released, LOW = pressed

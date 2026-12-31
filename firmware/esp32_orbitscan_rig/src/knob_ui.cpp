@@ -5,11 +5,13 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "code_page.h"
 #include "config.h"
 #include "http_api.h"
 #include "knob.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
+#include "rig_home.h"
 #include "rig_menu.h"
 #include "safety_interlocks.h"
 
@@ -19,12 +21,22 @@ MenuSettings g_menuSettings;
 
 static KnobReader g_button(BTN_SHORT_MAX_MS, BTN_LONG_PRESS_MS, BTN_SECOND_PRESS_MS);
 static bool       g_down = false;  // The knob is pressed right now
-static struct {                    // What was there when it went down, because that is what the user pressed for
-  bool dark, menu, motion;
+static struct {                    // The press that is going on, or the last one
+  uint32_t target;                 // What was highlighted when it began, because that is what the user pressed for
+  bool counts;                     // The user could see that
+  bool stopped;                    // It has stopped everything
 } g_pressed;
 
-static RigMenu g_menu;
-static bool    g_unsaved = false;  // A setting was changed and is not in the flash yet
+static RigHome       g_home;
+static RigMenu       g_menu;
+static bool          g_settingEnds = false;  // The user has pressed while the motor was still on its way
+static bool          g_unsaved = false;      // A setting was changed and is not in the flash yet
+static uint32_t      g_target = 0;           // What a press would do, see target()
+static unsigned long g_targetMs = 0UL;       // When that last changed by itself
+
+// If the highlight has just changed by itself, the user has pressed or turned for what was there before
+static constexpr unsigned long SETTLE_MS = 500UL;
+static constexpr int PAIRING_CODE_DOTS = 45;  // On each side
 
 static constexpr pcnt_unit_t KNOB_COUNTER = PCNT_UNIT_0;
 static bool      g_knobStarted = false;
@@ -101,7 +113,7 @@ static int readClicks(unsigned long now) {
   return g_menuSettings.knobReversed ? -clicks : clicks;
 }
 
-bool knobTurns() { return g_knobStarted && g_menuSettings.knobTurns; }
+bool knobTurns() { return g_knobStarted; }
 long knobCounts() { return g_knobCounts; }
 
 // ===================== WHAT THE LINES DO =====================
@@ -143,10 +155,6 @@ static void reverseArm() {
 
 static void run(MenuItem item) {
   switch (item) {
-    case MENU_START_SCAN:
-      g_menu.close();
-      startScanAtRig(0U);
-      return;
     case MENU_GO_TO_START: goToStart(); return;
     case MENU_LIGHT: {
       const uint8_t mask = g_ledMask == 0 ? 0x0F : 0x00;
@@ -154,6 +162,10 @@ static void run(MenuItem item) {
       applyLedMask(mask);
       return;
     }
+    case MENU_PAIR_PHONE:
+      g_menu.close();
+      codePagePairPhone();
+      return;
     case MENU_PRIVACY:
       lcdSetPrivacy(!lcdPrivacy());
       g_unsaved = true;
@@ -164,43 +176,96 @@ static void run(MenuItem item) {
       return;
     case MENU_REVERSE_ARM: reverseArm(); return;
     case MENU_WIFI_SETUP:
-    case MENU_RESTART:
-      g_menu.close();
-      lcdTriggerBanner("Restarting", "One moment...", 5000UL, true);
-      httpApiRestart(item == MENU_WIFI_SETUP);
-      return;
+    case MENU_RESTART: httpApiRestart(item == MENU_WIFI_SETUP); return;
     case MENU_ADDRESS:
     case MENU_NETWORK: lcdToggleDetails(); return;
     default: return;
   }
 }
 
-// The menu closes by itself when it no longer fits what the rig is doing
-static void checkMenu(unsigned long now) {
+// ===================== WHAT IS HIGHLIGHTED =====================
+enum View : uint8_t {
+  VIEW_NONE,   // There is no screen that shows a choice, so a press starts a scan
+  VIEW_INTRO,  // The start animation of the screen
+  VIEW_HOME,
+  VIEW_MENU,
+  VIEW_CODE
+};
+
+// The knob itself is moving the table or the arm. The screen keeps showing that value, and more clicks can follow.
+static bool setsMotor() {
+  if (!g_menu.setting()) return false;
+  const MenuItem item = g_menu.line(g_menu.chosen()).item;
+  return item == MENU_TABLE || item == MENU_ARM;
+}
+
+static View view() {
+  if (lcdScreenInUse() == nullptr) return VIEW_NONE;
+  if (!lcdShowsPage()) return VIEW_INTRO;
+  if (lcdSituation().moving && !setsMotor()) return VIEW_HOME;  // With the button that stops it
+  if (codePageIsOpen()) return VIEW_CODE;
+  return g_menu.isOpen() ? VIEW_MENU : VIEW_HOME;
+}
+
+// What a press would do now, as one number to compare
+static uint32_t target() {
+  const View seen = view();
+  uint32_t what = 0;
+  bool showsDetails = false;  // Then the same press hides them, and they also hide by themselves
+  if (seen == VIEW_HOME) {
+    what = g_home.chosen();
+    showsDetails = g_home.chosen() == HOME_DETAILS;
+  } else if (seen == VIEW_MENU) {
+    const MenuItem item = g_menu.line(g_menu.chosen()).item;
+    what = g_menu.list() * 256U + item * 2U + g_menu.setting();
+    showsDetails = item == MENU_ADDRESS || item == MENU_NETWORK;
+  }
+  return seen * 65536U + what * 2U + (showsDetails && lcdHidesDetails());
+}
+
+static void usersChange() { g_target = target(); }  // The user has seen it coming
+
+// Follows what the rig is doing. Not while a motor moves, because the screen cannot follow then.
+static void look(unsigned long now) {
   g_menu.leaveOut(MENU_REVERSE_ARM, g_interlock.elevMode != 1);
+  g_menu.leaveOut(MENU_PAIR_PHONE, lcdCodeRoom() < PAIRING_CODE_DOTS);
   g_menu.closeIfForgotten(static_cast<uint32_t>(now));
-  if (!lcdMenuAllowed()) g_menu.close();
+  HomeSituation situation = lcdSituation();
+  g_home.offer(homeItemsFor(situation), static_cast<uint32_t>(now));
+  situation.moving = false;  // The menu comes back after that
+  if (!situation.isFree()) {
+    g_menu.close();
+    codePageClose();
+  }
+  const uint32_t before = g_target;
+  g_target = target();
+  if (g_target != before) g_targetMs = now;
+}
+
+static bool settled(unsigned long now) { return static_cast<unsigned long>(now - g_targetMs) >= SETTLE_MS; }
+
+// ===================== TURNING =====================
+static void turned(int clicks, unsigned long now) {
+  if (lcdWake() || !settled(now)) return;  // In the dark, turning only brings the light back
+  switch (view()) {
+    case VIEW_INTRO: lcdSkipIntro(); return;
+    case VIEW_HOME: g_home.turn(clicks, static_cast<uint32_t>(now)); break;
+    case VIEW_MENU: change(g_menu.turn(clicks, static_cast<uint32_t>(now)), clicks); break;
+    default: return;
+  }
+  usersChange();
 }
 
 void knobService() {
   const unsigned long now = millis();
-  const bool moving = isMotionActive();
-  // The screen stands still then, so only a value that is being set can wait for its clicks. Any other turn is dropped.
-  if (moving && g_menu.setting()) return;
-  const int clicks = readClicks(now);
-  if (moving) return;
-  checkMenu(now);
-
-  if (clicks != 0 && !g_down) {  // Pressing the knob may turn it a little, and must not hit the next line
-    g_unsaved = g_unsaved || !g_menuSettings.knobTurns;
-    g_menuSettings.knobTurns = true;
-    if (lcdWake()) {
-      // In the dark, turning only brings the light back
-    } else if (g_menu.isOpen()) {
-      change(g_menu.turn(clicks, static_cast<uint32_t>(now)), clicks);
-    } else if (lcdMenuAllowed()) {
-      g_menu.open(static_cast<uint32_t>(now));
-    }
+  const int clicks = readClicks(now);  // Also those from the time when a motor moved. The page has changed since, or
+  look(now);                           // the knob itself is setting where that motor goes.
+  if (g_settingEnds) {
+    g_settingEnds = false;
+    g_menu.press(static_cast<uint32_t>(now));  // Does nothing if a stop has closed it
+    usersChange();
+  } else if (clicks != 0 && !g_down) {  // Pressing the knob may turn it a little, and must not hit something else
+    turned(clicks, now);
   }
 
   if (g_unsaved && !g_menu.setting()) {  // Once a value is chosen, not at every click
@@ -211,40 +276,77 @@ void knobService() {
 
 void knobForget() {
   g_menu.close();
+  codePageClose();
   g_button.forget();
-  readClicks(millis());
 }
 
-bool menuIsOpen() { return g_menu.isOpen(); }
-void menuClose() { g_menu.close(); }
+// ===================== PRESSING =====================
+static void pressOnHome(unsigned long now) {
+  switch (g_home.chosen()) {
+    case HOME_DETAILS: lcdToggleDetails(); return;
+    case HOME_START_SCAN:
+    case HOME_NEXT_RING: startScanAtRig(g_button.heldMs()); return;
+    case HOME_SHOW_CODE: codePageJoinWifi(); return;
+    case HOME_MENU:
+      g_menu.open(static_cast<uint32_t>(now));
+      usersChange();
+      return;
+    default: return;  // "Stop" did it when the knob went down
+  }
+}
 
-static void pressOnce() {
-  if (g_pressed.dark) return;  // That only brings the light back
-  checkMenu(millis());
-  if (g_menu.isOpen() != g_pressed.menu) return;  // This was meant for something that is gone
-  if (!g_menu.isOpen()) {
-    startScanAtRig(g_button.heldMs());
+static void pressInMenu(unsigned long now) {
+  if (isMotionActive()) {
+    g_settingEnds = true;
     return;
   }
-  if (!g_menu.setting()) {  // Pressing always ends that
-    // "Go to start" would begin the homing again, with its limit, and "Reverse arm" would let go of a moving arm.
-    // Someone who presses while a motor moves may also want to stop it.
-    if (isMotionActive() || g_pressed.motion) return;
-    if (g_menu.line(g_menu.chosen()).item == MENU_ARM && !armCanMove()) return;  // The hint says what to do first
+  if (!g_menu.setting() && g_menu.line(g_menu.chosen()).item == MENU_ARM && !armCanMove()) return;  // The hint says why
+  const MenuItem item = g_menu.press(static_cast<uint32_t>(now));
+  if (!g_menu.isOpen()) g_home.choose(HOME_MENU, static_cast<uint32_t>(now));  // Back where the user came from
+  if (item == MENU_NONE) {
+    usersChange();
+  } else {
+    run(item);
   }
-  run(g_menu.press(static_cast<uint32_t>(millis())));
+}
+
+static void pressBegins(unsigned long now) {
+  const bool moving = isMotionActive();
+  if (!moving) look(now);
+  g_pressed.target = target();
+  g_pressed.counts = !lcdWake() && settled(now);  // In the dark, a press only brings the light back
+  g_pressed.stopped = view() == VIEW_HOME && (moving || (g_pressed.counts && g_home.chosen() == HOME_STOP));
+  if (g_pressed.stopped) stopAtRig(0U);  // At once, and not when the knob comes up again
+}
+
+static void pressEnds(unsigned long now) {
+  const bool moving = isMotionActive();
+  if (!moving) look(now);
+  if (!g_pressed.counts || target() != g_pressed.target) return;
+  switch (view()) {
+    case VIEW_NONE: startScanAtRig(g_button.heldMs()); return;
+    case VIEW_INTRO: lcdSkipIntro(); return;
+    case VIEW_HOME:
+      if (!moving) pressOnHome(now);
+      return;
+    case VIEW_MENU: pressInMenu(now); return;
+    case VIEW_CODE: codePageClose(); return;
+  }
 }
 
 void knobButton(bool down) {
-  if (down && !g_down) g_pressed = {lcdWake(), g_menu.isOpen(), isMotionActive()};
+  const unsigned long now = millis();
+  if (down && !g_down) pressBegins(now);
   g_down = down;
 
-  // Two quick presses show the details that privacy mode hides
-  const bool twoMatters = !g_menu.isOpen() && lcdPrivacy() && lcdIsDetected();
-  switch (g_button.update(down, static_cast<uint32_t>(millis()), twoMatters)) {
-    case KNOB_ONCE: pressOnce(); break;
+  // Only the small text display needs a second press, to show the details that privacy mode hides. It says so itself.
+  const bool twoMatters = lcdAddress() != 0 && lcdPrivacy() && lcdScreenInUse() == nullptr;
+  switch (g_button.update(down, static_cast<uint32_t>(now), twoMatters)) {
+    case KNOB_ONCE: pressEnds(now); break;
     case KNOB_TWICE: lcdToggleDetails(); break;
-    case KNOB_HOLD: stopAtRig(g_button.heldMs()); break;  // Always, in the dark and in the menu too
+    case KNOB_HOLD:  // Always stops, in the dark and in the menu too
+      if (!g_pressed.stopped || isMotionActive()) stopAtRig(g_button.heldMs());
+      break;
     default: break;
   }
 }
@@ -252,12 +354,12 @@ void knobButton(bool down) {
 // ===================== WHAT THE LINES SHOW =====================
 static ScreenIcon iconOf(MenuItem item) {
   switch (item) {
-    case MENU_SCAN: return SCREEN_ICON_CAMERA;
+    case MENU_PHOTOS: return SCREEN_ICON_CAMERA;
     case MENU_MOVE: return SCREEN_ICON_MOVE;
     case MENU_LIGHT: return SCREEN_ICON_LIGHT;
+    case MENU_PAIR_PHONE: return SCREEN_ICON_PHONE;
     case MENU_SCREEN: return SCREEN_ICON_SCREEN;
     case MENU_RIG: return SCREEN_ICON_RIG;
-    case MENU_ABOUT: return SCREEN_ICON_INFO;
     case MENU_BACK: return SCREEN_ICON_BACK;
     default: return SCREEN_ICON_NONE;
   }
@@ -326,19 +428,22 @@ static void showHints(ScreenPage& page, MenuItem item) {
     second = "";
   } else if (item == MENU_GO_TO_START) {
     first = "Arm and table move";
+  } else if (item == MENU_PAIR_PHONE) {
+    first = "Shows a QR code";
   } else if (item == MENU_PRIVACY) {
     first = "Hides Wi-Fi details";
-  } else if ((item == MENU_ADDRESS || item == MENU_NETWORK) && lcdHidesDetails()) {
-    second = "Press: show";
+  } else if ((item == MENU_ADDRESS || item == MENU_NETWORK) && lcdPrivacy()) {
+    second = lcdHidesDetails() ? "Press: show" : "Press: hide";
+  } else if (item == MENU_ADDRESS || item == MENU_NETWORK || item == MENU_SIGNAL || item == MENU_SOFTWARE) {
+    second = "";  // Only to read
   }
   screenCopyText(page.hint1, sizeof(page.hint1), first);
   screenCopyText(page.hint2, sizeof(page.hint2), second);
 }
 
-void menuShow(ScreenPage& page) {
+static void showMenu(ScreenPage& page) {
   ScreenMenu& shown = page.menu;
-  shown.open = g_menu.isOpen();
-  if (!shown.open) return;
+  shown.open = true;
   const MenuItem chosen = g_menu.line(g_menu.chosen()).item;
   shown.setting = g_menu.setting();
   shown.level = shown.setting ? levelOf(chosen) : -1;
@@ -354,4 +459,51 @@ void menuShow(ScreenPage& page) {
     to.more = line.kind == MENU_OPENS;
   }
   showHints(page, chosen);
+}
+
+// ===================== WHAT THE PAGE SHOWS =====================
+static void showButton(ScreenButton& button, HomeItem item) {
+  const char* label = "";
+  switch (item) {
+    case HOME_START_SCAN: label = "Start scan"; break;
+    case HOME_NEXT_RING: label = lcdNextRing(); break;
+    case HOME_STOP: label = "Stop"; break;
+    case HOME_SHOW_CODE: label = "Show code"; break;
+    case HOME_MENU: label = "Menu"; break;
+    default: break;
+  }
+  screenCopyText(button.label, sizeof(button.label), label);
+  button.stop = item == HOME_STOP;
+}
+
+static void showHome(ScreenPage& page) {
+  const HomeItems& items = g_home.items();
+  const HomeItem chosen = g_home.chosen();
+  if (items.box == HOME_DETAILS) {
+    screenCopyText(page.networkAction, sizeof(page.networkAction), lcdHidesDetails() ? "Show" : "Hide");
+  }
+  showButton(page.buttons[0], items.first);
+  showButton(page.buttons[1], items.second);
+  if (chosen == HOME_NOTHING) return;
+  page.chosen = chosen == items.box ? SCREEN_CHOICE_NETWORK
+                                    : (chosen == items.first ? SCREEN_CHOICE_BUTTON1 : SCREEN_CHOICE_BUTTON2);
+}
+
+void knobShow(ScreenPage& page) {
+  look(millis());
+  page.menu.open = false;
+  page.code = nullptr;
+  page.networkAction[0] = page.hint1[0] = page.hint2[0] = '\0';
+  page.chosen = SCREEN_CHOICE_NONE;
+  showButton(page.buttons[0], HOME_NOTHING);
+  showButton(page.buttons[1], HOME_NOTHING);
+  switch (view()) {
+    case VIEW_MENU: showMenu(page); return;
+    case VIEW_CODE:
+      codePageShow(page);
+      screenCopyText(page.buttons[0].label, sizeof(page.buttons[0].label), "Close");
+      page.chosen = SCREEN_CHOICE_BUTTON1;
+      return;
+    default: showHome(page); return;
+  }
 }

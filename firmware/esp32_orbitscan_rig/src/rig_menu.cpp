@@ -6,28 +6,26 @@ namespace orbitscan {
 namespace {
 
 constexpr MenuLine LINES[] = {
-    {MENU_SCAN, MENU_NONE, MENU_OPENS, "Scan"},
-    {MENU_START_SCAN, MENU_SCAN, MENU_DOES, "Start scan"},
-    {MENU_PHOTOS, MENU_SCAN, MENU_SETS, "Photos"},
+    {MENU_PHOTOS, MENU_NONE, MENU_SETS, "Photos"},
     {MENU_MOVE, MENU_NONE, MENU_OPENS, "Move"},
     {MENU_TABLE, MENU_MOVE, MENU_SETS, "Turn table"},
     {MENU_ARM, MENU_MOVE, MENU_SETS, "Tilt arm"},
     {MENU_GO_TO_START, MENU_MOVE, MENU_DOES, "Go to start"},
+    {MENU_REVERSE_ARM, MENU_MOVE, MENU_ASKS, "Reverse arm"},
     {MENU_LIGHT, MENU_NONE, MENU_DOES, "Light"},
+    {MENU_PAIR_PHONE, MENU_NONE, MENU_DOES, "Pair phone"},
     {MENU_SCREEN, MENU_NONE, MENU_OPENS, "Screen"},
     {MENU_BRIGHTNESS, MENU_SCREEN, MENU_SETS, "Brightness"},
     {MENU_DARK_AFTER, MENU_SCREEN, MENU_SETS, "Dark after"},
     {MENU_PRIVACY, MENU_SCREEN, MENU_DOES, "Privacy"},
     {MENU_REVERSE_KNOB, MENU_SCREEN, MENU_DOES, "Reverse knob"},
     {MENU_RIG, MENU_NONE, MENU_OPENS, "Rig"},
-    {MENU_REVERSE_ARM, MENU_RIG, MENU_ASKS, "Reverse arm"},
+    {MENU_ADDRESS, MENU_RIG, MENU_DOES, "Address"},
+    {MENU_NETWORK, MENU_RIG, MENU_DOES, "Wi-Fi"},
+    {MENU_SIGNAL, MENU_RIG, MENU_DOES, "Signal"},
+    {MENU_SOFTWARE, MENU_RIG, MENU_DOES, "Software"},
     {MENU_WIFI_SETUP, MENU_RIG, MENU_ASKS, "Wi-Fi setup"},
     {MENU_RESTART, MENU_RIG, MENU_ASKS, "Restart"},
-    {MENU_ABOUT, MENU_NONE, MENU_OPENS, "About"},
-    {MENU_ADDRESS, MENU_ABOUT, MENU_DOES, "Address"},
-    {MENU_NETWORK, MENU_ABOUT, MENU_DOES, "Wi-Fi"},
-    {MENU_SIGNAL, MENU_ABOUT, MENU_DOES, "Signal"},
-    {MENU_SOFTWARE, MENU_ABOUT, MENU_DOES, "Software"},
 };
 
 constexpr MenuLine CLOSE = {MENU_BACK, MENU_NONE, MENU_DOES, "Close"};

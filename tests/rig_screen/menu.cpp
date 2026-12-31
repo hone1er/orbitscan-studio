@@ -1,108 +1,246 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/** What turning, pressing and holding the knob do, with and without the menu. */
+/** Turning only moves the highlight, pressing only does what is highlighted, and holding always stops everything. */
+#include <qrcode.h>
+
 #include "pretend_rig.h"
 
 static const orbitscan::ScreenPage& page = serialScreen.page;
 static const orbitscan::ScreenMenu& menu = serialScreen.page.menu;
 
-static const orbitscan::ScreenMenuLine& chosen() { return menu.lines[menu.chosen]; }
-static bool on(const char* label) { return menu.open && strcmp(chosen().label, label) == 0; }
-static bool set(const char* value) { return strcmp(chosen().value, value) == 0; }
+static bool on(const char* label) { return serialScreen.highlighted() == label; }
+static bool set(const char* value) { return strcmp(menu.lines[menu.chosen].value, value) == 0; }
 static bool in(const char* title) { return menu.open && strcmp(menu.title, title) == 0; }
 static bool hints(const char* first, const char* second) { return strcmp(page.hint1, first) == 0 && strcmp(page.hint2, second) == 0; }
-
-static void turnTo(const char* label) {
-  turn(-menu.count);
-  for (int i = 0; i < menu.count && !on(label); i++) turn(1);
-  assert(on(label));
+static bool home() { return !menu.open && page.code == nullptr; }
+static bool buttons(const char* first, const char* second) {
+  return home() && strcmp(page.buttons[0].label, first) == 0 && strcmp(page.buttons[1].label, second) == 0;
 }
-
-static void choose(const char* label) {
-  turnTo(label);
-  press();
-}
-
-static void openMenu() {
-  assert(!menu.open);
-  turn(1);
-  assert(in("Menu") && on("Scan"));
-}
+static bool near(double value, double wanted) { return fabs(value - wanted) < 0.1; }
 
 // Studio's next message after a stop, which replaces "STOPPED!" on the screen. Nothing may start again.
 static void nothingStartsAgain() {
-  assert(!isMotionActive() && !menuIsOpen() && rig.armHeld == rig.motorizedArm);
+  assert(!isMotionActive() && rig.armHeld == rig.motorizedArm);
   studioSays("OrbitScan Studio", "Connected");
   const long moves = rig.moves;
   run(6000.0);
-  assert(rig.moves == moves && rig.done.empty() && !menu.open);
+  assert(rig.moves == moves && rig.done.empty() && home());
 }
 
-static bool near(double value, double wanted) { return fabs(value - wanted) < 0.1; }
-
-void menuScenario() {
+// ===================== THE MAIN PAGE =====================
+void homeScenario() {
   powerUp(false);
   assert(counter.running && counter.pulledUp[PIN_KNOB_A] && counter.pulledUp[PIN_KNOB_B]);
-  assert(!menu.open && hints("Press: start scan", "Hold: stop"));  // Nobody knows yet whether it can be turned
 
-  // One click opens the menu, and from then on the page says so
-  openMenu();
-  assert(menu.count == 7 && rig.saves == 1 && knobTurns() && knobCounts() == 4 && page.urgent);
-  assert(hints("Turn: choose", "Press: select") && chosen().icon == orbitscan::SCREEN_ICON_CAMERA && chosen().more);
+  // Turning goes through everything there is to choose, in the order on the page, and does nothing else
+  assert(buttons("Start scan", "Menu") && strcmp(page.networkAction, "Show") == 0 && on("Start scan"));
+  turn(1);
+  assert(on("Menu") && knobCounts() == 4);
+  turn(1);
+  assert(on("Menu"));  // It stops at the end
   turn(-1);
-  assert(on("Close"));
-  press();
-  assert(!menu.open && rig.done.empty() && hints("Press: start scan", "Turn: menu"));
+  assert(on("Start scan"));
+  turn(-1);
+  assert(on("Show"));
+  turn(-3);
+  assert(on("Show"));
+  turn(9);
+  assert(on("Menu") && home() && rig.done.empty() && rig.saves == 0 && lcdHidesDetails());
 
-  // A press in the menu counts at once, although two presses mean something else outside of it
-  openMenu();
-  turnTo("Light");
-  assert(set("off"));
-  press();
-  assert(set("on") && g_ledMask == 0x0F);
-  press();
-  assert(set("off") && g_ledMask == 0 && rig.done.empty() && lcdHidesDetails());
-
-  // Start a scan
-  choose("Scan");
-  assert(in("Scan") && on("Start scan"));
-  press();
-  assert(!menu.open && rig.did("scan") && serialScreen.shows("Starting Scan..."));
-  assert(rig.sent.find("start_scan") != std::string::npos && rig.sent.find("photos") == std::string::npos);
-  run(4000.0);
-
-  // Without the menu, one press still starts a scan and two show the details
-  press();
-  assert(rig.done.empty());
-  run(500.0);
-  assert(rig.did("scan"));
-  run(4000.0);
-  press();
-  secretsAllowed = true;
-  press();
-  assert(rig.done.empty() && serialScreen.shows("172.16.9.77"));
-
-  // Touching the knob without a click does nothing
-  lcdToggleDetails();
-  run(100.0);
-  secretsAllowed = false;
+  // Touching it without a click does not even do that
   for (int i = 0; i < 20; i++) {
     turnContacts(i % 2 == 0 ? 2 : -2);
     run(400.0);
   }
-  assert(!menu.open && rig.done.empty());
+  assert(on("Menu"));
+
+  // A press does what is highlighted, at once. A second one right after it was not meant for what comes next.
+  highlight("Start scan");
+  press(60.0);
+  assert(rig.did("scan") && rig.sent.find("start_scan") != std::string::npos && rig.sent.find("photos") == std::string::npos);
+  assert(buttons("Stop", "") && on("Stop") && serialScreen.shows("Starting Scan..."));
+  press(60.0);
+  assert(rig.done.empty());
+
+  // While a scan runs there is only one choice, and it does not wait until the knob comes up again
+  studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
+  run(600.0);
+  assert(buttons("Stop", "") && on("Stop") && page.buttons[0].stop && page.networkAction[0] == '\0');
+  turn(3);
+  assert(on("Stop") && rig.done.empty());
+  knobIsDown = true;
+  run(70.0);
+  assert(rig.did("stop") && rig.sent.find("abort_scan") != std::string::npos);
+  run(3000.0);
+  assert(rig.done.empty());  // Holding it longer is not a second stop
+  knobIsDown = false;
+  run(100.0);
+
+  // There is nothing to choose while the page says so
+  assert(serialScreen.shows("STOPPED!") && buttons("", ""));
+  studioSays("*** STOPPED! ***", "Motors Halted", 8.0f);
+  run(600.0);
+  press();
+  turn(1);
+  assert(rig.done.empty() && buttons("", ""));
+  run(8000.0);
+  assert(buttons("Start scan", "Menu") && on("Start scan"));
+
+  // A scan that waits for someone to move the arm
+  for (const char* line : {"Move Arm -> ~35d", "Manual Ring Done"}) {
+    studioSays(line, "Tap Btn: Ring 2");
+    run(600.0);
+    assert(buttons("Ring 2", "Stop") && on("Ring 2") && serialScreen.shows(line) && !serialScreen.shows("Tap Btn"));
+    press();
+    assert(rig.did("scan"));
+    studioSays(line, "Tap Btn: Ring 3");
+    run(600.0);
+    choose("Stop");
+    assert(rig.did("stop"));
+    run(4100.0);
+  }
+  studioSays("Manual Ring Done", "Tap Btn: Ring 2", 1.0f);
+  run(1100.0);
+  assert(buttons("Start scan", "Menu") && lcdNextRing()[0] == '\0');
+
+  // The phone is gone for a moment, and then the scan is over
+  studioSays("Phone Reconnect", "Paused  Wait 20s");
+  run(100.0);
+  assert(buttons("Stop", ""));
+  studioSays("Scan Complete!", "96 photos saved", 12.0f);
+  run(600.0);
+  assert(buttons("Start scan", "Menu") && on("Start scan") && serialScreen.shows("96 photos saved"));
+
+  // The page changes at the last moment: whoever presses or turns now has not seen it yet
+  highlight("Menu");
+  studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
+  run(200.0);
+  press();
+  assert(rig.done.empty() && on("Stop"));
+  studioSays("Scan Complete!", "96 photos saved");
+  run(50.0);
+  turn(1);
+  assert(on("Start scan"));
+  knobIsDown = true;
+  run(600.0);
+  studioSays("Move Arm -> ~35d", "Tap Btn: Ring 2");
+  run(100.0);
+  knobIsDown = false;
+  run(100.0);
+  assert(rig.done.empty() && on("Ring 2"));
+  lcdTriggerBanner("", "", 1UL, true);
+  run(600.0);
+
+  // Nobody touches the knob for a minute, so the next one finds the page as usual
+  highlight("Menu");
+  run(59000.0);
+  assert(on("Menu"));
+  run(1500.0);
+  assert(on("Start scan"));
+
+  // Without Wi-Fi nobody would hear about a scan
+  rig.connected = false;
+  run(600.0);
+  assert(buttons("Menu", "") && on("Menu") && serialScreen.shows("Wi-Fi lost"));
+  highlight("Show");
+  rig.connected = true;
+  run(600.0);
+
+  // A motor moves, whoever started it: the page was ready for that before it began. Pressing stops it, dark or not.
+  for (const int darkAfter : {0, 1}) {
+    g_menuSettings.darkAfterMin = darkAfter;
+    run(61000.0);
+    assert((page.light == 0) == (darkAfter == 1));
+    startTurntableMove(currentTurntableDeg() + 90.0f);
+    assert(isMotionActive() && on("Stop") && page.light == 100 && serialScreen.shows("Turntable Move"));
+    run(200.0);
+    press(60.0);
+    assert(!isMotionActive() && rig.did("stop") && serialScreen.shows("STOPPED!"));
+    run(5000.0);
+  }
+
+  // Between the photos of a scan the button is already there, so the rig need not wait for the screen
+  studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d", 2.0f);
+  run(100.0);
+  startTurntableMove(currentTurntableDeg() + 5.0f);
+  assert(isMotionActive() && serialScreen.mayTake == 40 && on("Stop") && serialScreen.shows("Ring 1/4  12/96"));
+  untilItStands();
+  run(3000.0);
+
+  // The start animation: a turn or a press only ends it
+  for (const bool byTurn : {true, false}) {
+    assert(lcdSetScreen(byTurn ? "serial-one" : "auto"));
+    run(1000.0);
+    assert(serialScreen.intro && serialScreen.shows("Connected"));
+    if (byTurn) turn(1);
+    else press();
+    assert(!serialScreen.intro && on("Start scan") && rig.done.empty());
+    run(2000.0);
+  }
+
+  // The first page a user sees is not one to press by accident either
+  assert(lcdSetScreen("serial-one"));
+  run(10.0);
+  while (serialScreen.intro) run(10.0);
+  press();
+  assert(rig.done.empty() && on("Start scan"));
+
+  // Setting up the Wi-Fi
+  rig.apMode = true;
+  run(600.0);
+  assert(buttons("Show code", "Menu") && on("Show code"));
+}
+
+// ===================== THE MENU =====================
+void menuScenario() {
+  powerUp(false);
+  choose("Menu");
+  assert(in("Menu") && on("Photos") && menu.count == 7 && !page.urgent && rig.done.empty());
+  assert(hints("Turn: choose", "Press: select") && menu.lines[menu.chosen].icon == orbitscan::SCREEN_ICON_CAMERA);
+  for (const char* label : {"Move", "Screen", "Rig"}) {
+    highlight(label);
+    assert(menu.lines[menu.chosen].more);
+  }
+
+  // Closing it leads back to where it was opened, so another press opens it again and starts nothing
+  highlight("Close");
+  press(60.0);
+  assert(home() && on("Menu"));
+  press(60.0);
+  assert(in("Menu") && on("Photos") && rig.done.empty());
+
+  // A quick user does not have to wait for anything in there
+  turnContacts(4);
+  run(30.0);
+  press(60.0);
+  turnContacts(4);
+  run(30.0);
+  press(60.0);
+  assert(in("Move") && on("Tilt arm") && menu.setting);
+  press();
+  choose("Back");
+
+  choose("Light");
+  assert(on("Light") && set("on") && g_ledMask == 0x0F);
+  run(50000.0);
+  press();
+  assert(set("off") && g_ledMask == 0 && rig.done.empty() && lcdHidesDetails());
+
+  // Also after a long time in there
+  run(50000.0);
+  choose("Close");
+  assert(on("Menu"));
+  press();
 
   // A forgotten menu closes by itself
-  openMenu();
   run(59000.0);
   assert(menu.open);
   run(1500.0);
-  assert(!menu.open);
+  assert(home() && on("Start scan"));
 }
 
 void settingsScenario() {
   powerUp(false);
-  openMenu();
-  rig.saves = 0;
+  choose("Menu");
 
   // The light follows while the knob turns, and only the last value is kept
   choose("Screen");
@@ -128,46 +266,54 @@ void settingsScenario() {
   assert(page.light == 0 && !menu.open);
   press();
   run(1000.0);
-  assert(page.light == 70 && rig.done.empty());
+  assert(page.light == 70 && rig.done.empty() && on("Start scan"));
   run(61000.0);
   assert(page.light == 0);
   turn(1);
-  assert(page.light == 70 && !menu.open);
+  assert(page.light == 70 && on("Start scan"));
   run(61000.0);
   assert(page.light == 0);
   press(1600.0);  // Holding stops, dark or not
   assert(rig.did("stop") && page.light == 70);
   run(61000.0);
   assert(page.light == 0);
+  studioStops();
+  run(200.0);
+  assert(page.light == 70);
+  run(61000.0);
+  assert(page.light == 0);
   studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");  // Something to see
   run(200.0);
   assert(page.light == 70);
-  lcdTriggerBanner("", "", 1UL, true);
-  run(200.0);
+  run(61000.0);
+  assert(page.light == 0);
+  press();
+  run(1000.0);
+  assert(page.light == 70 && rig.done.empty());  // Even if the button behind it is "Stop", as long as nothing moves
+  press();
+  assert(rig.did("stop"));
+  g_menuSettings.darkAfterMin = 0;
+  run(5000.0);
 
-  // The number of photos is on the page, because Studio may be set to another one
-  assert(serialScreen.shows("Press to scan"));
-  openMenu();
-  choose("Scan");
-  choose("Photos");
-  assert(menu.setting && set("as in Studio") && menu.level == 0);
+  // The number of photos is on the page, because Studio takes that many when the scan is started here
+  choose("Menu");
+  assert(on("Photos") && set("as in Studio"));
+  press();
+  assert(menu.setting && menu.level == 0);
   turn(3);
   assert(set("96") && menu.level == 750);
   turn(9);
   assert(set("180") && menu.level == 1000);
   turn(-1);
   press();
-  choose("Back");
-  assert(in("Menu") && on("Scan"));
   choose("Close");
-  assert(g_menuSettings.photos == 96 && serialScreen.shows("96 photos") && !serialScreen.shows("Press to scan"));
-  press();
-  run(500.0);
+  assert(g_menuSettings.photos == 96 && serialScreen.shows("96 photos"));
+  choose("Start scan");
   assert(rig.did("scan") && rig.sent.find("photos: 96") != std::string::npos);
   run(4000.0);
 
   // A knob that turns the wrong way
-  openMenu();
+  choose("Menu");
   choose("Screen");
   choose("Reverse knob");
   assert(set("on") && g_menuSettings.knobReversed);
@@ -179,62 +325,57 @@ void settingsScenario() {
   assert(set("off") && !g_menuSettings.knobReversed);
 
   // Private details: hidden, shown for a short time after a press, or always visible
-  turnTo("Privacy");
+  highlight("Privacy");
   assert(set("on") && page.hint1 == std::string("Hides Wi-Fi details"));
   choose("Back");
-  choose("About");
-  assert(in("About") && on("Address") && set("hidden") && hints("Turn: choose", "Press: show"));
+  choose("Rig");
+  assert(in("Rig") && on("Address") && set("hidden") && hints("Turn: choose", "Press: show"));
   assert(serialScreen.shows("-50 dBm") && serialScreen.shows("v0.3.0"));
   secretsAllowed = true;
   press();
-  assert(set("172.16.9.77") && serialScreen.shows("HomeNet 5G"));
+  assert(set("172.16.9.77") && serialScreen.shows("HomeNet 5G") && hints("Turn: choose", "Press: hide"));
   run(18000.0);
   assert(set("172.16.9.77"));
-  run(3000.0);
+  run(2100.0);
+  assert(set("hidden"));
+  press();  // For hiding them, but that has just happened
+  assert(set("hidden"));
   secretsAllowed = false;
   run(1000.0);
-  assert(set("hidden"));
   secretsAllowed = true;
   press();
   assert(set("172.16.9.77"));
   secretsAllowed = false;
-  startTurntableMove(0.0f);  // By Studio: nothing is drawn now, so they have to be gone
-  assert(isMotionActive() && serialScreen.shows("hidden"));
+  startTurntableMove(0.0f);  // By Studio: nothing is drawn now, so they have to be gone, and the way to stop it there
+  assert(isMotionActive() && on("Stop") && home());
   untilItStands();
+  assert(in("Rig") && on("Address") && set("hidden"));  // And then the menu is back
+  for (const char* label : {"Signal", "Software"}) {
+    highlight(label);
+    assert(hints("Turn: choose", ""));
+    press();
+    assert(on(label) && rig.done.empty());
+  }
   choose("Back");
   choose("Screen");
+  rig.saves = 0;
   secretsAllowed = true;
   choose("Privacy");
-  assert(set("off") && !lcdPrivacy() && rig.saves > 0);
+  assert(set("off") && !lcdPrivacy() && rig.saves == 1);
   choose("Back");
-  choose("About");
-  assert(set("172.16.9.77") && hints("Turn: choose", "Press: select"));
+  choose("Rig");
+  assert(set("172.16.9.77") && hints("Turn: choose", ""));
+  press();
+  assert(set("172.16.9.77"));
 }
 
-void pressesScenario() {  // A press counts for what was there when the knob went down
+void pressesScenario() {  // A press counts for what was highlighted when the knob went down
   rig.motorizedArm = true;
   powerUp(false);
 
-  // A press and then a turn: that opens the menu, and the press does nothing any more
-  press();
-  turn(1);
-  assert(on("Scan"));
-  run(1000.0);
-  assert(on("Scan") && rig.done.empty());
-  menuClose();
-  run(1000.0);
-
-  // With a second press, which belongs to the menu and does not show the private details
-  press();
-  turn(1);
-  press();
-  assert(in("Scan") && lcdHidesDetails() && rig.done.empty());
-
   // The knob turns a little while it is pressed
-  menuClose();
-  run(1000.0);
-  openMenu();
-  turnTo("Light");
+  choose("Menu");
+  highlight("Light");
   knobIsDown = true;
   run(100.0);
   turn(2);
@@ -244,26 +385,43 @@ void pressesScenario() {  // A press counts for what was there when the knob wen
   press();
   assert(set("off"));
 
-  // Something moves when the knob goes down, or when it comes up again
-  startTurntableMove(currentTurntableDeg() + 5.0f);
-  knobIsDown = true;
-  untilItStands();
-  knobIsDown = false;
-  run(100.0);
+  // Studio starts a motion while the knob is down: that press was not for the "Stop" that comes up now
   knobIsDown = true;
   run(100.0);
   startTurntableMove(currentTurntableDeg() + 5.0f);
   knobIsDown = false;
   untilItStands();
+  assert(on("Light") && set("off") && rig.done.empty());
+
+  // Nor is a press right after that motion for the menu that comes back
+  startTurntableMove(currentTurntableDeg() + 5.0f);
+  while (isMotionActive()) run(1.0);
+  run(50.0);
+  press();
+  turn(1);
   assert(on("Light") && set("off"));
+
+  // The page changes in the very same moment, before the screen can show it
+  choose("Pair phone");
+  run(600.0);
+  studioSays("Phone Paired!", "Ready to scan", 1.0f);
+  knobButton(true);
+  run(1000.0);
+  assert(on("Start scan") && rig.done.empty());
+  choose("Menu");
+  highlight("Light");
+
+  // A press too long to be a short one, and too short to be a long one, does nothing
+  press(1350.0);
+  assert(on("Light") && set("off") && rig.done.empty());
 
   // A scan begins, or Studio changes the arm to a servo, at the last moment before the press counts
   for (int wait = 40; wait < 50; wait++) {
     for (const bool scan : {true, false}) {
-      if (!menu.open) openMenu();
-      choose("Rig");
+      if (!menu.open) choose("Menu");
+      choose("Move");
       choose("Reverse arm");
-      turnTo("Yes");
+      highlight("Yes");
       knobIsDown = true;
       run(100.0);
       knobIsDown = false;
@@ -271,10 +429,10 @@ void pressesScenario() {  // A press counts for what was there when the knob wen
       if (scan) studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
       else changeElevationDrive(0, 1.0f, false);
       run(1000.0);
-      assert(!menu.open && rig.done.empty() && !g_interlock.elevDirInvert);
+      assert(home() && rig.done.empty() && !g_interlock.elevDirInvert);
       studioSays("OrbitScan Studio", "Connected");
       changeElevationDrive(1, 20.0f, false);
-      run(100.0);
+      run(600.0);
     }
   }
 }
@@ -282,7 +440,7 @@ void pressesScenario() {  // A press counts for what was there when the knob wen
 void motorsScenario() {
   rig.motorizedArm = true;
   powerUp(false);
-  openMenu();
+  choose("Menu");
   choose("Move");
 
   // The table follows the knob. Clicks while it moves are counted and come next, and nothing is drawn meanwhile.
@@ -300,29 +458,36 @@ void motorsScenario() {
   assert(isMotionActive() && rig.done.empty() && serialScreen.calls == calls);
   untilItStands();
   assert(rig.did("table to 425") && set("65.0 deg") && near(rig.tableDeg, 425.0));
+
+  // Pressing ends the setting on the way too, and that was it
   turnContacts(-4);
   run(20.0);
   turnContacts(-12);
   press();
-  assert(isMotionActive() && rig.did("table to 420"));
+  turnContacts(-12);
+  assert(isMotionActive() && rig.did("table to 420") && menu.setting);  // As the screen still says
   untilItStands();
-  assert(rig.done.empty() && near(rig.tableDeg, 420.0));  // Pressing ends the setting on the way too, and that was it
+  assert(rig.done.empty() && near(rig.tableDeg, 420.0));
   assert(!menu.setting && on("Turn table") && set("60.0 deg"));
+  turn(1);
+  assert(on("Tilt arm"));
 
   // The arm only moves after it has been to its switch
-  turnTo("Tilt arm");
   assert(set("not ready") && hints("Go to start first", ""));
   press();
   assert(!menu.setting && rig.done.empty());
-  turnTo("Go to start");
+  assert(startArmProbe(2.0f) && isMotionActive() && on("Stop") && serialScreen.shows("Arm Dir Probe"));  // By Studio
+  untilItStands();
+  assert(near(rig.armDeg, 32.0));
+  run(500.0);
+  highlight("Go to start");
   assert(page.hint1 == std::string("Arm and table move"));
   press();
-  assert(isMotionActive() && rig.did("start position"));
-  press();
-  assert(isMotionActive() && rig.done.empty());  // Starting over would also restart the limit of the homing
+  assert(isMotionActive() && rig.did("start position") && on("Stop"));
   turn(-2);
   untilItStands();
-  assert(on("Go to start"));  // Nothing was drawn meanwhile, so those turns do not count later
+  run(500.0);
+  assert(in("Move") && on("Go to start"));  // Turning could not be seen, so it does not count later
   assert(near(rig.tableDeg, 360.0) && near(rig.armDeg, 20.0));
   choose("Tilt arm");
   assert(menu.setting && set("20.0 deg") && menu.level == 100);
@@ -338,30 +503,63 @@ void motorsScenario() {
   assert(!menu.setting);
   startElevationHoming();
   untilItStands();
+  run(500.0);
   press();
   assert(menu.setting && set("20.0 deg"));
   press();
-  menuClose();
 
-  // Changing the direction of its motor lets the arm go, so that needs a yes
-  run(100.0);
-  openMenu();
-  choose("Rig");
-  assert(on("Reverse arm") && set("off"));
+  // Studio moves the table while something else is being set. The way to stop that comes first.
+  choose("Back");
+  choose("Photos");
+  assert(menu.setting);
+  startTurntableMove(currentTurntableDeg() + 20.0f);
+  assert(on("Stop") && home());
+  turn(3);
+  untilItStands();
+  assert(menu.setting && on("Photos") && set("as in Studio"));
   press();
+  assert(menu.setting);  // Too early, it has only just come back
+  run(500.0);
+  press();
+  assert(!menu.setting);
+
+  // The same for a scan in one go. The first one tilts the arm before it turns the table.
+  orbitscan::SweepRequest sweep;
+  sweep.sweepId = "one";
+  sweep.hasDeltaTt = sweep.hasArmDeg = true;
+  sweep.deltaTtDeg = 90.0f;
+  sweep.armDeg = 40.0f;
+  for (const char* first : {"Elevation Move", "Turntable Move"}) {
+    const double from = rig.tableDeg;
+    assert(startContinuousSweep(sweep, IPAddress()).allowed && isMotionActive());
+    assert(on("Stop") && home() && serialScreen.shows(first));
+    untilItStands();
+    assert(near(rig.armDeg, 40.0) && near(rig.tableDeg, from + 90.0) && on("Photos"));
+  }
+  run(500.0);
+
+  // Changing the direction of the arm's motor lets it go, so that needs a yes
+  choose("Move");
+  choose("Reverse arm");
   assert(in("Reverse arm?") && on("No") && menu.count == 2 && hints("The arm lets go.", "Hold it first."));
   press();
-  assert(in("Rig") && on("Reverse arm") && rig.done.empty());
+  assert(in("Move") && on("Reverse arm") && rig.done.empty() && set("off"));
   press();
   rig.saves = 0;
-  turnTo("Yes");
-  startArmMove(30.0f);  // By Studio. Changing the direction now would drop it
+  highlight("Yes");
+  startArmMove(30.0f);  // By Studio. Changing the direction now would drop it, and this press only stops it
   press();
-  assert(isMotionActive() && rig.done.empty() && rig.saves == 0);
-  untilItStands();
-  assert(in("Reverse arm?") && on("Yes"));
-  press();
-  assert(rig.did("arm reversed") && in("Rig") && set("on") && rig.saves == 1 && g_interlock.elevDirInvert);
+  assert(!isMotionActive() && rig.did("stop") && rig.saves == 0 && !g_interlock.elevDirInvert);
+  run(5000.0);
+  choose("Menu");
+  choose("Move");
+  choose("Reverse arm");
+  highlight("Yes");
+  press(60.0);
+  assert(rig.did("arm reversed") && in("Move") && set("on") && rig.saves == 1 && g_interlock.elevDirInvert);
+  press(60.0);
+  assert(in("Move"));  // A second press right after it asks nothing
+  run(500.0);
   press();
   assert(in("Reverse arm?") && hints("Turn: choose", "Press: select"));  // Nothing holds it any more
   choose("No");
@@ -369,26 +567,20 @@ void motorsScenario() {
   // The same for restarting
   startElevationHoming();
   untilItStands();
+  run(500.0);
+  choose("Back");
+  choose("Rig");
   choose("Restart");
   assert(in("Restart?") && hints("The arm lets go.", "Hold it first."));
   choose("Yes");
-  assert(rig.did("restart") && !menu.open && serialScreen.shows("Restarting"));
+  assert(rig.did("restart") && buttons("", "") && serialScreen.shows("Restarting"));
   run(6000.0);
-  openMenu();
+  choose("Menu");
   choose("Rig");
   choose("Wi-Fi setup");
   assert(in("Wi-Fi setup?"));
   choose("Yes");
   assert(rig.did("restart into setup"));
-  run(6000.0);
-
-  // Turning the knob while something moves does not open the menu afterwards
-  startTurntableMove(0.0f);
-  turn(3);
-  assert(isMotionActive());
-  untilItStands();
-  run(500.0);
-  assert(!menu.open && rig.done.empty());
 }
 
 void stopScenario() {
@@ -397,16 +589,38 @@ void stopScenario() {
   goToStart();
   untilItStands();
 
-  // Holding the knob stops the arm where it is, and it goes nowhere from there
+  // A press stops the arm where it is, and it goes nowhere from there. So does holding, wherever it begins.
   startArmMove(60.0f);
-  press(1700.0);
+  run(1000.0);
+  press();
   assert(rig.did("stop") && serialScreen.shows("STOPPED!") && rig.armDeg > 25.0 && rig.armDeg < 55.0);
+  nothingStartsAgain();
+  highlight("Menu");
+  knobIsDown = true;
+  run(1000.0);
+  startArmMove(ARM_MIN_DEG);  // By Studio, while someone is pressing the knob
+  run(600.0);
+  assert(!isMotionActive() && rig.did("stop"));
+  knobIsDown = false;
+  run(100.0);
+  nothingStartsAgain();
+
+  // Studio starts another motion while the knob is still down
+  startArmMove(60.0f);
+  knobIsDown = true;
+  run(100.0);
+  assert(!isMotionActive() && rig.did("stop"));
+  startArmMove(60.0f);
+  run(1500.0);
+  assert(!isMotionActive() && rig.did("stop"));
+  knobIsDown = false;
+  run(100.0);
   nothingStartsAgain();
 
   // Clicks that still wait for a motor start nothing any more, whoever stops it
   for (const char* what : {"Turn table", "Tilt arm"}) {
     for (const bool byKnob : {true, false}) {
-      openMenu();
+      choose("Menu");
       choose("Move");
       choose(what);
       assert(menu.setting);
@@ -427,35 +641,37 @@ void stopScenario() {
   }
 
   // Nor does a press that has begun before the stop
-  press();
-  studioStops();
-  nothingStartsAgain();
-  knobIsDown = true;
-  run(100.0);
-  studioStops();
-  knobIsDown = false;
-  nothingStartsAgain();
+  for (const char* label : {"Start scan", "Menu"}) {
+    highlight(label);
+    knobIsDown = true;
+    run(100.0);
+    studioStops();
+    knobIsDown = false;
+    nothingStartsAgain();
+  }
 
-  // Without its switch the arm stops after the longest way there is, and pressing on the way does not make it longer
+  // Without its switch the arm stops after the longest way there is
   rig.switchWorks = false;
   const double from = rig.armDeg;
-  openMenu();
+  choose("Menu");
   choose("Move");
   choose("Go to start");
   assert(rig.did("start position"));
-  for (int i = 0; i < 5; i++) {
-    press();
-    run(500.0);
-    assert(isMotionActive() && rig.done.empty());
-  }
   untilItStands();
-  assert(near(from - rig.armDeg, ELEV_HOME_MAX_SEEK_DEG) && !g_interlock.armHomed);
+  assert(near(from - rig.armDeg, ELEV_HOME_MAX_SEEK_DEG) && !g_interlock.armHomed && rig.done.empty());
 }
 
 void servoScenario() {  // The small rig, where a servo tilts the arm
   powerUp(false);
-  openMenu();
+  assert(rig.servoUs == 0);
+  startArmMove(20.5f);
+  assert(isMotionActive() && rig.servoOnWith == "Stop");  // Switching it on may already move it
+  startArmMove(20.0f);
+  untilItStands();
+  run(500.0);
+  choose("Menu");
   choose("Move");
+  assert(menu.count == 4);  // It has no direction to choose
   choose("Tilt arm");
   assert(menu.setting && set("20.0 deg"));
   turnContacts(8);
@@ -463,100 +679,312 @@ void servoScenario() {  // The small rig, where a servo tilts the arm
   assert(isMotionActive() && rig.did("arm to 22"));
   untilItStands();
   assert(set("22.0 deg"));
+  press();
 
   // It stops where it is too
   startArmMove(60.0f, 10.0f);
-  press(1700.0);
+  assert(on("Stop") && serialScreen.shows("Elevation Move"));
+  run(1500.0);
+  press();
   assert(rig.did("stop") && g_armDeg > 25.0f && g_armDeg < 55.0f);
   nothingStartsAgain();
-
-  // It has no direction to choose
-  openMenu();
-  choose("Rig");
-  assert(menu.count == 3 && on("Wi-Fi setup"));
 }
 
 void menuLimitsScenario() {
-  // With a 1602, its two pins cannot read the knob
+  // With a 1602, its two pins cannot read the knob. Then the page has only one thing to choose.
   powerUp(true);
   assert(!counter.running && !knobTurns());
   turn(3);
-  assert(!menu.open && hints("Press: start scan", "Hold: stop"));
+  assert(buttons("Start scan", "") && on("Start scan"));
+  studioSays("Move Arm -> ~35d", "Tap Btn: Ring 2");
+  run(100.0);
+  assert(buttons("Ring 2", ""));
+  lcdTriggerBanner("", "", 1UL, true);
 
   // Without one they can
   Wire.plugged = false;
   assert(lcdSetScreen("serial-one"));
-  run(100.0);
-  assert(counter.running);
+  run(4000.0);
+  assert(counter.running && buttons("Start scan", "Menu"));
 
   // No menu during a scan, and none that covers what Studio says about it
-  studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
-  run(200.0);
-  turn(5);
-  assert(!menu.open && page.hint2 == std::string("Hold: stop"));
-  studioSays("Scan Complete!", "96 photos saved");
-  run(200.0);
-  openMenu();
+  choose("Menu");
   for (const char* line : {"Ring 1/4  1/96", "Phone Reconnect", "*** STOPPED! ***"}) {
     studioSays("OrbitScan Studio", "Connected");  // This can wait
-    run(200.0);
-    if (!menu.open) openMenu();
+    run(600.0);
+    if (!menu.open) choose("Menu");
     studioSays(line, "");
     run(200.0);
-    assert(!menu.open && serialScreen.shows(line));
+    assert(home() && serialScreen.shows(line));
   }
+  studioSays("Scan Complete!", "96 photos saved");
+  run(600.0);
+  choose("Menu");
   lcdTriggerBanner("STOPPED!", "E-Stop Activated", 3000UL, true);
   run(200.0);
-  turn(2);
-  assert(!menu.open);
+  assert(buttons("", ""));
   run(4000.0);
 
   // Without Wi-Fi, and while the rig waits for someone to set it up
   rig.connected = false;
-  openMenu();
-  choose("About");
-  assert(on("Address") && set("none") && serialScreen.shows("none"));
-  menuClose();
+  run(600.0);
+  choose("Menu");
+  choose("Rig");
+  assert(on("Address") && set("none"));
+  choose("Back");
+  choose("Close");
   rig.apMode = true;
-  run(200.0);
-  openMenu();
+  run(600.0);
+  choose("Menu");
   choose("Rig");
   choose("Restart");
   choose("Yes");
   assert(rig.did("restart"));
   run(6000.0);
+  rig.apMode = false;
+  rig.connected = true;
+  run(600.0);
 
   // An update keeps the rig busy, so its message must not be behind the menu
-  openMenu();
-  menuClose();
+  choose("Menu");
   lcdShowImmediate("Signed OTA...", "0.3.1");
-  assert(!menu.open && serialScreen.shows("Signed OTA..."));
+  assert(buttons("", "") && serialScreen.shows("Signed OTA..."));
+  run(600.0);
 
   // The screen fails while the menu is open: a press must not hit something nobody can see
-  run(200.0);
-  openMenu();
-  turnTo("Light");
+  choose("Menu");
+  highlight("Light");
+  knobIsDown = true;
+  run(100.0);
   serialScreen.plugged = false;
   run(100.0);
-  press();
-  run(500.0);
-  assert(g_ledMask == 0 && rig.did("scan"));
+  knobIsDown = false;
+  run(1000.0);
+  assert(g_ledMask == 0 && rig.done.empty());
+  press();  // From now on it is a start button
+  assert(rig.did("scan"));
   turn(5);
 
   // Nor does a missing screen turn dark, which would cost a press
   g_menuSettings.darkAfterMin = 1;
   run(61000.0);
   press();
-  run(500.0);
   assert(rig.did("scan"));
+  press(1600.0);
+  assert(rig.did("stop"));
   serialScreen.plugged = true;
-  run(4000.0);
-  assert(!menu.open);
+  run(4500.0);
+  assert(buttons("Start scan", "Menu"));
 
   // A screen that needs the two pins takes them
-  openMenu();
+  choose("Menu");
   spiScreen.plugged = true;
   assert(lcdSetScreen("spi-one"));
-  run(200.0);
+  run(3000.0);
   assert(!counter.running && !knobTurns() && lcdScreenInUse() == &orbitscan::SCREENS[1]);
+  assert(spiScreen.highlighted() == "Start scan" && spiScreen.page.buttons[1].label[0] == '\0' && !spiScreen.page.menu.open);
+}
+
+// ===================== QR CODES =====================
+static const std::string LINK = "https://172.16.9.20:8443/phone#pk=" + std::string(64, 'a') + "&pair=" + std::string(32, 'b');
+
+static bool shownAsCode(const std::string& text) {
+  if (page.code == nullptr || page.code->size != esp_qrcode_get_size(text.c_str())) return false;
+  for (int y = 0; y < page.code->size; y++) {
+    for (int x = 0; x < page.code->size; x++) {
+      if (page.code->dark(x, y) != esp_qrcode_get_module(text.c_str(), x, y)) return false;
+    }
+  }
+  return true;
+}
+static bool explains(const char* line1, const char* line2) {
+  return page.code != nullptr && page.code->size == 0 && page.timeLeft == -1 && on("Close") && serialScreen.shows(line1) &&
+         serialScreen.shows(line2);
+}
+static bool closed() {  // Nothing of it is left, and Studio does not find the request any more
+  return page.code == nullptr && g_shared.pendingAction[0] == '\0';
+}
+static uint32_t pairPhone() {
+  run(600.0);
+  choose("Menu");
+  choose("Pair phone");
+  return asksForCode();
+}
+
+void codeScenario() {
+  powerUp(false);
+  choose("Menu");
+  highlight("Pair phone");
+  assert(menu.lines[menu.chosen].icon == orbitscan::SCREEN_ICON_PHONE && hints("Shows a QR code", "Press: select"));
+  press(60.0);
+  uint32_t request = asksForCode();
+  assert(request != 0 && serialScreen.shows("Pair phone") && explains("One moment...", ""));
+  press(60.0);
+  assert(page.code != nullptr);  // A second press right after it does not close it
+
+  // Studio's link is only in the dots, and there for as long as it works
+  assert(studioSends(request, LINK, 118));
+  run(100.0);
+  assert(shownAsCode(LINK) && page.code->size == 45 && page.timeLeft > 990 && on("Close") && rig.done.empty());
+  assert(serialScreen.shows("Point your phone's") && serialScreen.shows("camera at the code."));
+  assert(!studioSends(request, LINK, 118) && !codePageExplain(0, "Nobody has asked", ""));  // It has been answered
+  g_menuSettings.darkAfterMin = 1;
+  turn(3);
+  run(110000.0);
+  assert(shownAsCode(LINK) && page.timeLeft > 40 && page.timeLeft < 80 && page.light == 100);  // Nor does it turn dark
+  run(8000.0);
+  assert(closed() && home());
+  g_menuSettings.darkAfterMin = 0;
+
+  // A phone has used it: Studio's message comes instead. One that can wait does not close it.
+  assert(studioSends(pairPhone(), LINK, 118));
+  studioSays("OrbitScan Studio", "Connected");
+  run(1000.0);
+  assert(shownAsCode(LINK));
+  studioSays("Phone Paired!", "Ready to scan", 8.0f);
+  run(100.0);
+  assert(closed() && serialScreen.shows("Phone Paired!") && buttons("Start scan", "Menu"));
+
+  // While a motor moves, the way to stop it is more important. Then the code is back, like the menu.
+  request = pairPhone();
+  assert(studioSends(request, LINK, 118));
+  startTurntableMove(currentTurntableDeg() + 20.0f);
+  assert(isMotionActive() && on("Stop") && page.code == nullptr);
+  untilItStands();
+  assert(shownAsCode(LINK));
+  run(500.0);
+  press();
+  request = pairPhone();
+  startTurntableMove(currentTurntableDeg() + 20.0f);
+  assert(isMotionActive() && !studioSends(request, LINK, 118) && !codePageExplain(request, "Not now", ""));
+  untilItStands();
+  assert(studioSends(request, LINK, 118));
+  run(500.0);
+  press();
+
+  // Whatever else is more important closes it, and nothing that comes for it later opens it again
+  for (const char* what : {"press", "stop", "scan", "update"}) {
+    for (const bool answered : {false, true}) {
+      request = pairPhone();
+      assert(request != 0 && g_shared.pendingAction[0] != '\0');
+      if (answered) assert(studioSends(request, LINK, 118));
+      run(600.0);
+      assert(page.code != nullptr);
+      if (what[0] == 'p') press();
+      if (what == std::string("stop")) studioStops(), studioSays("OrbitScan Studio", "Connected");
+      if (what == std::string("scan")) studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
+      if (what[0] == 'u') lcdShowImmediate("Signed OTA...", "0.3.1");
+      run(100.0);
+      assert(closed() && !studioSends(request, LINK, 118) && !codePageExplain(request, "Late", "") && rig.done.empty());
+      studioSays("Scan Complete!", "96 photos saved");
+      run(100.0);
+      assert(page.code == nullptr);
+      lcdTriggerBanner("", "", 1UL, true);
+    }
+  }
+
+  // Closing it does not take back something newer that Studio has not seen yet
+  pairPhone();
+  startScanAtRig(100U);
+  run(600.0);
+  assert(page.code == nullptr && strcmp(g_shared.pendingAction, "start_scan") == 0);
+  run(4000.0);
+  pairPhone();
+  run(600.0);
+  press(1700.0);
+  assert(rig.did("stop") && strcmp(g_shared.pendingAction, "abort_scan") == 0);
+  run(4000.0);
+  g_shared.pendingAction[0] = '\0';  // It has now
+
+  // Sealed for another rig, or for an earlier request
+  request = pairPhone();
+  const std::string mine = codePagePublicKey(), other = ask("public " + std::string(64, '5'));
+  assert(mine.size() == 64 && !studioSends(request, LINK, 118, other) && explains("One moment...", ""));
+  assert(!codePageTake(request, "", "", 118) && !codePageTake(request, mine.c_str(), "zz", 118));
+  assert(!codePageTake(request, mine.c_str(), std::string(900, 'a').c_str(), 118));
+  assert(!studioSends(request - 1, LINK, 118) && !studioSends(0, LINK, 118));
+  const std::string sealed = ask("studio " + std::to_string(request - 1) + " " + mine + " " + LINK);
+  assert(!codePageTake(request, sealed.substr(0, 64).c_str(), sealed.substr(65).c_str(), 118));
+
+  // Not even Studio can leave it there for hours
+  assert(studioSends(request, LINK, 100000));
+  run(590000.0);
+  assert(shownAsCode(LINK));
+  run(11000.0);
+  assert(closed());
+  assert(studioSends(pairPhone(), LINK, 118));
+
+  // Studio does not answer. If it still does later, that counts.
+  run(600.0);
+  press();
+  request = pairPhone();
+  run(7000.0);
+  assert(explains("One moment...", ""));
+  run(1500.0);
+  assert(explains("No answer from", "OrbitScan Studio."));
+  assert(studioSends(request, LINK, 118));
+  run(600.0);
+  press();
+  request = pairPhone();
+  run(39000.0);
+  assert(closed());
+
+  // Studio says why there is none
+  request = pairPhone();
+  assert(codePageExplain(request, "In OrbitScan Studio,", "connect the rig again"));
+  run(20000.0);
+  assert(explains("In OrbitScan Studio,", "connect the rig again"));
+  run(11000.0);
+  assert(closed());
+
+  // No Studio has ever connected to this rig
+  const std::string studio = g_shared.studioCallbackUrl;
+  g_shared.studioCallbackUrl[0] = '\0';
+  assert(pairPhone() == 0);
+  run(9000.0);
+  assert(explains("Connect this rig in", "OrbitScan Studio."));
+  press();
+  strlcpy(g_shared.studioCallbackUrl, studio.c_str(), sizeof(g_shared.studioCallbackUrl));
+
+  // Not on the Wi-Fi, so there is nobody to ask
+  rig.connected = false;
+  assert(pairPhone() == 0 && explains("The rig has to be on", "your Wi-Fi first."));
+  run(500.0);
+  press();
+  assert(closed());
+  rig.connected = true;
+
+  // Too much for a small screen. One without any room for a code does not offer it.
+  serialScreen.room = 45;
+  assert(studioSends(pairPhone(), LINK + std::string(40, 'c'), 118));
+  run(100.0);
+  assert(explains("This screen is too", "small for the code."));
+  run(500.0);
+  press();
+  serialScreen.room = 0;
+  run(100.0);
+  choose("Menu");
+  assert(menu.count == 6 && !serialScreen.shows("Pair phone"));
+  choose("Close");
+
+  // Joining the setup Wi-Fi of the rig. A phone reads the password from the code, and a laptop needs it to read.
+  rig.apMode = true;
+  run(600.0);
+  secretsAllowed = true;
+  choose("Show code");
+  assert(explains("Type the password:", SETUP_PASSWORD));
+  run(500.0);
+  press();
+  serialScreen.room = 57;
+  run(600.0);
+  assert(on("Show code"));
+  press();
+  assert(shownAsCode(std::string("WIFI:T:WPA;S:OrbitScan-Rig-Setup;P:") + SETUP_PASSWORD + ";;"));
+  assert(serialScreen.shows("Join the rig Wi-Fi") && serialScreen.shows("Or type the password:") && serialScreen.shows(SETUP_PASSWORD));
+  run(119000.0);
+  assert(page.code != nullptr);
+  run(1500.0);
+  secretsAllowed = false;
+  run(1000.0);
+  assert(closed() && on("Show code"));
 }

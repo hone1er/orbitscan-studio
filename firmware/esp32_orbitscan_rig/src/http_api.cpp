@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "code_page.h"
 #include "config.h"
 #include "diagnostics.h"
 #include "knob_ui.h"
@@ -133,6 +134,7 @@ const char* httpApiSetupPassword() { return g_apPassword; }
 bool httpApiPendingRebootDue() { return g_pendingReboot && static_cast<long>(millis() - g_rebootAtMs) >= 0; }
 
 void httpApiRestart(bool intoSetup) {
+  lcdTriggerBanner("Restarting", "One moment...", 5000UL, true);
   if (intoSetup) {
     prefs.begin("orbitscan", false);
     prefs.putBool("setup_once", true);
@@ -168,6 +170,18 @@ static void loadOrCreateApPassword() {
   strlcpy(g_apPassword, stored.c_str(), sizeof(g_apPassword));
 }
 
+// OrbitScan Studio seals pairing codes for this key. To be called with the radio on, as above.
+static void loadOrCreatePairingKey() {
+  uint8_t secret[RIG_KEY_BYTES];
+  prefs.begin("orbitscan", false);
+  if (prefs.getBytes("pair_key", secret, sizeof(secret)) != sizeof(secret)) {
+    esp_fill_random(secret, sizeof(secret));
+    prefs.putBytes("pair_key", secret, sizeof(secret));
+  }
+  prefs.end();
+  codePageSetKey(secret);
+}
+
 void loadConfigFromNvs() {
   prefs.begin("orbitscan", true);
   g_wifiSsid = prefs.getString("wifi_ssid", "");
@@ -191,7 +205,6 @@ void loadConfigFromNvs() {
   g_menuSettings.brightness = constrain(prefs.getInt("brightness", 100), MENU_BRIGHTNESS_MIN, 100);
   g_menuSettings.darkAfterMin = max(0, prefs.getInt("dark_after", 0));
   g_menuSettings.knobReversed = prefs.getBool("knob_rev", false);
-  g_menuSettings.knobTurns = prefs.getBool("knob_turns", false);
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -252,7 +265,6 @@ void saveConfigToNvs() {
   prefs.putInt("brightness", g_menuSettings.brightness);
   prefs.putInt("dark_after", g_menuSettings.darkAfterMin);
   prefs.putBool("knob_rev", g_menuSettings.knobReversed);
-  prefs.putBool("knob_turns", g_menuSettings.knobTurns);
   prefs.end();
 }
 
@@ -383,6 +395,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
     doc["pending_action"] = nullptr;
   }
   doc["scan_photos"] = g_menuSettings.photos;
+  doc["pairing_key"] = codePagePublicKey();
   doc["callback_configured"] = (cbUrl[0] != '\0');
   doc["auth_required"] = authReq;
 
@@ -974,6 +987,30 @@ static void handleDisplay() {
   server.send(200, "application/json", out);
 }
 
+// Studio's answer when someone asks for a pairing code at the rig. SECURITY.md has the details.
+static void handlePairingCode() {
+  if (!requireAuth()) return;
+  if (!requireJsonContentType()) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+    sendJsonError(400, "Invalid JSON");
+    return;
+  }
+
+  const uint32_t request = doc["request"] | 0U;
+  const uint32_t seconds = doc["expires_in_s"] | 0U;
+  const bool taken = doc["sealed"].is<const char*>()
+                         ? codePageTake(request, doc["key"] | "", doc["sealed"] | "", seconds)
+                         : codePageExplain(request, doc["line1"] | "", doc["line2"] | "");
+  if (!taken) {
+    sendJsonError(409, "Nobody at the rig is waiting for this, or it was made for another rig");
+    return;
+  }
+  sendCorsHeaders(true);
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
 // ===================== SIGNED LAN OTA ENDPOINT (POST /ota) =====================
 struct OtaUploadSession {
   bool sawUpload = false;
@@ -1119,7 +1156,6 @@ static void handleOtaUpload() {
 
     // Release turntable coils safely before erasing inactive OTA slot (keeps ELEV_EN held!)
     releaseStepperCoils();
-    menuClose();  // Nobody can use it during the update, and it would cover the message
     lcdShowImmediate("Signed OTA...", g_ota.manifest.versionStr);
 
     mbedtls_sha256_init(&g_ota.shaCtx);
@@ -1344,10 +1380,10 @@ static void handleSetupPage() {
             "<select name='privacy'>"
             "<option value='1'");
   if (lcdPrivacy()) html += F(" selected");
-  html += F(">On: the rig's display hides network details. Press the knob twice to show them</option>"
+  html += F(">On: the rig's display hides the Wi-Fi details until someone asks for them</option>"
             "<option value='0'");
   if (!lcdPrivacy()) html += F(" selected");
-  html += F(">Off: always show Wi-Fi name, address and setup password</option></select>"
+  html += F(">Off: always show Wi-Fi name and address</option></select>"
             "<label>Optional API Token (X-OrbitScan-Token)</label>"
             "<input name='token' type='password' maxlength='64' placeholder='");
   html += hasToken ? F("Token set — leave blank to keep existing") : F("Optional shared secret (leave blank for open LAN)");
@@ -1379,7 +1415,8 @@ static void handleSetupPage() {
               "catch(e){msg.style.color='#fca5a5'; msg.textContent='Save failed: '+e;}"
               "});</script>");
   }
-  html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan; "
+  html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan, "
+            "or does what is highlighted on the rig's screen; "
             "long press (&ge;1.5s) stops the motors; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
 
   server.send(200, "text/html", html);
@@ -1556,7 +1593,7 @@ void connectWifiOrPortal(bool forcePortal) {
     digitalWrite(PIN_STATUS_LED, ((millis() / 250UL) % 2) ? HIGH : LOW);
     diagnosticsFeedWatchdog();
     for (int i = 0; i < 125; i++) {  // 250 ms, in steps short enough to keep the color screen moving
-      lcdServiceWhileConnecting(g_wifiSsid.c_str());
+      lcdServiceWhileConnecting();
       delay(2);
     }
     Serial.print(".");
@@ -1601,6 +1638,8 @@ void updateWifiReconnect() {
 }
 
 void httpApiRegisterRoutes() {
+  loadOrCreatePairingKey();
+
   // Collect auth, CORS, CSRF, and signed OTA headers explicitly for ESP32 WebServer
   const char* headerKeys[] = {
       "X-OrbitScan-Token",
@@ -1628,6 +1667,7 @@ void httpApiRegisterRoutes() {
   server.on("/leds", HTTP_POST, handleLeds);
   server.on("/leds/sequence", HTTP_POST, handleLedsSequence);
   server.on("/display", HTTP_POST, handleDisplay);
+  server.on("/pairing-code", HTTP_POST, handlePairingCode);
   server.on("/button/ack", HTTP_POST, handleButtonAck);
   server.on("/config", HTTP_POST, handleConfig);
   server.on("/ota", HTTP_POST, handleOtaFinish, handleOtaUpload);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /**
- * The menu that turning the knob opens on the screen (pure C++, zero Arduino dependencies).
+ * The menu on the screen (pure C++, zero Arduino dependencies). The main page has a button for it.
  *
  * It only knows its lists and where the user is. The caller does what turn() and press() ask for, and shows the lines.
  */
@@ -15,28 +15,26 @@ enum MenuItem : uint8_t {
   MENU_NONE,
   MENU_BACK,  // First line of every list: leaves it, or says no to a question
   MENU_YES,
-  MENU_SCAN,
-  MENU_START_SCAN,
   MENU_PHOTOS,
   MENU_MOVE,
   MENU_TABLE,
   MENU_ARM,
   MENU_GO_TO_START,
+  MENU_REVERSE_ARM,
   MENU_LIGHT,
+  MENU_PAIR_PHONE,
   MENU_SCREEN,
   MENU_BRIGHTNESS,
   MENU_DARK_AFTER,
   MENU_PRIVACY,
   MENU_REVERSE_KNOB,
   MENU_RIG,
-  MENU_REVERSE_ARM,
-  MENU_WIFI_SETUP,
-  MENU_RESTART,
-  MENU_ABOUT,
   MENU_ADDRESS,
   MENU_NETWORK,
   MENU_SIGNAL,
-  MENU_SOFTWARE
+  MENU_SOFTWARE,
+  MENU_WIFI_SETUP,
+  MENU_RESTART
 };
 
 enum MenuKind : uint8_t {

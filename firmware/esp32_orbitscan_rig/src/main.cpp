@@ -8,7 +8,8 @@
  *  - diagnostics.*       : esp_task_wdt watchdog & esp_reset_reason() reporting
  *  - motion_controller.* : S-curve turntable/arm stepping, 3-phase homing, button webhook
  *  - lcd_ui.*            : optional 1602A I2C LCD (PCF8574A 0x3F / PCF8574 0x27), and screens of the screens library
- *  - knob_ui.*           : start button or knob (knob.*), and the menu it opens on such a screen (rig_menu.*)
+ *  - knob_ui.*           : start button or knob (knob.*), and what it can choose on such a screen (rig_home.*, rig_menu.*)
+ *  - code_page.*         : QR codes on such a screen, for pairing a phone
  *  - http_api.*          : REST API, Captive Portal (/setup), NVS & Wi-Fi/mDNS lifecycle
  */
 
@@ -104,9 +105,9 @@ void loop() {
   const bool motionActive = isMotionActive();
   if (static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
     lastDisplayMs = millis();
-    knobService();
-    // Never perform I2C LCD writes while steppers or homing are actively stepping
+    // Never while steppers or homing are actively stepping: writing to a display would disturb that
     if (!motionActive) {
+      knobService();
       String ipStr = httpApiCurrentIpString();
       String ssidStr = httpApiWifiSsid();
       lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
