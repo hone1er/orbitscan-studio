@@ -998,13 +998,10 @@ static void handlePairingCode() {
     return;
   }
 
-  const uint32_t request = doc["request"] | 0U;
-  const uint32_t seconds = doc["expires_in_s"] | 0U;
-  const bool taken = doc["sealed"].is<const char*>()
-                         ? codePageTake(request, doc["key"] | "", doc["sealed"] | "", seconds)
-                         : codePageExplain(request, doc["line1"] | "", doc["line2"] | "");
-  if (!taken) {
-    sendJsonError(409, "Nobody at the rig is waiting for this, or it was made for another rig");
+  const PairingAnswer answer = {doc["request"] | 0U,      doc["key"] | "",   doc["sealed"] | "",
+                                doc["expires_in_s"] | 0U, doc["line1"] | "", doc["line2"] | ""};
+  if (!codePageTake(answer)) {
+    sendJsonError(409, "Nobody at the rig is waiting for this, or it cannot be used on this rig");
     return;
   }
   sendCorsHeaders(true);

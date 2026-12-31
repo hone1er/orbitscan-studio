@@ -265,5 +265,9 @@ uint32_t asksForCode() {
 bool studioSends(uint32_t request, const std::string& link, uint32_t seconds, const std::string& toKey) {
   const std::string sealed = ask("studio " + std::to_string(request) + " " + toKey + " " + link);
   const size_t space = sealed.find(' ');
-  return codePageTake(request, sealed.substr(0, space).c_str(), sealed.substr(space + 1).c_str(), seconds);
+  return codePageTake({request, sealed.substr(0, space).c_str(), sealed.substr(space + 1).c_str(), seconds, "", ""});
+}
+
+bool studioExplains(uint32_t request, const char* line1, const char* line2) {
+  return codePageTake({request, "", "", 0U, line1, line2});
 }

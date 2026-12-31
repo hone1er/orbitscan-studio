@@ -191,6 +191,7 @@ void studioSays(const char* line1, const char* line2, float seconds = 0.0f);
 void studioStops();
 uint32_t asksForCode();  // The number of the request for a pairing code that Studio has just got, or 0
 bool studioSends(uint32_t request, const std::string& link, uint32_t seconds, const std::string& toKey = codePagePublicKey());
+bool studioExplains(uint32_t request, const char* line1, const char* line2);  // Why there is no code
 std::string ask(const std::string& question);  // The test in Python answers, see tests/test_rig_screen.py
 
 void homeScenario();

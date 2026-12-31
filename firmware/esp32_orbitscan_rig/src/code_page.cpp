@@ -61,11 +61,11 @@ static size_t fromHex(const char* hex, uint8_t* out, size_t size) {
 
 // Studio makes a new key pair for every code. Only the two of them can work out the same secret, and it only fits this
 // request, so an old answer cannot be used again.
-static bool openSeal(uint32_t request, const char* studioKeyHex, const char* sealedHex, char (&link)[LONGEST_LINK + 1]) {
+static bool openSeal(const PairingAnswer& answer, char (&link)[LONGEST_LINK + 1]) {
   uint8_t studioKey[RIG_KEY_BYTES], shared[RIG_KEY_BYTES], key[crypto_hash_sha256_BYTES];
   uint8_t sealed[LONGEST_LINK + SEAL_BYTES];
-  if (g_publicHex[0] == '\0' || fromHex(studioKeyHex, studioKey, sizeof(studioKey)) != sizeof(studioKey)) return false;
-  const size_t length = fromHex(sealedHex, sealed, sizeof(sealed));
+  if (g_publicHex[0] == '\0' || fromHex(answer.studioKey, studioKey, sizeof(studioKey)) != sizeof(studioKey)) return false;
+  const size_t length = fromHex(answer.sealed, sealed, sizeof(sealed));
   if (length <= SEAL_BYTES || crypto_scalarmult(shared, g_secret, studioKey) != 0) return false;
 
   uint8_t about[sizeof(SEAL_NAME) - 1 + 4 + 3 * RIG_KEY_BYTES];
@@ -74,6 +74,7 @@ static bool openSeal(uint32_t request, const char* studioKeyHex, const char* sea
     memcpy(end, bytes, size);
     end += size;
   };
+  const uint32_t request = answer.request;
   const uint8_t number[4] = {static_cast<uint8_t>(request >> 24), static_cast<uint8_t>(request >> 16),
                              static_cast<uint8_t>(request >> 8), static_cast<uint8_t>(request)};
   add(SEAL_NAME, sizeof(SEAL_NAME) - 1);
@@ -139,29 +140,26 @@ void codePageJoinWifi() {
   if (!makeCode(wifi)) screenCopyText(g_code.text1, sizeof(g_code.text1), "Type the password:");
 }
 
-// Not while a motor moves, because opening the seal takes too long for that
-static bool waitsFor(uint32_t request) {
-  return !isMotionActive() && codePageIsOpen() && request != 0 && request == g_request;
-}
-
 static void endRequest() {
   if (g_request != 0) withdrawRequest(g_request);
   g_request = 0;
 }
 
-bool codePageTake(uint32_t request, const char* studioKeyHex, const char* sealedHex, uint32_t seconds) {
-  char link[LONGEST_LINK + 1];
-  if (!waitsFor(request) || !openSeal(request, studioKeyHex, sealedHex, link)) return false;
-  endRequest();
-  turnTo(PAGE_SHOWS, min(seconds, LONGEST_S) * 1000UL, "Point your phone's", "camera at the code.");
-  if (!makeCode(link)) turnTo(PAGE_SHOWS, EXPLAIN_MS, "This screen is too", "small for the code.");
-  return true;
-}
+bool codePageTake(const PairingAnswer& answer) {
+  if (isMotionActive()) return false;  // Opening the seal takes too long for that
+  if (!codePageIsOpen() || answer.request == 0 || answer.request != g_request) return false;
 
-bool codePageExplain(uint32_t request, const char* line1, const char* line2) {
-  if (!waitsFor(request)) return false;
+  if (answer.sealed[0] == '\0') {
+    if (answer.line1[0] == '\0') return false;  // Neither a code nor a reason
+    endRequest();
+    turnTo(PAGE_SHOWS, EXPLAIN_MS, answer.line1, answer.line2);
+    return true;
+  }
+  char link[LONGEST_LINK + 1];
+  if (answer.seconds == 0 || !openSeal(answer, link)) return false;
   endRequest();
-  turnTo(PAGE_SHOWS, EXPLAIN_MS, line1, line2);
+  turnTo(PAGE_SHOWS, min(answer.seconds, LONGEST_S) * 1000UL, "Point your phone's", "camera at the code.");
+  if (!makeCode(link)) turnTo(PAGE_SHOWS, EXPLAIN_MS, "This screen is too", "small for the code.");
   return true;
 }
 

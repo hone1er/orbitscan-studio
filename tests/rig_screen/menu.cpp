@@ -940,7 +940,7 @@ void codeScenario() {
   run(100.0);
   assert(shownAsCode(LINK) && page.code->size == 45 && page.timeLeft > 990 && on("Close") && rig.done.empty());
   assert(serialScreen.shows("Point your phone's") && serialScreen.shows("camera at the code."));
-  assert(!studioSends(request, LINK, 118) && !codePageExplain(0, "Nobody has asked", ""));  // It has been answered
+  assert(!studioSends(request, LINK, 118) && !studioExplains(0, "Nobody has asked", ""));  // It has been answered
   g_menuSettings.darkAfterMin = 1;
   turn(3);
   run(110000.0);
@@ -976,7 +976,7 @@ void codeScenario() {
   press();
   request = pairPhone();
   startTurntableMove(currentTurntableDeg() + 20.0f);
-  assert(isMotionActive() && !studioSends(request, LINK, 118) && !codePageExplain(request, "Not now", ""));
+  assert(isMotionActive() && !studioSends(request, LINK, 118) && !studioExplains(request, "Not now", ""));
   untilItStands();
   assert(studioSends(request, LINK, 118));
   run(500.0);
@@ -995,7 +995,7 @@ void codeScenario() {
       if (what == std::string("scan")) studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
       if (what[0] == 'u') lcdShowImmediate("Signed OTA...", "0.3.1");
       run(100.0);
-      assert(closed() && !studioSends(request, LINK, 118) && !codePageExplain(request, "Late", "") && rig.done.empty());
+      assert(closed() && !studioSends(request, LINK, 118) && !studioExplains(request, "Late", "") && rig.done.empty());
       studioSays("Scan Complete!", "96 photos saved");
       run(100.0);
       assert(page.code == nullptr);
@@ -1020,11 +1020,17 @@ void codeScenario() {
   request = pairPhone();
   const std::string mine = codePagePublicKey(), other = ask("public " + std::string(64, '5'));
   assert(mine.size() == 64 && !studioSends(request, LINK, 118, other) && explains("One moment...", ""));
-  assert(!codePageTake(request, "", "", 118) && !codePageTake(request, mine.c_str(), "zz", 118));
-  assert(!codePageTake(request, mine.c_str(), std::string(900, 'a').c_str(), 118));
+  const std::string tooLong(900, 'a');
+  assert(!codePageTake({request, "", "zz", 118, "", ""}) && !codePageTake({request, mine.c_str(), "zz", 118, "", ""}));
+  assert(!codePageTake({request, mine.c_str(), tooLong.c_str(), 118, "", ""}));
   assert(!studioSends(request - 1, LINK, 118) && !studioSends(0, LINK, 118));
   const std::string sealed = ask("studio " + std::to_string(request - 1) + " " + mine + " " + LINK);
-  assert(!codePageTake(request, sealed.substr(0, 64).c_str(), sealed.substr(65).c_str(), 118));
+  assert(!codePageTake({request, sealed.substr(0, 64).c_str(), sealed.substr(65).c_str(), 118, "", ""}));
+
+  // Nor something that says nothing, or that is over already
+  assert(!studioExplains(request, "", "") && !studioExplains(request, "", "OrbitScan Studio.") && !studioSends(request, LINK, 0));
+  run(100.0);
+  assert(explains("One moment...", ""));
 
   // Not even Studio can leave it there for hours
   assert(studioSends(request, LINK, 100000));
@@ -1051,7 +1057,7 @@ void codeScenario() {
 
   // Studio says why there is none
   request = pairPhone();
-  assert(codePageExplain(request, "Allow this first in", "OrbitScan Studio."));
+  assert(studioExplains(request, "Allow this first in", "OrbitScan Studio."));
   run(20000.0);
   assert(explains("Allow this first in", "OrbitScan Studio."));
   run(11000.0);

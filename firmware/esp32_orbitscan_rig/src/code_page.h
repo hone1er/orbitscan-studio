@@ -22,7 +22,13 @@ void codePageClose();
 bool codePageIsOpen();
 void codePageShow(orbitscan::ScreenPage& page);
 
-// Studio's answer to the request with this number: a code, or two lines about why there is none.
-// False when nobody waits for it any more, or when it was not made for this rig.
-bool codePageTake(uint32_t request, const char* studioKeyHex, const char* sealedHex, uint32_t seconds);
-bool codePageExplain(uint32_t request, const char* line1, const char* line2);
+// What Studio answers: a code, or two lines about why there is none
+struct PairingAnswer {
+  uint32_t request;       // Number of the request
+  const char* studioKey;  // Hex digits, and so is the next one
+  const char* sealed;     // The link, or "" without a code
+  uint32_t seconds;       // How long the code works
+  const char* line1;
+  const char* line2;
+};
+bool codePageTake(const PairingAnswer& answer);  // False if nobody waits for it, or it cannot be used on this rig
