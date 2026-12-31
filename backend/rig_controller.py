@@ -169,6 +169,13 @@ class RigController:
         self.sweep_supported: bool = False
         self.led_sequence_supported: bool = False
         self.led_quadrants: int = 0
+        self.shaper_supported: bool = False
+        self.input_shaper: Dict[str, Any] = {
+            "type": "none",
+            "tt_freq_hz": 0.0,
+            "elev_freq_hz": 0.0,
+            "damping": 0.05,
+        }
         self.pairing_key: str = ""  # Of the connected rig, or "" when its software cannot show a pairing code
         self.trusted_pairing_key: Optional[str] = None  # The owner's choice: this key, "" for none, None for not asked yet
         self._status_epoch: str = uuid.uuid4().hex[:8]
@@ -462,11 +469,14 @@ class RigController:
             "sweep_supported": self.sweep_supported,
             "led_sequence_supported": self.led_sequence_supported,
             "led_quadrants": 4 if (self.led_quadrants >= 4 or self.led_sequence_supported) else int(self.led_quadrants),
+            "shaper_supported": self.shaper_supported,
+            "input_shaper": dict(self.input_shaper),
             "pairing_allowed": self.pairing_allowed,
             "capabilities": {
                 "led_quadrants": bool(self.led_quadrants >= 4 or self.led_sequence_supported),
                 "led_sequence_supported": bool(self.led_sequence_supported),
                 "sweep_supported": bool(self.sweep_supported),
+                "shaper_supported": bool(self.shaper_supported),
             },
         }
 
@@ -541,6 +551,13 @@ class RigController:
             self.sweep_supported = False
             self.led_sequence_supported = False
             self.led_quadrants = 0
+            self.shaper_supported = True
+            self.input_shaper = {
+                "type": "none",
+                "tt_freq_hz": 0.0,
+                "elev_freq_hz": 0.0,
+                "damping": 0.05,
+            }
             self.pairing_key = ""
             self.name = self._lookup_saved_rig_name(is_simulated=True)
             await self._emit_status_update()
@@ -634,6 +651,13 @@ class RigController:
             self.sweep_supported = False
             self.led_sequence_supported = False
             self.led_quadrants = 0
+            self.shaper_supported = False
+            self.input_shaper = {
+                "type": "none",
+                "tt_freq_hz": 0.0,
+                "elev_freq_hz": 0.0,
+                "damping": 0.05,
+            }
             self.pairing_key = ""
             self.name = None
             self._apply_remote_status(data)
@@ -701,6 +725,13 @@ class RigController:
         self.sweep_supported = False
         self.led_sequence_supported = False
         self.led_quadrants = 0
+        self.shaper_supported = False
+        self.input_shaper = {
+            "type": "none",
+            "tt_freq_hz": 0.0,
+            "elev_freq_hz": 0.0,
+            "damping": 0.05,
+        }
         self.pairing_key = ""
         self._stop_requested = True
         await self._close_client()
@@ -810,6 +841,37 @@ class RigController:
             self.sweep_id = str(raw_sid).strip()[:64] if isinstance(raw_sid, str) and raw_sid.strip() else None
         if "sweep_supported" in data:
             self.sweep_supported = bool(data["sweep_supported"])
+        if "shaper_supported" in data:
+            self.shaper_supported = bool(data["shaper_supported"])
+        if isinstance(data.get("input_shaper"), dict):
+            sh = data["input_shaper"]
+            raw_type = str(sh.get("type") or "none").strip().lower()
+            stype = raw_type if raw_type in ("none", "zv", "zvd", "ei") else "none"
+            try:
+                tt_hz = float(sh.get("tt_freq_hz") or 0.0)
+                if not math.isfinite(tt_hz) or tt_hz < 0.0:
+                    tt_hz = 0.0
+            except (TypeError, ValueError):
+                tt_hz = 0.0
+            try:
+                el_hz = float(sh.get("elev_freq_hz") or 0.0)
+                if not math.isfinite(el_hz) or el_hz < 0.0:
+                    el_hz = 0.0
+            except (TypeError, ValueError):
+                el_hz = 0.0
+            try:
+                damp = float(sh.get("damping") if sh.get("damping") is not None else 0.05)
+                if not math.isfinite(damp):
+                    damp = 0.05
+                damp = max(0.01, min(0.35, damp))
+            except (TypeError, ValueError):
+                damp = 0.05
+            self.input_shaper = {
+                "type": stype,
+                "tt_freq_hz": round(min(60.0, tt_hz), 2),
+                "elev_freq_hz": round(min(60.0, el_hz), 2),
+                "damping": round(damp, 3),
+            }
         if "led_sequence_supported" in data:
             self.led_sequence_supported = bool(data["led_sequence_supported"])
         if "led_quadrants" in data and data["led_quadrants"] is not None:
@@ -1087,6 +1149,83 @@ class RigController:
             elif mode == "servo":
                 self.arm_homed = True
 
+        await self._emit_status_update()
+        return self.status_dict()
+
+    async def set_input_shaper(
+        self,
+        *,
+        shaper_type: str,
+        tt_freq_hz: float = 0.0,
+        elev_freq_hz: float = 0.0,
+        damping: float = 0.05,
+    ) -> Dict[str, Any]:
+        """Configure ESP32 Klipper-style Input Shaper (`POST /config` with `input_shaper`)."""
+        if not self.connected or not self.url:
+            raise RuntimeError("ESP32 rig is not connected")
+        clean_type = str(shaper_type or "").strip().lower()
+        if clean_type == "off":
+            clean_type = "none"
+        if clean_type not in ("none", "zv", "zvd", "ei"):
+            raise ValueError("shaper_type must be 'none', 'zv', 'zvd', or 'ei'")
+
+        def _val_freq(raw: Any, label: str) -> float:
+            if isinstance(raw, bool):
+                raise ValueError(f"{label} must be 0 or between 1.0 and 60.0 Hz")
+            try:
+                v = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{label} must be 0 or between 1.0 and 60.0 Hz") from exc
+            if not math.isfinite(v) or not (v == 0.0 or 1.0 <= v <= 60.0):
+                raise ValueError(f"{label} must be 0 or between 1.0 and 60.0 Hz")
+            return round(v, 2)
+
+        if isinstance(damping, bool):
+            raise ValueError("damping must be between 0.01 and 0.35")
+        try:
+            clean_damp = float(damping)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("damping must be between 0.01 and 0.35") from exc
+        if not math.isfinite(clean_damp) or not (0.01 <= clean_damp <= 0.35):
+            raise ValueError("damping must be between 0.01 and 0.35")
+
+        payload = {
+            "type": clean_type,
+            "tt_freq_hz": _val_freq(tt_freq_hz, "tt_freq_hz"),
+            "elev_freq_hz": _val_freq(elev_freq_hz, "elev_freq_hz"),
+            "damping": round(clean_damp, 3),
+        }
+
+        if self.is_simulated:
+            self.input_shaper = dict(payload)
+            await self._emit_status_update()
+            return self.status_dict()
+
+        if not self.shaper_supported:
+            raise ValueError(
+                "Rig firmware does not support Input Shaping yet — flash v0.3.1+ firmware to enable on-rig shaping."
+            )
+
+        client = self._get_client()
+        resp = await client.post(
+            f"{self.url}/config",
+            json={"input_shaper": payload},
+            headers=self._headers(self.url),
+            timeout=5.0,
+        )
+        if resp.status_code == 409:
+            raise RuntimeError("Cannot update input_shaper while the rig motors are moving.")
+        if resp.status_code == 400:
+            detail = "Invalid input_shaper configuration rejected by rig."
+            try:
+                err_body = resp.json()
+                if isinstance(err_body, dict) and err_body.get("error"):
+                    detail = str(err_body["error"])
+            except Exception:
+                pass
+            raise ValueError(detail)
+        resp.raise_for_status()
+        self._apply_remote_status(resp.json())
         await self._emit_status_update()
         return self.status_dict()
 

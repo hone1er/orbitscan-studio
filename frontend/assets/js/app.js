@@ -139,6 +139,7 @@ import {
 import { createBenchWizardController } from "./bench_wizard.js";
 import { createGuidesHubController } from "./guides_hub.js";
 import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal_wizard.js";
+import { createRigVibrationController } from "./rig_vibration_ui.js";
 import {
   DEFAULT_STUDIO_PREFS,
   STUDIO_MATERIALS,
@@ -236,6 +237,7 @@ import {
     let lastRigSnapshot = null;
     let lastRigCalibration = null;
     let rigCalWizardRef = null;
+    let rigVibrationRef = null;
     let printerConnectRef = null;
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
@@ -1755,6 +1757,7 @@ import {
         ? `AutoRig calibration mismatch: ${badge.mismatchReasons.join(", ")}`
         : "AutoRig Kinematic Calibration";
       lastRigCalBadgeState = badge;
+      rigVibrationRef?.syncPill?.();
       syncStudioShellState();
     }
 
@@ -4840,6 +4843,8 @@ import {
             lastRigCalibration = msg.calibration_run.rig_calibration;
             updateRigCalibrationPill();
           }
+        } else if (msg.type === "rig_vibration_update" && msg.vibration_run) {
+          rigVibrationRef?.applyLiveUpdate(msg.vibration_run);
         } else if (msg.type === "rig_stop_failed") {
           showRigStopFailedAlert(msg.error || msg.message || "Rig did not confirm emergency stop.");
         } else if (msg.type === "rig_stop_recovered") {
@@ -16818,6 +16823,26 @@ import {
     rigCalWizardRef = rigCalWizard;
     document.getElementById("btnOpenRigCalWizard")?.addEventListener("click", () => {
       rigCalWizard.open(getCurrentRigCalContext());
+    });
+
+    const rigVibration = createRigVibrationController({
+      modalEl: document.getElementById("rigVibrationModal"),
+      pillBtnEl: document.getElementById("btnOpenRigVibModal"),
+      openModalFn: openModal,
+      closeModalFn: closeModal,
+      fetchFn: (...args) => fetch(...args),
+      showToast,
+      getRigStatus: () => lastRigSnapshot,
+      onUpdated: (_profile, rigStatus) => {
+        if (rigStatus && typeof rigStatus === "object") {
+          lastRigSnapshot = rigStatus;
+          renderRigState(rigStatus, null);
+        }
+      },
+    });
+    rigVibrationRef = rigVibration;
+    document.getElementById("btnOpenRigVibModal")?.addEventListener("click", () => {
+      rigVibration.open();
     });
 
     // §6 In-App Build & Wiring Guides Hub Modal

@@ -542,114 +542,133 @@ def solve_rig_kinematics(
         if c2a_samples:
             R_c2a_init = _project_so3(np.mean(c2a_samples, axis=0))
 
-    # 5. SciPy nonlinear least-squares polish (disable sag_cos_deg for < 4 rings to kill collinearity)
-    use_sag = bool(n_elevs >= 4 and use_rot_coupling)
-
-    def _unpack(
-        x: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float]:
-        cx, cy = float(x[0]), float(x[1])
-        at1, at2 = float(x[2]), float(x[3])
-        c_vec = np.array([cx, cy, 0.0], dtype=np.float64)
-        a_vec = ax_z0 + at1 * ax_e1 + at2 * ax_e2
-        a_vec /= max(float(np.linalg.norm(a_vec)), 1e-12)
-        if n_elevs >= 2:
-            p_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
-            u_t1, u_t2 = float(x[7]), float(x[8])
-            u_vec = ar_z0 + u_t1 * ar_e1 + u_t2 * ar_e2
-            u_vec /= max(float(np.linalg.norm(u_vec)), 1e-12)
-            cur_e1, cur_e2 = _gram_schmidt_perp_frame(u_vec, ar_e1)
-            off_vec = float(x[9]) * cur_e1 + float(x[10]) * cur_e2
-            if use_rot_coupling:
-                a_scale = float(x[11])
-                cr = np.array([float(x[12]), float(x[13]), float(x[14])], dtype=np.float64)
-                cn = float(np.linalg.norm(cr))
-                R_c2a = R_c2a_init @ (_rodrigues_matrix(cr / cn, cn) if cn > 1e-12 else np.eye(3, dtype=np.float64))
-                sag_cos = float(x[15]) if use_sag else 0.0
-            else:
-                a_scale = 1.0
-                R_c2a = R_c2a_init
-                sag_cos = 0.0
-        else:
-            p_vec = c_vec.copy()
-            u_vec = ar_z0.copy()
-            off_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
-            a_scale = 1.0
-            R_c2a = R_c2a_init
-            sag_cos = 0.0
-        return c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos
-
-    if n_elevs >= 2 and use_rot_coupling:
-        x0_list = [
-            center_init[0], center_init[1], 0.0, 0.0,
-            pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
-            o1_init, o2_init,
-            float(np.clip(arm_angle_scale_init, 0.76, 1.24)),
-            0.0, 0.0, 0.0,
-        ]
-        lb_list = [-np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, 0.75, -1.0, -1.0, -1.0]
-        ub_list = [np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, 1.25, 1.0, 1.0, 1.0]
-        if use_sag:
-            x0_list.append(0.0)
-            lb_list.append(-25.0)
-            ub_list.append(25.0)
-        x0 = np.array(x0_list, dtype=np.float64)
-        lb = np.array(lb_list, dtype=np.float64)
-        ub = np.array(ub_list, dtype=np.float64)
-    elif n_elevs >= 2:
-        x0 = np.array(
-            [
-                center_init[0], center_init[1], 0.0, 0.0,
-                pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
-                o1_init, o2_init,
-            ],
-            dtype=np.float64,
-        )
-        lb = np.full(len(x0), -np.inf, dtype=np.float64)
-        ub = np.full(len(x0), np.inf, dtype=np.float64)
-    else:
-        x0 = np.array(
-            [
-                center_init[0], center_init[1], 0.0, 0.0,
-                cam_offset_init[0], cam_offset_init[1], cam_offset_init[2],
-            ],
-            dtype=np.float64,
-        )
-        lb = np.full(len(x0), -np.inf, dtype=np.float64)
-        ub = np.full(len(x0), np.inf, dtype=np.float64)
-
+    # 5. SciPy nonlinear least-squares polish (two-stage sag_cos_deg gating kills collinear hallucination)
+    allow_sag = bool(n_elevs >= 4 and use_rot_coupling)
     rot_weight_mm_per_rad = 150.0
     valid_rot_indices = [i for i, r in enumerate(rotations) if r is not None]
 
-    def _residuals(x: np.ndarray) -> np.ndarray:
-        c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos = _unpack(x)
-        pred = _forward_camera_centers(
-            tt_deg, arm_deg, c_vec, a_vec, best_tt_sign, p_vec, u_vec, best_arm_sign, off_vec, a_scale, sag_cos
-        )
-        parts: List[np.ndarray] = [(pred - pts).reshape(-1)]
-        if use_rot_coupling:
-            rot_res = np.empty(len(valid_rot_indices) * 3, dtype=np.float64)
-            for j, idx in enumerate(valid_rot_indices):
-                R_tt = _rodrigues_matrix(a_vec, best_tt_sign * math.radians(float(tt_deg[idx])))
-                eff_arm = _effective_arm_angle_deg(float(arm_deg[idx]), a_scale, sag_cos)
-                R_arm = _rodrigues_matrix(u_vec, best_arm_sign * math.radians(eff_arm))
-                R_pred = R_tt @ R_arm @ R_c2a
-                rot_res[j * 3 : (j + 1) * 3] = rot_weight_mm_per_rad * _rodrigues_vec(R_pred.T @ rotations[idx])
-            parts.append(rot_res)
-            if n_elevs >= 2:
-                parts.append(np.array([15.0 * float(np.dot(u_vec, a_vec))], dtype=np.float64))
-            if use_sag:
-                parts.append(np.array([0.10 * sag_cos], dtype=np.float64))
-        return np.concatenate(parts)
+    def _solve_stage(enable_sag: bool):
+        use_sag = bool(enable_sag and allow_sag)
 
-    opt = least_squares(_residuals, x0, bounds=(lb, ub), method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=400)
-    x_sol = opt.x if (opt.x is not None and np.all(np.isfinite(opt.x))) else x0
-    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale, _R_c2a_sol, arm_sag_cos_deg = _unpack(x_sol)
-    if not _is_arm_mapping_monotonic(arm_angle_scale, arm_sag_cos_deg):
-        arm_sag_cos_deg = 0.0
-    if axis_unit[2] < 0:
-        axis_unit = -axis_unit
-        best_tt_sign = -best_tt_sign
+        def _unpack(
+            x: np.ndarray,
+        ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, float]:
+            cx, cy = float(x[0]), float(x[1])
+            at1, at2 = float(x[2]), float(x[3])
+            c_vec = np.array([cx, cy, 0.0], dtype=np.float64)
+            a_vec = ax_z0 + at1 * ax_e1 + at2 * ax_e2
+            a_vec /= max(float(np.linalg.norm(a_vec)), 1e-12)
+            if n_elevs >= 2:
+                p_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
+                u_t1, u_t2 = float(x[7]), float(x[8])
+                u_vec = ar_z0 + u_t1 * ar_e1 + u_t2 * ar_e2
+                u_vec /= max(float(np.linalg.norm(u_vec)), 1e-12)
+                cur_e1, cur_e2 = _gram_schmidt_perp_frame(u_vec, ar_e1)
+                off_vec = float(x[9]) * cur_e1 + float(x[10]) * cur_e2
+                if use_rot_coupling:
+                    a_scale = float(x[11])
+                    cr = np.array([float(x[12]), float(x[13]), float(x[14])], dtype=np.float64)
+                    cn = float(np.linalg.norm(cr))
+                    R_c2a = R_c2a_init @ (_rodrigues_matrix(cr / cn, cn) if cn > 1e-12 else np.eye(3, dtype=np.float64))
+                    sag_cos = float(x[15]) if use_sag else 0.0
+                else:
+                    a_scale = 1.0
+                    R_c2a = R_c2a_init
+                    sag_cos = 0.0
+            else:
+                p_vec = c_vec.copy()
+                u_vec = ar_z0.copy()
+                off_vec = np.array([float(x[4]), float(x[5]), float(x[6])], dtype=np.float64)
+                a_scale = 1.0
+                R_c2a = R_c2a_init
+                sag_cos = 0.0
+            return c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos
+
+        if n_elevs >= 2 and use_rot_coupling:
+            x0_list = [
+                center_init[0], center_init[1], 0.0, 0.0,
+                pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
+                o1_init, o2_init,
+                float(np.clip(arm_angle_scale_init, 0.76, 1.24)),
+                0.0, 0.0, 0.0,
+            ]
+            lb_list = [-np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, -np.inf, -1.0, -1.0, -np.inf, -np.inf, 0.75, -1.0, -1.0, -1.0]
+            ub_list = [np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, np.inf, 1.0, 1.0, np.inf, np.inf, 1.25, 1.0, 1.0, 1.0]
+            if use_sag:
+                x0_list.append(0.0)
+                lb_list.append(-25.0)
+                ub_list.append(25.0)
+            x0 = np.array(x0_list, dtype=np.float64)
+            lb = np.array(lb_list, dtype=np.float64)
+            ub = np.array(ub_list, dtype=np.float64)
+        elif n_elevs >= 2:
+            x0 = np.array(
+                [
+                    center_init[0], center_init[1], 0.0, 0.0,
+                    pivot_init[0], pivot_init[1], pivot_init[2], 0.0, 0.0,
+                    o1_init, o2_init,
+                ],
+                dtype=np.float64,
+            )
+            lb = np.full(len(x0), -np.inf, dtype=np.float64)
+            ub = np.full(len(x0), np.inf, dtype=np.float64)
+        else:
+            x0 = np.array(
+                [
+                    center_init[0], center_init[1], 0.0, 0.0,
+                    cam_offset_init[0], cam_offset_init[1], cam_offset_init[2],
+                ],
+                dtype=np.float64,
+            )
+            lb = np.full(len(x0), -np.inf, dtype=np.float64)
+            ub = np.full(len(x0), np.inf, dtype=np.float64)
+
+        def _residuals(x: np.ndarray) -> np.ndarray:
+            c_vec, a_vec, p_vec, u_vec, off_vec, a_scale, R_c2a, sag_cos = _unpack(x)
+            pred = _forward_camera_centers(
+                tt_deg, arm_deg, c_vec, a_vec, best_tt_sign, p_vec, u_vec, best_arm_sign, off_vec, a_scale, sag_cos
+            )
+            parts: List[np.ndarray] = [(pred - pts).reshape(-1)]
+            if use_rot_coupling:
+                rot_res = np.empty(len(valid_rot_indices) * 3, dtype=np.float64)
+                for j, idx in enumerate(valid_rot_indices):
+                    R_tt = _rodrigues_matrix(a_vec, best_tt_sign * math.radians(float(tt_deg[idx])))
+                    eff_arm = _effective_arm_angle_deg(float(arm_deg[idx]), a_scale, sag_cos)
+                    R_arm = _rodrigues_matrix(u_vec, best_arm_sign * math.radians(eff_arm))
+                    R_pred = R_tt @ R_arm @ R_c2a
+                    rot_res[j * 3 : (j + 1) * 3] = rot_weight_mm_per_rad * _rodrigues_vec(R_pred.T @ rotations[idx])
+                parts.append(rot_res)
+                if n_elevs >= 2:
+                    parts.append(np.array([15.0 * float(np.dot(u_vec, a_vec))], dtype=np.float64))
+                if use_sag:
+                    parts.append(np.array([0.10 * sag_cos], dtype=np.float64))
+            return np.concatenate(parts)
+
+        opt = least_squares(_residuals, x0, bounds=(lb, ub), method="trf", ftol=1e-11, xtol=1e-11, gtol=1e-11, max_nfev=400)
+        x_sol = opt.x if (opt.x is not None and np.all(np.isfinite(opt.x))) else x0
+        unpacked = _unpack(x_sol)
+        c_s, a_s, p_s, u_s, off_s, s_s, _R_s, sag_s = unpacked
+        if not _is_arm_mapping_monotonic(s_s, sag_s):
+            sag_s = 0.0
+        sign_s = best_tt_sign
+        if a_s[2] < 0:
+            a_s = -a_s
+            sign_s = -sign_s
+        pred_s = _forward_camera_centers(
+            tt_deg, arm_deg, c_s, a_s, sign_s, p_s, u_s, best_arm_sign, off_s, s_s, sag_s
+        )
+        rms_s = float(np.sqrt(np.mean(np.sum((pred_s - pts) ** 2, axis=1))))
+        return rms_s, (c_s, a_s, p_s, u_s, off_s, s_s, sag_s, sign_s), _unpack, _residuals, x_sol, lb, ub
+
+    rms_nosag, params_stage, _unpack, _residuals, x_sol, lb, ub = _solve_stage(enable_sag=False)
+    if allow_sag:
+        rms_sag, params_sag, unpack_sag, res_sag, x_sag, lb_sag, ub_sag = _solve_stage(enable_sag=True)
+        if math.isfinite(rms_sag) and rms_sag < rms_nosag * 0.95:
+            params_stage, _unpack, _residuals, x_sol, lb, ub = (
+                params_sag, unpack_sag, res_sag, x_sag, lb_sag, ub_sag
+            )
+
+    center_mm, axis_unit, pivot_mm, arm_axis_unit, cam_offset_mm, arm_angle_scale, arm_sag_cos_deg, best_tt_sign = params_stage
 
     pred_pts = _forward_camera_centers(
         tt_deg, arm_deg, center_mm, axis_unit, best_tt_sign, pivot_mm, arm_axis_unit, best_arm_sign, cam_offset_mm, arm_angle_scale, arm_sag_cos_deg
@@ -1466,17 +1485,31 @@ def refine_rig_kinematics_bundle(
             center0, axis0, pivot0, arm_axis0, angle_scale0, off0, R_c2a0, fx0, k1_0, k2_0, k3_init, sag_init_pass, cx0, cy0, rot_az0 if use_rot_az else 0.0, tt_sign
         )
         try:
-            opt = least_squares(
+            x_warm = x0
+            opt_lin = least_squares(
                 _residuals,
                 x0,
                 bounds=(lb, ub),
                 method="trf",
+                loss="linear",
+                ftol=1e-7,
+                xtol=1e-7,
+                gtol=1e-7,
+                max_nfev=80,
+            )
+            if opt_lin.x is not None and np.all(np.isfinite(opt_lin.x)):
+                x_warm = opt_lin.x
+            opt = least_squares(
+                _residuals,
+                x_warm,
+                bounds=(lb, ub),
+                method="trf",
                 loss="soft_l1",
-                f_scale=2.5,
+                f_scale=3.0,
                 ftol=1e-9,
                 xtol=1e-9,
                 gtol=1e-9,
-                max_nfev=250,
+                max_nfev=400,
             )
             if opt.x is not None and np.all(np.isfinite(opt.x)):
                 c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, k3_c, sag_c, cx_c, cy_c, rot_az_c, = _unpack(opt.x)

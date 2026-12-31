@@ -15,6 +15,7 @@
 #include "code_page.h"
 #include "config.h"
 #include "diagnostics.h"
+#include "input_shaper.h"
 #include "knob_ui.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
@@ -205,6 +206,11 @@ void loadConfigFromNvs() {
   g_menuSettings.brightness = constrain(prefs.getInt("brightness", 100), MENU_BRIGHTNESS_MIN, 100);
   g_menuSettings.darkAfterMin = max(0, prefs.getInt("dark_after", 0));
   g_menuSettings.knobReversed = prefs.getBool("knob_rev", false);
+  g_inputShaper.type = static_cast<orbitscan::ShaperType>(prefs.getUChar("shp_type", static_cast<uint8_t>(orbitscan::SHAPER_NONE)));
+  g_inputShaper.ttFreqHz = prefs.getFloat("shp_tt_hz", 0.0f);
+  g_inputShaper.elevFreqHz = prefs.getFloat("shp_el_hz", 0.0f);
+  g_inputShaper.damping = prefs.getFloat("shp_zeta", orbitscan::SHAPER_DEFAULT_DAMPING);
+  orbitscan::sanitizeShaperConfig(g_inputShaper);
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -265,6 +271,11 @@ void saveConfigToNvs() {
   prefs.putInt("brightness", g_menuSettings.brightness);
   prefs.putInt("dark_after", g_menuSettings.darkAfterMin);
   prefs.putBool("knob_rev", g_menuSettings.knobReversed);
+  orbitscan::sanitizeShaperConfig(g_inputShaper);
+  prefs.putUChar("shp_type", static_cast<uint8_t>(g_inputShaper.type));
+  prefs.putFloat("shp_tt_hz", g_inputShaper.ttFreqHz);
+  prefs.putFloat("shp_el_hz", g_inputShaper.elevFreqHz);
+  prefs.putFloat("shp_zeta", g_inputShaper.damping);
   prefs.end();
 }
 
@@ -381,6 +392,12 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   doc["sweep_supported"] = true;
   doc["led_sequence_supported"] = true;
   doc["led_sequence_active"] = isLedSequenceActive();
+  doc["shaper_supported"] = true;
+  JsonObject shaperObj = doc["input_shaper"].to<JsonObject>();
+  shaperObj["type"] = orbitscan::shaperTypeToString(g_inputShaper.type);
+  shaperObj["tt_freq_hz"] = roundf(g_inputShaper.ttFreqHz * 100.0f) / 100.0f;
+  shaperObj["elev_freq_hz"] = roundf(g_inputShaper.elevFreqHz * 100.0f) / 100.0f;
+  shaperObj["damping"] = roundf(g_inputShaper.damping * 1000.0f) / 1000.0f;
   doc["ip"] = httpApiCurrentIpString();
   doc["ap_mode"] = g_apMode;
   doc["rssi"] = g_apMode ? 0 : WiFi.RSSI();
@@ -613,6 +630,85 @@ static void handleConfig() {
 
   if (doc["privacy_mode"].is<bool>() && doc["privacy_mode"].as<bool>() != lcdPrivacy()) {
     lcdSetPrivacy(!lcdPrivacy());
+    changed = true;
+  }
+
+  // Optional Input Shaper configuration (does not require confirm_hardware, but blocked while moving).
+  bool hasShaperObj = doc["input_shaper"].is<JsonObject>();
+  bool hasFlatShaper = doc["shaper_type"].is<const char*>() ||
+                       doc["shaper_tt_freq_hz"].is<float>() || doc["shaper_tt_freq_hz"].is<int>() ||
+                       doc["shaper_elev_freq_hz"].is<float>() || doc["shaper_elev_freq_hz"].is<int>() ||
+                       doc["shaper_damping"].is<float>() || doc["shaper_damping"].is<int>();
+  if (hasShaperObj || hasFlatShaper) {
+    if (isMotionActive()) {
+      sendJsonError(409, "Cannot update input_shaper while motors are moving");
+      return;
+    }
+    orbitscan::InputShaperConfig nextShaper = g_inputShaper;
+
+    auto parseShaperFieldType = [&](JsonVariantConst v) -> bool {
+      if (v.isNull()) return true;
+      if (!v.is<const char*>()) {
+        sendJsonError(400, "input_shaper.type must be 'none', 'zv', 'zvd', or 'ei'");
+        return false;
+      }
+      orbitscan::ShaperType parsed = orbitscan::SHAPER_NONE;
+      if (!orbitscan::parseShaperType(v.as<const char*>(), &parsed)) {
+        sendJsonError(400, "input_shaper.type must be 'none', 'zv', 'zvd', or 'ei'");
+        return false;
+      }
+      nextShaper.type = parsed;
+      return true;
+    };
+
+    auto parseShaperFreq = [&](JsonVariantConst v, float* dst, const char* label) -> bool {
+      if (v.isNull()) return true;
+      if (!(v.is<float>() || v.is<int>() || v.is<double>())) {
+        sendJsonError(400, label);
+        return false;
+      }
+      float f = v.as<float>();
+      if (!orbitscan::isValidShaperFreqHz(f)) {
+        sendJsonError(400, label);
+        return false;
+      }
+      *dst = f;
+      return true;
+    };
+
+    auto parseShaperDamp = [&](JsonVariantConst v) -> bool {
+      if (v.isNull()) return true;
+      if (!(v.is<float>() || v.is<int>() || v.is<double>())) {
+        sendJsonError(400, "input_shaper.damping must be between 0.01 and 0.35");
+        return false;
+      }
+      float d = v.as<float>();
+      if (!isfinite(d) || d < orbitscan::SHAPER_DAMPING_MIN || d > orbitscan::SHAPER_DAMPING_MAX) {
+        sendJsonError(400, "input_shaper.damping must be between 0.01 and 0.35");
+        return false;
+      }
+      nextShaper.damping = d;
+      return true;
+    };
+
+    if (hasShaperObj) {
+      JsonObjectConst shSrc = doc["input_shaper"].as<JsonObjectConst>();
+      if (!parseShaperFieldType(shSrc["type"])) return;
+      if (!parseShaperFreq(shSrc["tt_freq_hz"], &nextShaper.ttFreqHz,
+                           "input_shaper.tt_freq_hz must be 0 or 1.0..60.0")) return;
+      if (!parseShaperFreq(shSrc["elev_freq_hz"], &nextShaper.elevFreqHz,
+                           "input_shaper.elev_freq_hz must be 0 or 1.0..60.0")) return;
+      if (!parseShaperDamp(shSrc["damping"])) return;
+    } else {
+      if (!parseShaperFieldType(doc["shaper_type"])) return;
+      if (!parseShaperFreq(doc["shaper_tt_freq_hz"], &nextShaper.ttFreqHz,
+                           "shaper_tt_freq_hz must be 0 or 1.0..60.0")) return;
+      if (!parseShaperFreq(doc["shaper_elev_freq_hz"], &nextShaper.elevFreqHz,
+                           "shaper_elev_freq_hz must be 0 or 1.0..60.0")) return;
+      if (!parseShaperDamp(doc["shaper_damping"])) return;
+    }
+    orbitscan::sanitizeShaperConfig(nextShaper);
+    g_inputShaper = nextShaper;
     changed = true;
   }
 

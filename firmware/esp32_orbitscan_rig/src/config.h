@@ -95,11 +95,15 @@ static constexpr float         TT_NEMA_V_CRUISE_DEG_S   = 100.0f;
 static constexpr float         TT_NEMA_A_MAX_DEG_S2     = 340.0f;
 static constexpr unsigned long TT_NEMA_MIN_STEP_US      = 190UL;
 static constexpr unsigned long TT_NEMA_COIL_HOLD_MS     = 3000UL;
-// AutoRig XL NEMA 17 (heavy Ø520 mm 8-wedge platter): gentle ramp avoids skipped steps at 12 V
-static constexpr float         TT_NEMA_XL_V_MIN_DEG_S    = 8.0f;
+// AutoRig XL NEMA 17 (heavy Ø520 mm 8-wedge platter): gentle soft-stop ramp avoids skipped steps & arm sway
+static constexpr float         TT_NEMA_XL_V_MIN_DEG_S    = 1.5f;
 static constexpr float         TT_NEMA_XL_V_CRUISE_DEG_S = 35.0f;
 static constexpr float         TT_NEMA_XL_A_MAX_DEG_S2   = 65.0f;
 static constexpr unsigned long TT_NEMA_XL_MIN_STEP_US    = 550UL;
+static constexpr unsigned long TT_NEMA_XL_MAX_STEP_US    = 20000UL;
+// AutoRig XL Elevation planetary stepper soft-stop cruise & accel limits
+static constexpr float         ELEV_XL_V_CRUISE_DEG_S    = 16.0f;
+static constexpr float         ELEV_XL_A_MAX_DEG_S2      = 24.0f;
 // 28BYJ-48 (20,888.34 half-steps/rev = 58.02 steps/deg): stay safely inside pull-in/pull-out torque
 static constexpr float         TT_28BYJ_V_MIN_DEG_S     = 5.0f;
 static constexpr float         TT_28BYJ_V_CRUISE_DEG_S  = 12.0f;

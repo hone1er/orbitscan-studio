@@ -13,6 +13,7 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 import functools
 import hashlib
@@ -153,6 +154,7 @@ from backend.extensions import (
 from backend.focus_stack import focus_stack_files
 from backend.flip_advisory import assess_flip_recommendation_from_stl
 from backend import active_vision_routes
+from backend import rig_vibration
 from backend import geometry_routes
 from backend.guides import router as guides_router
 from backend.lens_calibration import calibrate_lens_from_mat_images
@@ -627,6 +629,8 @@ _CAMERA_STATUS_KEYS = (
     "exposure_bias",
     "battery_pct",
     "battery_state",
+    "imu_available",
+    "imu_source",
 )
 
 _FOCUS_SOURCES = frozenset({"auto", "platter", "point", "manual"})
@@ -775,9 +779,13 @@ def _update_camera_status(meta: Dict[str, Any], msg: Dict[str, Any]) -> None:
         "exposure_bias_supported",
         "focus_locked",
         "focus_busy",
+        "imu_available",
     ):
         if isinstance(msg.get(key), bool):
             meta[key] = msg[key]
+    imu_source = _sanitize_short_token(msg.get("imu_source"))
+    if imu_source is not None:
+        meta["imu_source"] = imu_source.lower()
     focus_source = _sanitize_short_token(msg.get("focus_source"))
     if focus_source is not None:
         low_src = focus_source.lower()
@@ -861,6 +869,13 @@ class HubState:
         self.calibration_active_mat_preset: str = "standard"
         self.calibration_active_scale_factor: float = 1.0
         self.calibration_stop_requested: bool = False
+        # Arm vibration resonance tuning & bounded live IMU buffers (per phone WS)
+        self.vibration_state: Dict[str, Any] = {"active": False, "phase": "idle"}
+        self.vibration_stop_requested: bool = False
+        self.imu_buffers: Dict[str, deque] = {}
+        self.imu_last_rx_mono: Dict[str, float] = {}
+        self.imu_recording_target: Optional[List[Dict[str, float]]] = None
+        self.imu_recording_max_samples: int = 20000
         # Per-(event_loop, session_id) asyncio locks to serialize session.json read-modify-write safely
         # (session_id, upload_id) -> lock held while that upload is processed, so a phone retry never adds a photo twice
         self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
@@ -1324,6 +1339,67 @@ class HubState:
                     dead.append((ws, meta))
             for ws, meta in dead:
                 await self._close_and_evict_ws(sid, ws, meta, code=1011, reason="cal_broadcast_failed")
+
+    async def broadcast_rig_vibration_update(self, payload: Dict[str, Any]) -> None:
+        """Broadcast live arm vibration calibration progress across connected Studio WebSockets."""
+        msg = json.dumps({"type": "rig_vibration_update", "vibration_run": payload})
+        for sid, conns in list(self.clients.items()):
+            dead: List[tuple[WebSocket, Dict]] = []
+            for ws, meta in list(conns.items()):
+                try:
+                    await self._send_text_locked(ws, meta, msg, timeout=5.0)
+                except Exception:
+                    dead.append((ws, meta))
+            for ws, meta in dead:
+                await self._close_and_evict_ws(sid, ws, meta, code=1011, reason="vib_broadcast_failed")
+
+    async def set_phone_imu_stream(self, enabled: bool, *, rate_hz: int = 100, run_id: str = "") -> int:
+        """Ask connected phone capture WebSockets to start/stop streaming high-rate IMU batches."""
+        msg = json.dumps({
+            "type": "imu_stream_control",
+            "enabled": bool(enabled),
+            "rate_hz": max(20, min(100, int(rate_hz))),
+            "run_id": str(run_id or "")[:64],
+        })
+        sent = 0
+        for _sid, conns in list(self.clients.items()):
+            for ws, meta in list(conns.items()):
+                if meta.get("role") != "single":
+                    continue
+                try:
+                    await self._send_text_locked(ws, meta, msg, timeout=2.5)
+                    sent += 1
+                except Exception:
+                    pass
+        return sent
+
+    def has_live_imu(self, max_age_s: float = 0.8) -> bool:
+        now = time.monotonic()
+        return any((now - ts) <= max_age_s for ts in list(self.imu_last_rx_mono.values()))
+
+    def get_live_imu_gyro_rms(
+        self,
+        *,
+        window_ms: float = 150.0,
+        max_age_s: float = 0.6,
+    ) -> tuple[Optional[float], Optional[str]]:
+        """Return `(gyro_rms_deg_s, channel)` from the freshest live phone IMU buffer, or `(None, None)`."""
+        now = time.monotonic()
+        best_key: Optional[str] = None
+        best_ts = -1.0
+        for key, ts in list(self.imu_last_rx_mono.items()):
+            if (now - ts) <= max_age_s and ts > best_ts:
+                buf = self.imu_buffers.get(key)
+                if buf:
+                    best_key = key
+                    best_ts = ts
+        if best_key is None:
+            return None, None
+        buf = self.imu_buffers.get(best_key)
+        if not buf:
+            return None, None
+        rms = rig_vibration.compute_window_gyro_rms(list(buf), window_ms=window_ms)
+        return rms, best_key
 
     async def broadcast_devices(self, session_id: str) -> None:
         await self.broadcast(session_id, {
@@ -6687,10 +6763,14 @@ _RIG_CAL_WORK_DIRNAME = "_rig_calibration_work"
 _RIG_CAL_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _GLOBAL_RIG_CAL_FILENAME = "_rig_calibration.json"
 _LAST_RIG_CAL_ATTEMPT_FILENAME = "_rig_calibration_last_attempt.json"
+_LAST_RIG_CAL_CORR_FILENAME = "_rig_calibration_last_correspondences.json"
 _GLOBAL_RIG_CAL_MAX_BYTES = 1 * 1024 * 1024
+_LAST_RIG_CAL_CORR_MAX_BYTES = 4 * 1024 * 1024
 _RIG_CAL_PRELOAD_SETTLE_S = 0.35
 _RIG_CAL_ARM_SETTLE_S = 1.25
 _RIG_CAL_SHOT_SETTLE_S = 0.45
+_RIG_CAL_XL_ARM_SETTLE_S = 1.85
+_RIG_CAL_XL_SHOT_SETTLE_S = 1.25
 _RIG_CAL_ARM_PRELOAD_DEG = 3.0
 
 
@@ -6764,7 +6844,12 @@ def _load_global_rig_calibration(*, allow_invalid: bool = False) -> Optional[Dic
         return None
 
 
-def _save_rig_cal_json(filename: str, cal_result: Dict[str, Any]) -> Path:
+def _save_rig_cal_json(
+    filename: str,
+    cal_result: Dict[str, Any],
+    *,
+    max_bytes: int = _GLOBAL_RIG_CAL_MAX_BYTES,
+) -> Path:
     """Persist rig calibration JSON atomically inside `SCANS_DIR` with symlink and size checks."""
     if SCANS_DIR.is_symlink():
         raise ValueError("Refusing symlink for SCANS_DIR")
@@ -6774,8 +6859,8 @@ def _save_rig_cal_json(filename: str, cal_result: Dict[str, Any]) -> Path:
         raise ValueError(f"Refusing symlink for {filename}")
     path = ensure_within_dir(SCANS_DIR, raw_path)
     payload_bytes = json.dumps(cal_result, indent=2).encode("utf-8")
-    if len(payload_bytes) > _GLOBAL_RIG_CAL_MAX_BYTES:
-        raise ValueError("Rig calibration payload exceeds 1 MiB limit")
+    if len(payload_bytes) > max_bytes:
+        raise ValueError(f"Rig calibration payload exceeds {max_bytes} byte limit")
     tmp_path = path.with_name(f".{filename}.{os.getpid()}.{time.monotonic_ns()}.tmp")
     if tmp_path.is_symlink():
         raise ValueError("Refusing symlink for temporary calibration file")
@@ -6792,6 +6877,140 @@ def _save_global_rig_calibration(cal_result: Dict[str, Any]) -> Path:
 def _save_last_rig_cal_attempt(cal_result: Dict[str, Any]) -> Path:
     """Persist the latest rig calibration attempt (including failures) for diagnostics."""
     return _save_rig_cal_json(_LAST_RIG_CAL_ATTEMPT_FILENAME, cal_result)
+
+
+def _save_last_rig_cal_correspondences(
+    corr_entries: Sequence[Dict[str, Any]],
+    *,
+    run_id: str,
+    mat_preset: str,
+) -> Path:
+    """Persist numeric-only 2D/3D ArUco correspondences (zero images, zero PII) for offline re-solving."""
+    clean_entries: List[Dict[str, Any]] = []
+    for item in corr_entries:
+        if not isinstance(item, dict):
+            continue
+        clean_entries.append({
+            "frame_id": item.get("frame_id"),
+            "rig_pose": item.get("rig_pose"),
+            "obj_pts_mm": item.get("obj_pts_mm"),
+            "img_pts_px": item.get("img_pts_px"),
+            "image_size": item.get("image_size"),
+            "K_init": item.get("K_init"),
+            "marker_polarity": item.get("marker_polarity"),
+            "mat_layout": item.get("mat_layout"),
+            "detected_markers": item.get("detected_markers"),
+        })
+    payload = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "mat_preset": mat_preset,
+        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "entry_count": len(clean_entries),
+        "entries": clean_entries,
+    }
+    return _save_rig_cal_json(
+        _LAST_RIG_CAL_CORR_FILENAME,
+        payload,
+        max_bytes=_LAST_RIG_CAL_CORR_MAX_BYTES,
+    )
+
+
+def _resolve_saved_settle_s(*, is_arm_move: bool) -> Optional[float]:
+    prof = rig_vibration.load_rig_vibration_profile(SCANS_DIR)
+    if not isinstance(prof, dict):
+        return None
+    key = "recommended_arm_settle_ms" if is_arm_move else "recommended_shot_settle_ms"
+    raw = prof.get(key)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return max(0.15, min(3.5, val / 1000.0))
+
+
+async def _wait_for_arm_settle(
+    *,
+    is_arm_move: bool = False,
+    base_settle_s: Optional[float] = None,
+    max_wait_s: Optional[float] = None,
+    stop_check: Optional[Callable[[], bool]] = None,
+    still_gyro_deg_s: float = rig_vibration.DEFAULT_STILL_GYRO_DEG_S,
+    still_hold_s: float = rig_vibration.DEFAULT_STILL_HOLD_MS / 1000.0,
+) -> Dict[str, Any]:
+    """Wait until arm vibration settles via live phone IMU gyro gate or tuned fallback delay."""
+    t0 = time.monotonic()
+    if hub.rig.is_simulated:
+        sim_wait = min(0.02, max(0.0, float(base_settle_s if base_settle_s is not None else 0.02)))
+        if sim_wait > 0.0:
+            await asyncio.sleep(sim_wait)
+        return {"mode": "simulated", "elapsed_s": round(time.monotonic() - t0, 3), "settled_imu": False}
+
+    saved_s = _resolve_saved_settle_s(is_arm_move=is_arm_move)
+    is_xl = hub.rig.rig_profile == "xl_450"
+    if base_settle_s is not None:
+        fallback_s = max(0.0, float(base_settle_s))
+        if saved_s is not None:
+            fallback_s = max(fallback_s, saved_s)
+    elif saved_s is not None:
+        fallback_s = saved_s
+    elif is_xl:
+        fallback_s = _RIG_CAL_XL_ARM_SETTLE_S if is_arm_move else _RIG_CAL_XL_SHOT_SETTLE_S
+    else:
+        fallback_s = _RIG_CAL_ARM_SETTLE_S if is_arm_move else _RIG_CAL_SHOT_SETTLE_S
+
+    cap_s = float(max_wait_s) if max_wait_s is not None else max(fallback_s, 3.5 if is_arm_move else 2.5)
+    cap_s = max(0.15, min(6.0, cap_s))
+
+    def _stopped() -> bool:
+        return bool(hub.rig._stop_requested or (stop_check is not None and stop_check()))
+
+    # Minimum mechanical blanking window right after motor stop before trusting IMU quietness
+    live_rms, _src = hub.get_live_imu_gyro_rms(window_ms=150.0, max_age_s=0.6)
+    if live_rms is not None:
+        min_wait_s = min(0.15, cap_s)
+        while (time.monotonic() - t0) < min_wait_s:
+            if _stopped():
+                break
+            await asyncio.sleep(0.03)
+        quiet_since: Optional[float] = None
+        last_rms = live_rms
+        while (time.monotonic() - t0) < cap_s:
+            if _stopped():
+                break
+            cur_rms, _src = hub.get_live_imu_gyro_rms(window_ms=150.0, max_age_s=0.6)
+            if cur_rms is None:
+                break
+            last_rms = cur_rms
+            now = time.monotonic()
+            if cur_rms < still_gyro_deg_s:
+                if quiet_since is None:
+                    quiet_since = now
+                elif (now - quiet_since) >= still_hold_s:
+                    return {
+                        "mode": "imu_gate",
+                        "elapsed_s": round(now - t0, 3),
+                        "settled_imu": True,
+                        "gyro_rms_deg_s": round(last_rms, 3),
+                    }
+            else:
+                quiet_since = None
+            await asyncio.sleep(0.04)
+        return {
+            "mode": "imu_timeout_fallback",
+            "elapsed_s": round(time.monotonic() - t0, 3),
+            "settled_imu": False,
+            "gyro_rms_deg_s": round(last_rms, 3),
+        }
+
+    # No live IMU streaming: cancellable fixed sleep using tuned profile or XL default
+    target_end = t0 + fallback_s
+    while time.monotonic() < target_end:
+        if _stopped():
+            break
+        await asyncio.sleep(min(0.05, max(0.0, target_end - time.monotonic())))
+    return {"mode": "timed_fallback", "elapsed_s": round(time.monotonic() - t0, 3), "settled_imu": False}
 
 
 @app.get("/api/rig/calibrate/status")
@@ -7027,6 +7246,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                 status_code=409,
                 detail="Cannot start rig calibration while another calibration run is active.",
             )
+        if hub.vibration_state.get("active"):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot start rig calibration while arm vibration tuning is running.",
+            )
         if not hub.rig.arm_homed:
             raise HTTPException(
                 status_code=409,
@@ -7059,7 +7283,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         hub.calibration_work_dirs[run_id] = work_dir
 
         elevation_angles = (
-            [42.0, 28.0, 50.0, 60.0]
+            [42.0, 28.0, 50.0, 65.0]
             if (mat_preset == "xl_450" or hub.rig.rig_profile == "xl_450")
             else [42.0, 28.0, 50.0, 58.0]
         )
@@ -7078,6 +7302,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
             "total_shots": total_shots,
             "completed_shots": 0,
             "valid_shots": 0,
+            "timeout_shots": 0,
             "last_detected_markers": 0,
             "pct": 5,
             "stop_requested": False,
@@ -7088,9 +7313,13 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
         aborted = False
         completed_cleanly = False
+        abort_detail_msg: Optional[str] = None
         shot_counter = 0
+        consecutive_timeouts = 0
         try:
             await hub.broadcast_rig_calibration_update(dict(cal_state))
+            if not hub.rig.is_simulated:
+                await hub.set_phone_imu_stream(True, rate_hz=100, run_id=run_id)
 
             # Wait briefly for a cold iPhone camera to open RigCalibrationView + AVCaptureSession before Shot 1.
             wait_deadline = time.monotonic() + 4.5
@@ -7111,7 +7340,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
             await hub.rig.move(turntable_deg=base_tt, arm_deg=preload_elev)
             await asyncio.sleep(_RIG_CAL_PRELOAD_SETTLE_S)
             await hub.rig.move(arm_deg=first_elev)
-            await asyncio.sleep(_RIG_CAL_ARM_SETTLE_S)
+            await _wait_for_arm_settle(
+                is_arm_move=True,
+                stop_check=lambda: bool(hub.calibration_stop_requested or cal_state.get("stop_requested")),
+            )
             prev_elev = first_elev
             backlash_preloaded = True
 
@@ -7126,7 +7358,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                         await hub.rig.move(arm_deg=preload_elev)
                         await asyncio.sleep(_RIG_CAL_PRELOAD_SETTLE_S)
                     await hub.rig.move(arm_deg=elev_deg)
-                    await asyncio.sleep(_RIG_CAL_ARM_SETTLE_S)
+                    await _wait_for_arm_settle(
+                        is_arm_move=True,
+                        stop_check=lambda: bool(hub.calibration_stop_requested or cal_state.get("stop_requested")),
+                    )
                     prev_elev = elev_deg
 
                 for shot_idx in range(shots_per_ring):
@@ -7143,7 +7378,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     move_elapsed_s = round(time.monotonic() - t_mv, 2)
                     rig_tt_actual = round(float(hub.rig.turntable_deg), 2)
                     rig_arm_actual = round(float(hub.rig.arm_deg), 1)
-                    await asyncio.sleep(_RIG_CAL_SHOT_SETTLE_S)
+                    await _wait_for_arm_settle(
+                        is_arm_move=False,
+                        stop_check=lambda: bool(hub.calibration_stop_requested or cal_state.get("stop_requested")),
+                    )
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
                         break
@@ -7197,11 +7435,13 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                         "lock_ae_wb": True,
                         "refocus_sweep": refocus_sweep,
                     })
+                    timed_out = False
                     try:
                         await hub._send_text_locked(t_ws, t_meta, ws_msg, timeout=5.0)
                         upload_timeout_s = 35.0 if refocus_sweep else 20.0
                         await asyncio.wait_for(upload_ev.wait(), timeout=upload_timeout_s)
                     except asyncio.TimeoutError:
+                        timed_out = True
                         _append_connection_log(
                             "RIG_CAL_UPLOAD_TIMEOUT",
                             run_id=run_id,
@@ -7214,22 +7454,42 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
                     last_det = 0
                     if received:
+                        consecutive_timeouts = 0
                         rec = received[-1]
                         captured_records.append(rec)
                         pose_rec = (rec.get("analysis") or {}).get("pose") or {}
                         last_det = int(pose_rec.get("detected_markers") or 0)
                         if pose_rec.get("pose_valid"):
                             cal_state["valid_shots"] = int(cal_state.get("valid_shots") or 0) + 1
+                    elif timed_out:
+                        consecutive_timeouts += 1
+                        cal_state["timeout_shots"] = int(cal_state.get("timeout_shots") or 0) + 1
                     cal_state["completed_shots"] = shot_counter
                     cal_state["last_detected_markers"] = last_det
                     cal_state["pct"] = int(round(10 + 75 * (shot_counter / float(total_shots))))
-                    cal_state["message"] = (
-                        f"Ring {ring_idx}/{len(elevation_angles)} · Shot {shot_counter}/{total_shots} · "
-                        f"{last_det} markers"
-                    )
+                    if timed_out and not received:
+                        cal_state["message"] = (
+                            f"Ring {ring_idx}/{len(elevation_angles)} · Shot {shot_counter}/{total_shots} · "
+                            "Phone upload timed out — keep iPhone Capture screen open & awake"
+                        )
+                    else:
+                        cal_state["message"] = (
+                            f"Ring {ring_idx}/{len(elevation_angles)} · Shot {shot_counter}/{total_shots} · "
+                            f"{last_det} markers"
+                        )
                     hub.calibration_state = dict(cal_state)
                     await hub.broadcast_rig_calibration_update(dict(cal_state))
                     await hub.broadcast(lock_key, {"type": "rig_updated", "rig": hub.rig.status_dict()})
+
+                    if consecutive_timeouts >= 2:
+                        abort_detail_msg = (
+                            "iPhone did not upload calibration photos (2 consecutive timeouts). "
+                            "Keep the OrbitScan Capture view open and awake on your iPhone, then retry."
+                        )
+                        raise HTTPException(
+                            status_code=400,
+                            detail=abort_detail_msg,
+                        )
 
                 if aborted or hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                     aborted = True
@@ -7248,6 +7508,8 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
             await hub.rig.home()
             completed_cleanly = True
         finally:
+            if not hub.rig.is_simulated:
+                await hub.set_phone_imu_stream(False, run_id=run_id)
             for k in list(hub.calibration_waiters.keys()):
                 if k[0] == run_id:
                     hub.calibration_waiters.pop(k, None)
@@ -7272,7 +7534,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     "status": "error",
                     "phase": "aborted" if aborted else "error",
                     "pct": 0,
-                    "message": "Calibration aborted." if aborted else "Calibration halted due to error.",
+                    "message": (
+                        "Calibration aborted."
+                        if aborted
+                        else (abort_detail_msg or "Calibration halted due to error.")
+                    ),
                 }
                 await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
             if hub.auto_scans.get(lock_key) is cal_state:
@@ -7475,6 +7741,16 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         await asyncio.to_thread(_save_last_rig_cal_attempt, cal_result)
     except Exception:
         logger.exception("Failed to save diagnostic _rig_calibration_last_attempt.json")
+    if corr_entries:
+        try:
+            await asyncio.to_thread(
+                _save_last_rig_cal_correspondences,
+                corr_entries,
+                run_id=str(hub.calibration_state.get("run_id") or "manual"),
+                mat_preset=mat_preset,
+            )
+        except Exception:
+            logger.exception("Failed to save diagnostic _rig_calibration_last_correspondences.json")
     if should_save_cal:
         # Only persist into a project session.json for legacy explicit session-bound offline solves.
         if session_id and not captured_records:
@@ -7505,6 +7781,389 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
     if session_id:
         resp_out["session_id"] = session_id
     return resp_out
+
+
+@app.get("/api/rig/vibration/status")
+async def get_rig_vibration_status() -> Dict[str, Any]:
+    phone_entry = hub.find_calibration_phone_ws()
+    imu_avail = hub.has_live_imu(max_age_s=2.0) or bool(
+        phone_entry is not None and phone_entry[2].get("imu_available")
+    )
+    return {
+        "vibration_run": dict(hub.vibration_state),
+        "saved_profile": rig_vibration.load_rig_vibration_profile(SCANS_DIR),
+        "shaper_supported": bool(hub.rig.shaper_supported),
+        "input_shaper": dict(hub.rig.input_shaper),
+        "rig_connected": bool(hub.rig.connected),
+        "arm_homed": bool(hub.rig.arm_homed),
+        "rig_profile": hub.rig.rig_profile,
+        "phone_connected": phone_entry is not None,
+        "imu_available": imu_avail,
+    }
+
+
+@app.post("/api/rig/vibration/stop")
+async def stop_rig_vibration_calibration() -> Dict[str, Any]:
+    hub.vibration_stop_requested = True
+    hub.imu_recording_target = None
+    await hub.set_phone_imu_stream(False)
+    try:
+        await hub.emergency_stop_rig()
+    except Exception:
+        logger.exception("Emergency stop failed while stopping vibration calibration")
+    hub.vibration_state = {
+        **hub.vibration_state,
+        "active": False,
+        "status": "stopped",
+        "phase": "aborted",
+        "pct": 0,
+        "message": "Vibration calibration stopped.",
+    }
+    await hub.broadcast_rig_vibration_update(dict(hub.vibration_state))
+    return {"ok": True, "stopped": True}
+
+
+@app.post("/api/rig/vibration/apply")
+async def apply_rig_vibration_shaper(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    body = payload if isinstance(payload, dict) else {}
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="Connect a rig before applying Input Shaping.")
+    active_sid = hub.active_autoscan_session()
+    if active_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot update Input Shaper while Auto-Scan is active on session '{active_sid}'.",
+        )
+    if hub.rig.busy or hub.calibration_active_run_id or hub.vibration_state.get("active"):
+        raise HTTPException(status_code=409, detail="Cannot update Input Shaper while the rig is busy.")
+    saved = rig_vibration.load_rig_vibration_profile(SCANS_DIR) or {}
+    shaper_type = str(body.get("shaper_type") or body.get("type") or saved.get("recommended_shaper") or "zvd").strip().lower()
+    tt_hz = body.get("tt_freq_hz")
+    if tt_hz is None:
+        tt_hz = (saved.get("turntable") or {}).get("freq_hz") or 0.0
+    elev_hz = body.get("elev_freq_hz")
+    if elev_hz is None:
+        elev_hz = (saved.get("elevation") or {}).get("freq_hz") or 0.0
+    damping = body.get("damping")
+    if damping is None:
+        damping = (saved.get("turntable") or {}).get("damping") or rig_vibration.DEFAULT_DAMPING
+    try:
+        rig_st = await hub.rig.set_input_shaper(
+            shaper_type=shaper_type,
+            tt_freq_hz=tt_hz,
+            elev_freq_hz=elev_hz,
+            damping=damping,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if isinstance(saved, dict) and saved:
+        saved["applied_to_rig"] = True
+        saved["applied_shaper"] = dict(rig_st.get("input_shaper") or {})
+        try:
+            await asyncio.to_thread(rig_vibration.save_rig_vibration_profile, SCANS_DIR, saved)
+        except Exception:
+            logger.exception("Failed to update _rig_vibration.json after apply")
+    return {"ok": True, "input_shaper": dict(rig_st.get("input_shaper") or {}), "rig_status": rig_st}
+
+
+@app.post("/api/rig/vibration/calibrate")
+async def calibrate_rig_vibration(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Measure arm sway resonance using the mounted phone IMU & optionally tune ESP32 Input Shaping."""
+    body = payload if isinstance(payload, dict) else {}
+    if not hub.rig.connected:
+        raise HTTPException(status_code=400, detail="Connect a rig before calibrating arm vibration.")
+    active_sid = hub.active_autoscan_session()
+    if active_sid:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot run vibration calibration while Auto-Scan is active on session '{active_sid}'.",
+        )
+    if hub.calibration_active_run_id:
+        raise HTTPException(status_code=409, detail="Cannot run vibration calibration during kinematic calibration.")
+    if hub.vibration_state.get("active") or hub.rig.busy:
+        raise HTTPException(status_code=409, detail="Rig is already busy with another motion task.")
+
+    test_turntable = bool(body.get("test_turntable", True))
+    test_elevation = bool(body.get("test_elevation", hub.rig.elev_mode == "stepper"))
+    auto_apply = bool(body.get("auto_apply", True))
+    verify_after = bool(body.get("verify_after", True))
+    requested_shaper = str(body.get("shaper_type") or "").strip().lower() or None
+    if requested_shaper and requested_shaper not in rig_vibration.SHAPER_TYPES:
+        raise HTTPException(status_code=400, detail="shaper_type must be 'none', 'zv', 'zvd', or 'ei'.")
+    if not test_turntable and not test_elevation:
+        raise HTTPException(status_code=400, detail="Select at least one axis (turntable or elevation).")
+    if test_elevation and hub.rig.elev_mode == "stepper" and not hub.rig.arm_homed:
+        raise HTTPException(
+            status_code=409,
+            detail="Elevation arm must be homed before running elevation vibration tests. Home the arm first or disable Elevation.",
+        )
+
+    run_id = f"rvib_{uuid.uuid4().hex[:8]}"
+    is_sim = bool(hub.rig.is_simulated)
+    hub.rig._stop_requested = False
+    hub.vibration_stop_requested = False
+    vib_state: Dict[str, Any] = {
+        "active": True,
+        "status": "running",
+        "run_id": run_id,
+        "phase": "preparing",
+        "pct": 5,
+        "message": "Starting phone IMU vibration stream...",
+    }
+    hub.vibration_state = dict(vib_state)
+    await hub.broadcast_rig_vibration_update(dict(vib_state))
+
+    async def _set_progress(phase: str, pct: int, message: str) -> None:
+        vib_state.update({"phase": phase, "pct": int(pct), "message": message})
+        hub.vibration_state = dict(vib_state)
+        await hub.broadcast_rig_vibration_update(dict(vib_state))
+
+    def _aborted() -> bool:
+        return bool(hub.vibration_stop_requested or hub.rig._stop_requested)
+
+    async def _record_window(duration_s: float) -> List[Dict[str, float]]:
+        buf: List[Dict[str, float]] = []
+        hub.imu_recording_target = buf
+        try:
+            end_t = time.monotonic() + max(0.05, float(duration_s))
+            while time.monotonic() < end_t:
+                if _aborted():
+                    break
+                await asyncio.sleep(min(0.05, max(0.0, end_t - time.monotonic())))
+        finally:
+            if hub.imu_recording_target is buf:
+                hub.imu_recording_target = None
+        return buf
+
+    async def _wait_for_imu_stream(timeout_s: float = 2.5) -> bool:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if _aborted():
+                return False
+            if hub.has_live_imu(max_age_s=0.8):
+                return True
+            await asyncio.sleep(0.05)
+        return hub.has_live_imu(max_age_s=0.8)
+
+    try:
+        if not is_sim:
+            await hub.set_phone_imu_stream(True, rate_hz=100, run_id=run_id)
+            if not await _wait_for_imu_stream(2.5):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "No live IMU samples received from the iPhone. Open the Capture page on your iPhone, "
+                        "tap 'Tilt: Tap to Enable' to grant Motion access, and retry."
+                    ),
+                )
+
+        # Save baseline quiet noise floor
+        await _set_progress("baseline", 12, "Measuring quiet baseline noise...")
+        if is_sim:
+            baseline_samples = rig_vibration.generate_synthetic_ringdown_samples(
+                freq_hz=4.1, damping=0.05, peak_deg_s=0.0, duration_s=0.6, seed=11
+            )
+            await asyncio.sleep(0.02)
+        else:
+            baseline_samples = await _record_window(1.0)
+        if _aborted():
+            raise HTTPException(status_code=400, detail="Vibration calibration stopped.")
+
+        base_tt = float(hub.rig.turntable_deg)
+        base_arm = float(hub.rig.arm_deg)
+        if test_elevation and base_arm > 58.0:
+            elev_target = max(18.0, base_arm - 6.0)
+        else:
+            elev_target = min(64.0, base_arm + 6.0)
+
+        tt_analysis: Optional[Dict[str, Any]] = None
+        if test_turntable:
+            await _set_progress("turntable", 28, "Testing turntable jog ring-down (+25° / -25°)...")
+            tt_trials: List[Dict[str, Any]] = []
+            for idx, delta in enumerate((25.0, -25.0), start=1):
+                if _aborted():
+                    raise HTTPException(status_code=400, detail="Vibration calibration stopped.")
+                await hub.rig.move(turntable_deg=round(base_tt + (delta if idx == 1 else 0.0), 2))
+                if is_sim:
+                    samples = rig_vibration.generate_synthetic_ringdown_samples(
+                        freq_hz=4.1, damping=0.05, peak_deg_s=6.8, duration_s=2.4, seed=100 + idx
+                    )
+                    t_stop = 0.0
+                    await asyncio.sleep(0.02)
+                else:
+                    t_stop = time.time() * 1000.0
+                    samples = await _record_window(2.4)
+                tt_trials.append({"samples": samples, "t_stop_ms": t_stop})
+                await _set_progress("turntable", 28 + idx * 14, f"Captured turntable trial {idx}/2...")
+            tt_analysis = await asyncio.to_thread(
+                rig_vibration.analyze_ringdown_trials,
+                tt_trials,
+                baseline_samples=baseline_samples,
+            )
+
+        elev_analysis: Optional[Dict[str, Any]] = None
+        if test_elevation:
+            await _set_progress("elevation", 60, "Testing elevation arm ring-down (±6°)...")
+            el_trials: List[Dict[str, Any]] = []
+            for idx, tgt in enumerate((elev_target, base_arm), start=1):
+                if _aborted():
+                    raise HTTPException(status_code=400, detail="Vibration calibration stopped.")
+                await hub.rig.move(arm_deg=round(tgt, 1))
+                if is_sim:
+                    samples = rig_vibration.generate_synthetic_ringdown_samples(
+                        freq_hz=3.4, damping=0.06, peak_deg_s=5.4, duration_s=2.4, seed=200 + idx
+                    )
+                    t_stop = 0.0
+                    await asyncio.sleep(0.02)
+                else:
+                    t_stop = time.time() * 1000.0
+                    samples = await _record_window(2.4)
+                el_trials.append({"samples": samples, "t_stop_ms": t_stop})
+                await _set_progress("elevation", 60 + idx * 10, f"Captured elevation trial {idx}/2...")
+            elev_analysis = await asyncio.to_thread(
+                rig_vibration.analyze_ringdown_trials,
+                el_trials,
+                baseline_samples=baseline_samples,
+            )
+
+        primary = tt_analysis or elev_analysis
+        assert primary is not None
+        rec_shaper = requested_shaper or str(primary.get("recommended_shaper") or "zvd")
+        tt_freq = float(tt_analysis["freq_hz"]) if tt_analysis else 0.0
+        elev_freq = float(elev_analysis["freq_hz"]) if elev_analysis else 0.0
+        damping = float(primary.get("damping") or rig_vibration.DEFAULT_DAMPING)
+
+        applied = False
+        apply_note: Optional[str] = None
+        rig_st = hub.rig.status_dict()
+        if auto_apply:
+            if hub.rig.shaper_supported:
+                await _set_progress("applying", 84, f"Applying {rec_shaper.upper()} Input Shaper to rig...")
+                rig_st = await hub.rig.set_input_shaper(
+                    shaper_type=rec_shaper,
+                    tt_freq_hz=tt_freq,
+                    elev_freq_hz=elev_freq,
+                    damping=damping,
+                )
+                applied = True
+            else:
+                apply_note = (
+                    "Connected rig firmware does not expose Input Shaping yet (flash v0.3.1+). "
+                    "Studio saved the measured settle delays and will use the live IMU gate immediately."
+                )
+
+        verification: Optional[Dict[str, Any]] = None
+        if verify_after and applied and test_turntable and tt_analysis is not None:
+            await _set_progress("verifying", 92, f"Verifying {rec_shaper.upper()} shaper attenuation...")
+            await hub.rig.move(turntable_deg=round(base_tt + 25.0, 2))
+            if is_sim:
+                v_samples = rig_vibration.generate_synthetic_ringdown_samples(
+                    freq_hz=4.1,
+                    damping=0.05,
+                    peak_deg_s=6.8,
+                    duration_s=2.4,
+                    shaper_type=rec_shaper,
+                    shaper_freq_hz=tt_freq,
+                    shaper_damping=damping,
+                    seed=301,
+                )
+                v_t_stop = 0.0
+                await asyncio.sleep(0.02)
+            else:
+                v_t_stop = time.time() * 1000.0
+                v_samples = await _record_window(2.4)
+            await hub.rig.move(turntable_deg=round(base_tt, 2))
+            if v_samples:
+                after_info = await asyncio.to_thread(
+                    rig_vibration.analyze_ringdown_trials,
+                    [{"samples": v_samples, "t_stop_ms": v_t_stop}],
+                    baseline_samples=baseline_samples,
+                )
+                before_pk = float(tt_analysis.get("peak_gyro_deg_s") or 0.0)
+                after_pk = float(after_info.get("peak_gyro_deg_s") or 0.0)
+                red_pct = (
+                    round(max(0.0, min(100.0, (1.0 - after_pk / max(before_pk, 1e-6)) * 100.0)), 1)
+                    if before_pk > 0.05
+                    else 0.0
+                )
+                verification = {
+                    "before_peak_gyro_deg_s": round(before_pk, 3),
+                    "after_peak_gyro_deg_s": round(after_pk, 3),
+                    "measured_reduction_pct": red_pct,
+                    "after_settle_ms": int(after_info.get("empirical_settle_ms") or 0),
+                }
+
+        shot_settle_ms = int(tt_analysis["empirical_settle_ms"]) if tt_analysis else 1250
+        arm_settle_ms = int(elev_analysis["empirical_settle_ms"]) if elev_analysis else max(shot_settle_ms, 1500)
+        if verification and verification.get("after_settle_ms"):
+            shot_settle_ms = max(250, min(shot_settle_ms, int(verification["after_settle_ms"]) + 150))
+
+        profile: Dict[str, Any] = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "rig_profile": hub.rig.rig_profile,
+            "simulated": is_sim,
+            "calibrated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "recommended_shaper": rec_shaper,
+            "applied_to_rig": applied,
+            "applied_shaper": dict(rig_st.get("input_shaper") or {}),
+            "apply_note": apply_note,
+            "turntable": tt_analysis,
+            "elevation": elev_analysis,
+            "recommended_shot_settle_ms": shot_settle_ms,
+            "recommended_arm_settle_ms": arm_settle_ms,
+            "verification": verification,
+        }
+        await asyncio.to_thread(rig_vibration.save_rig_vibration_profile, SCANS_DIR, profile)
+
+        done_msg = (
+            f"Done: {tt_freq:.2f} Hz detected · {rec_shaper.upper()} applied"
+            + (f" ({verification['measured_reduction_pct']:.0f}% less sway)" if verification else "")
+            if applied
+            else f"Done: {primary['freq_hz']:.2f} Hz measured · smart settle {shot_settle_ms} ms saved"
+        )
+        hub.vibration_state = {
+            "active": False,
+            "status": "completed",
+            "run_id": run_id,
+            "phase": "done",
+            "pct": 100,
+            "message": done_msg,
+            "result": profile,
+        }
+        await hub.broadcast_rig_vibration_update(dict(hub.vibration_state))
+        return {"ok": True, "profile": profile, "rig_status": rig_st}
+    except HTTPException as exc:
+        hub.vibration_state = {
+            "active": False,
+            "status": "error",
+            "run_id": run_id,
+            "phase": "error",
+            "pct": 0,
+            "message": str(exc.detail),
+        }
+        await hub.broadcast_rig_vibration_update(dict(hub.vibration_state))
+        raise
+    except Exception as exc:
+        hub.vibration_state = {
+            "active": False,
+            "status": "error",
+            "run_id": run_id,
+            "phase": "error",
+            "pct": 0,
+            "message": f"Vibration calibration failed: {exc}",
+        }
+        await hub.broadcast_rig_vibration_update(dict(hub.vibration_state))
+        raise HTTPException(status_code=500, detail=f"Vibration calibration failed: {exc}") from exc
+    finally:
+        hub.imu_recording_target = None
+        if not is_sim:
+            await hub.set_phone_imu_stream(False, run_id=run_id)
 
 
 @app.get("/api/rig/status")
@@ -10841,7 +11500,16 @@ async def _run_continuous_sweep_loop(
             state["message"] = f"Moving arm to {arm_deg:.0f}° for Continuous Sweep Ring {ring_idx + 1}/{len(elevation_angles)}..."
             await push()
             await hub.rig.move(arm_deg=arm_deg)
-            await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+            if not dry_run and not hub.rig.is_simulated and settle_ms > 0 and (
+                hub.has_live_imu(max_age_s=0.6) or _resolve_saved_settle_s(is_arm_move=True) is not None
+            ):
+                await _wait_for_arm_settle(
+                    is_arm_move=True,
+                    base_settle_s=max(0.15, settle_ms / 1000.0),
+                    stop_check=lambda: bool(state.get("stop_requested")),
+                )
+            else:
+                await asyncio.sleep(max(0.15, settle_ms / 1000.0))
 
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
@@ -11115,7 +11783,16 @@ async def _run_auto_scan_loop(
             state["message"] = f"Moving iPhone elevation arm to {arm_deg:.0f}° (Ring {ring_idx + 1}/{len(elevation_angles)})..."
             await push()
             await hub.rig.move(arm_deg=arm_deg)
-            await asyncio.sleep(max(0.15, settle_ms / 1000.0))
+            if not dry_run and not hub.rig.is_simulated and settle_ms > 0 and (
+                hub.has_live_imu(max_age_s=0.6) or _resolve_saved_settle_s(is_arm_move=True) is not None
+            ):
+                await _wait_for_arm_settle(
+                    is_arm_move=True,
+                    base_settle_s=max(0.15, settle_ms / 1000.0),
+                    stop_check=lambda: bool(state.get("stop_requested")),
+                )
+            else:
+                await asyncio.sleep(max(0.15, settle_ms / 1000.0))
 
             want_torch = bool(
                 auto_torch
@@ -11153,7 +11830,16 @@ async def _run_auto_scan_loop(
                 await push()
                 await hub.rig.move(turntable_deg=target_angle)
                 if settle_ms > 0:
-                    await asyncio.sleep(settle_ms / 1000.0)
+                    if not dry_run and not hub.rig.is_simulated and (
+                        hub.has_live_imu(max_age_s=0.6) or _resolve_saved_settle_s(is_arm_move=False) is not None
+                    ):
+                        await _wait_for_arm_settle(
+                            is_arm_move=False,
+                            base_settle_s=settle_ms / 1000.0,
+                            stop_check=lambda: bool(state.get("stop_requested")),
+                        )
+                    else:
+                        await asyncio.sleep(settle_ms / 1000.0)
 
                 if is_photometric:
                     ps_group_id = f"ps_r{ring_idx + 1}_s{step_idx + 1}_{uuid.uuid4().hex[:6]}"
@@ -14565,6 +15251,12 @@ async def websocket_endpoint(
                 json.dumps({"type": "rig_calibration_update", "calibration_run": dict(hub.calibration_state)}),
             )
     else:
+        if norm_role == "studio" and hub.vibration_state.get("active"):
+            await hub._send_text_locked(
+                ws,
+                meta,
+                json.dumps({"type": "rig_vibration_update", "vibration_run": dict(hub.vibration_state)}),
+            )
         open_id = _open_project_id()
         if open_id and open_id != session_id:
             # A phone or page coming back after another project was opened
@@ -14689,6 +15381,24 @@ async def websocket_endpoint(
                     hub.live_view_sessions.discard(session_id)
                 await hub.broadcast_devices(session_id)
                 await hub.sync_live_view(session_id)
+            elif mtype == "imu_batch" and meta.get("role") == "single":
+                clean_samples = rig_vibration.sanitize_imu_samples(msg.get("samples"), max_samples=120)
+                if clean_samples:
+                    buf_key = f"{session_id}:{id(ws)}"
+                    buf = hub.imu_buffers.get(buf_key)
+                    if buf is None:
+                        buf = deque(maxlen=1500)
+                        hub.imu_buffers[buf_key] = buf
+                    buf.extend(clean_samples)
+                    hub.imu_last_rx_mono[buf_key] = time.monotonic()
+                    meta["imu_available"] = True
+                    src = _sanitize_short_token(msg.get("source"))
+                    if src is not None:
+                        meta["imu_source"] = src.lower()
+                    rec_target = hub.imu_recording_target
+                    if rec_target is not None and len(rec_target) < hub.imu_recording_max_samples:
+                        room = hub.imu_recording_max_samples - len(rec_target)
+                        rec_target.extend(clean_samples[:room])
             elif mtype == "shutter_captured" and meta.get("role") == "single":
                 pid = str(msg.get("pair_id") or "").strip()[:64]
                 if pid:

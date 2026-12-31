@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "config.h"
+#include "input_shaper.h"
 #include "safety_interlocks.h"
 #include "sweep_controller.h"
 
@@ -24,6 +25,7 @@ struct SharedState {
 
 extern SharedState g_shared;
 extern orbitscan::RigInterlockState g_interlock;
+extern orbitscan::InputShaperConfig g_inputShaper;
 extern int g_motorType;
 extern uint8_t g_ledMask;
 extern float g_armDeg;

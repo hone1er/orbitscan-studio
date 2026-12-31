@@ -1112,6 +1112,22 @@
 
     function enableTiltHUD() {
       if (orientationAttached) return;
+      const attachMotionStream = () => {
+        if (motionListenerAttached) return;
+        motionListenerAttached = true;
+        imuAvailable = true;
+        window.addEventListener("devicemotion", handleDeviceMotion);
+        sendDeviceStatus(Boolean(stream));
+      };
+      const maybeEnableMotion = () => {
+        if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+          DeviceMotionEvent.requestPermission().then((res) => {
+            if (res === "granted") attachMotionStream();
+          }).catch(() => {});
+        } else if (typeof DeviceMotionEvent !== "undefined") {
+          attachMotionStream();
+        }
+      };
       const handleOrientation = (ev) => {
         if (ev.beta == null) return;
         // Handle portrait vs landscape cleanly using screen.orientation when available
@@ -1156,6 +1172,7 @@
         orientationAttached = true;
         setTiltHudInteractive(false);
         window.addEventListener("deviceorientation", handleOrientation);
+        maybeEnableMotion();
       };
       if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
         DeviceOrientationEvent.requestPermission().then(res => {
@@ -1685,6 +1702,8 @@
         focus_supported: Boolean(hasManualFocus),
         focus_locked: Boolean(aeafLocked),
         focus_position: "auto",
+        imu_available: Boolean(imuAvailable),
+        imu_source: imuAvailable ? "web_devicemotion" : undefined,
       };
       if (typeof phoneBatteryPct === "number" && Number.isFinite(phoneBatteryPct)) {
         statusMsg.battery_pct = Math.max(0, Math.min(100, Math.round(phoneBatteryPct)));
@@ -1707,7 +1726,72 @@
       }
     }
 
+    let imuAvailable = false;
+    let motionListenerAttached = false;
+    let imuStreamActive = false;
+    let imuStreamRunId = "";
+    let imuPendingSamples = [];
+    let imuFlushTimer = null;
+    let imuWatchdogTimer = null;
+
+    function handleDeviceMotion(ev) {
+      if (!imuStreamActive) return;
+      const rr = ev && ev.rotationRate;
+      const acc = ev && ev.acceleration;
+      const sample = {
+        t_ms: Date.now(),
+        gx: (rr && Number.isFinite(rr.alpha)) ? rr.alpha : 0,
+        gy: (rr && Number.isFinite(rr.beta)) ? rr.beta : 0,
+        gz: (rr && Number.isFinite(rr.gamma)) ? rr.gamma : 0,
+      };
+      if (acc && Number.isFinite(acc.x) && Number.isFinite(acc.y) && Number.isFinite(acc.z)) {
+        sample.ax = acc.x;
+        sample.ay = acc.y;
+        sample.az = acc.z;
+      }
+      imuPendingSamples.push(sample);
+      if (imuPendingSamples.length > 240) imuPendingSamples.splice(0, imuPendingSamples.length - 240);
+    }
+
+    function stopImuStream() {
+      imuStreamActive = false;
+      imuPendingSamples = [];
+      if (imuFlushTimer) { clearInterval(imuFlushTimer); imuFlushTimer = null; }
+      if (imuWatchdogTimer) { clearTimeout(imuWatchdogTimer); imuWatchdogTimer = null; }
+    }
+
+    function startImuStream(runId) {
+      stopImuStream();
+      if (!motionListenerAttached) {
+        sendDeviceStatus(Boolean(stream));
+        return;
+      }
+      imuStreamActive = true;
+      imuStreamRunId = String(runId || "");
+      imuFlushTimer = setInterval(() => {
+        if (!imuStreamActive || !ws || ws.readyState !== WebSocket.OPEN) {
+          stopImuStream();
+          return;
+        }
+        if (!imuPendingSamples.length) return;
+        const batch = imuPendingSamples.splice(0, 60);
+        try {
+          ws.send(JSON.stringify({
+            type: "imu_batch",
+            source: "web_devicemotion",
+            run_id: imuStreamRunId,
+            samples: batch,
+          }));
+        } catch (_) {
+          stopImuStream();
+        }
+      }, 100);
+      // 60 s safety watchdog so IMU streaming can never stay stuck on
+      imuWatchdogTimer = setTimeout(stopImuStream, 60000);
+    }
+
     function disconnectWS() {
+      stopImuStream();
       clearWsKeepaliveTimers();
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -1846,6 +1930,9 @@
           setZoomFromStudio(msg.zoom);
         } else if (msg.type === "set_focus") {
           setFocusFromStudio(msg);
+        } else if (msg.type === "imu_stream_control") {
+          if (msg.enabled) startImuStream(msg.run_id);
+          else stopImuStream();
         } else if (msg.type === "rig_updated") {
           updateRigBarUI(msg.rig);
         } else if (msg.type === "rig_stop_failed") {

@@ -64,7 +64,7 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
         pytest.skip("C++ host compiler unavailable")
     library = screens_library / "src"
     sources = [*PRETEND_RIG.glob("*.cpp"), library / "screens.cpp", library / "screen_page.cpp"]
-    ours = ("main", "motion_controller", "sweep_controller", "lcd_ui", "knob", "rig_home", "rig_menu", "code_page", "display_privacy", "safety_interlocks")
+    ours = ("main", "motion_controller", "input_shaper", "sweep_controller", "lcd_ui", "knob", "rig_home", "rig_menu", "code_page", "display_privacy", "safety_interlocks")
     sources += [SRC_DIR / f"{name}.cpp" for name in ours]
     flags = ["-std=gnu++17", "-O1", "-Wall", "-Wextra", "-Werror", "-DORBITSCAN_NATIVE_TEST=1", '-DORBITSCAN_FW_VERSION="0.3.0"', "-DORBITSCAN_FW_VERSION_CODE=300U"]
     includes = [f"-I{path}" for path in (PRETEND_RIG / "stubs", SRC_DIR, library)]

@@ -19,6 +19,7 @@ static SemaphoreHandle_t g_stateMutex = nullptr;
 
 SharedState g_shared = {{0}, {0}, {0}, {0}};
 orbitscan::RigInterlockState g_interlock = {};
+orbitscan::InputShaperConfig g_inputShaper = {};
 
 int     g_motorType = ORBITSCAN_DEFAULT_MOTOR_TYPE;
 uint8_t g_ledMask = 0x00;
@@ -37,6 +38,8 @@ static bool          g_servoAttached = false;
 static long          g_moveStartSteps = 0;
 static unsigned long g_lastStepUs = 0;
 static unsigned long g_ttNextStepIntervalUs = 1500UL;
+static orbitscan::ShapedMovePlan g_ttShapedPlan = {};
+static unsigned long g_ttMoveStartUs = 0;
 static bool          g_followsKnob = false;  // The motion that goes on, or the last one
 static bool          g_ttCoilHoldPending = false;
 static unsigned long g_ttCoilReleaseAtMs = 0;
@@ -48,6 +51,8 @@ static unsigned long g_lastServoWriteMs = 0;
 
 static long          g_elevMoveStartSteps = 0;
 static unsigned long g_elevLastStepUs = 0;
+static orbitscan::ShapedMovePlan g_elevShapedPlan = {};
+static unsigned long g_elevMoveStartUs = 0;
 static long          g_homeStepsTaken = 0;
 static long          g_homeMaxSteps = 0;
 static long          g_homeBackoffTarget = 0;
@@ -583,11 +588,21 @@ bool startArmMove(float targetDeg, float degPerSec, bool followsKnob) {
       return true;
     }
     prepareForMotion("Elevation Move", armBuf, followsKnob);
+    float spd = elevStepsPerDeg();
+    long totalSteps = labs(tgtSteps - g_elevCurrSteps);
+    float elevFreq = (g_inputShaper.elevFreqHz >= orbitscan::SHAPER_FREQ_MIN_HZ)
+                         ? g_inputShaper.elevFreqHz
+                         : g_inputShaper.ttFreqHz;
+    orbitscan::ShaperKernel elevKernel =
+        orbitscan::computeShaperKernel(g_inputShaper.type, elevFreq, g_inputShaper.damping);
+    g_elevShapedPlan = orbitscan::planShapedMove(
+        totalSteps, spd, ELEV_XL_V_CRUISE_DEG_S, ELEV_XL_A_MAX_DEG_S2, elevKernel);
     g_elevMoveStartSteps = g_elevCurrSteps;
     g_elevTargetSteps = tgtSteps;
     g_armStartDeg = g_armDeg;
-    g_armTargetDeg = ARM_MIN_DEG + (static_cast<float>(tgtSteps) / elevStepsPerDeg());
-    g_elevLastStepUs = micros();
+    g_armTargetDeg = ARM_MIN_DEG + (static_cast<float>(tgtSteps) / spd);
+    g_elevMoveStartUs = micros();
+    g_elevLastStepUs = g_elevMoveStartUs;
     digitalWrite(PIN_ELEV_DIR, elevDirPinLevel(g_elevTargetSteps > g_elevCurrSteps));
     digitalWrite(PIN_ELEV_EN, LOW);  // Keep TMC2209 #2 enabled & holding
     g_interlock.elevEnHigh = false;
@@ -612,33 +627,6 @@ bool startArmMove(float targetDeg, float degPerSec, bool followsKnob) {
   return true;
 }
 
-static unsigned long computeTurntableStepIntervalUs(long done, long rem, long total) {
-  float stepsPerDeg = stepsPerRev() / 360.0f;
-  orbitscan::TurntableMotionLimits limits = orbitscan::getTurntableMotionLimits(
-      g_motorType, orbitscan::isXlRigProfile(g_interlock));
-  float vMin = limits.vMinDegS;
-  float vCruise = limits.vCruiseDegS;
-  float aMax = limits.aMaxDegS2;
-
-  float rampMaxDeg = (PI * 0.25f) * (vCruise * vCruise - vMin * vMin) / max(1.0f, aMax);
-  long rampMaxSteps = max(16L, lroundf(rampMaxDeg * stepsPerDeg));
-  long ramp = min(total / 2L, rampMaxSteps);
-  float vPeakSq = vMin * vMin + (vCruise * vCruise - vMin * vMin) * (static_cast<float>(ramp) / static_cast<float>(rampMaxSteps));
-
-  float vSq = vPeakSq;
-  if (ramp > 0 && done < ramp) {
-    float u = static_cast<float>(done) / static_cast<float>(max(1L, ramp));
-    vSq = vMin * vMin + (vPeakSq - vMin * vMin) * (0.5f - 0.5f * cosf(u * PI));
-  } else if (ramp > 0 && rem < ramp) {
-    float u = static_cast<float>(rem) / static_cast<float>(max(1L, ramp));
-    vSq = vMin * vMin + (vPeakSq - vMin * vMin) * (0.5f - 0.5f * cosf(u * PI));
-  }
-
-  float vStepsPerSec = max(1.0f, sqrtf(max(1.0f, vSq)) * stepsPerDeg);
-  unsigned long intervalUs = static_cast<unsigned long>(1000000.0f / vStepsPerSec);
-  return constrain(intervalUs, limits.minStepIntervalUs, 6000UL);
-}
-
 void startTurntableMove(float targetDeg, bool followsKnob) {
   if (!isfinite(targetDeg)) return;
   float clamped = constrain(targetDeg, TURNTABLE_MIN_DEG, TURNTABLE_MAX_DEG);
@@ -651,11 +639,19 @@ void startTurntableMove(float targetDeg, bool followsKnob) {
   snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
   prepareForMotion("Turntable Move", ttBuf, followsKnob);
   long totalSteps = labs(tgt - g_currSteps);
+  float spd = stepsPerRev() / 360.0f;
+  orbitscan::TurntableMotionLimits limits = orbitscan::getTurntableMotionLimits(
+      g_motorType, orbitscan::isXlRigProfile(g_interlock));
+  orbitscan::ShaperKernel ttKernel =
+      orbitscan::computeShaperKernel(g_inputShaper.type, g_inputShaper.ttFreqHz, g_inputShaper.damping);
+  g_ttShapedPlan = orbitscan::planShapedMove(
+      totalSteps, spd, limits.vCruiseDegS, limits.aMaxDegS2, ttKernel);
   g_ttCoilHoldPending = false;
   g_moveStartSteps = g_currSteps;
   g_targetSteps = tgt;
-  g_ttNextStepIntervalUs = computeTurntableStepIntervalUs(0L, totalSteps, totalSteps);
-  g_lastStepUs = micros();
+  g_ttMoveStartUs = micros();
+  g_lastStepUs = g_ttMoveStartUs;
+  g_ttNextStepIntervalUs = limits.minStepIntervalUs;
   g_interlock.stepperMoving = true;
   if (g_motorType == 1) {
     digitalWrite(PIN_DIR, (g_targetSteps > g_currSteps) ? HIGH : LOW);
@@ -678,6 +674,8 @@ void emergencyStopImmediate() {
   // Uses shared safety_interlocks state machine: releases turntable coils, holds ELEV_EN in XL mode!
   orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
   g_elevProbeStepsRemaining = 0;
+  g_ttShapedPlan.valid = false;
+  g_elevShapedPlan.valid = false;
   g_targetSteps = g_currSteps;
   g_elevTargetSteps = g_elevCurrSteps;
   g_armTargetDeg = g_armDeg;
@@ -819,22 +817,31 @@ void updateMotion() {
           g_interlock.armMoving = false;
         } else {
           float spd = elevStepsPerDeg();
-          unsigned long minDelayUs = constrain(static_cast<unsigned long>(1000000.0f / max(1.0f, 16.0f * spd)), 220UL, 2500UL);
-          unsigned long maxDelayUs = minDelayUs * 3UL;
-          long ramp = min(total / 3L, max(12L, lroundf(4.0f * spd)));
-          unsigned long stepIntervalUs = minDelayUs;
-          if (done < ramp) {
-            float t = static_cast<float>(done) / static_cast<float>(max(1L, ramp));
-            float ease = 0.5f + 0.5f * cosf(t * PI);
-            stepIntervalUs = minDelayUs + static_cast<unsigned long>(ease * static_cast<float>(maxDelayUs - minDelayUs));
-          } else if (rem < ramp) {
-            float t = static_cast<float>(rem) / static_cast<float>(max(1L, ramp));
-            float ease = 0.5f + 0.5f * cosf(t * PI);
-            stepIntervalUs = minDelayUs + static_cast<unsigned long>(ease * static_cast<float>(maxDelayUs - minDelayUs));
+          unsigned long minDelayUs = constrain(static_cast<unsigned long>(1000000.0f / max(1.0f, ELEV_XL_V_CRUISE_DEG_S * spd)), 220UL, 2500UL);
+          unsigned long nowUs = micros();
+          bool shouldStep = false;
+          if (g_elevShapedPlan.valid) {
+            float tS = static_cast<float>(static_cast<unsigned long>(nowUs - g_elevMoveStartUs)) * 1e-6f;
+            long targetDone = lroundf(orbitscan::evaluateShapedSteps(g_elevShapedPlan, tS));
+            shouldStep = (static_cast<unsigned long>(nowUs - g_elevLastStepUs) >= minDelayUs) &&
+                         (done < targetDone || tS >= g_elevShapedPlan.totalDurationS);
+          } else {
+            unsigned long maxDelayUs = minDelayUs * 3UL;
+            long ramp = min(total / 3L, max(12L, lroundf(4.0f * spd)));
+            unsigned long stepIntervalUs = minDelayUs;
+            if (done < ramp) {
+              float t = static_cast<float>(done) / static_cast<float>(max(1L, ramp));
+              float ease = 0.5f + 0.5f * cosf(t * PI);
+              stepIntervalUs = minDelayUs + static_cast<unsigned long>(ease * static_cast<float>(maxDelayUs - minDelayUs));
+            } else if (rem < ramp) {
+              float t = static_cast<float>(rem) / static_cast<float>(max(1L, ramp));
+              float ease = 0.5f + 0.5f * cosf(t * PI);
+              stepIntervalUs = minDelayUs + static_cast<unsigned long>(ease * static_cast<float>(maxDelayUs - minDelayUs));
+            }
+            shouldStep = static_cast<unsigned long>(nowUs - g_elevLastStepUs) >= stepIntervalUs;
           }
 
-          unsigned long nowUs = micros();
-          if (static_cast<unsigned long>(nowUs - g_elevLastStepUs) >= stepIntervalUs) {
+          if (shouldStep) {
             g_elevLastStepUs = nowUs;
             long nextSteps = g_elevCurrSteps + dir;
             long maxSteps = elevMaxSteps();
@@ -892,7 +899,21 @@ void updateMotion() {
     }
 
     unsigned long nowUs = micros();
-    if (static_cast<unsigned long>(nowUs - g_lastStepUs) >= g_ttNextStepIntervalUs) {
+    bool emitStep = false;
+    if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+      emitStep = static_cast<unsigned long>(nowUs - g_lastStepUs) >= g_ttNextStepIntervalUs;
+    } else if (g_ttShapedPlan.valid) {
+      orbitscan::TurntableMotionLimits limits = orbitscan::getTurntableMotionLimits(
+          g_motorType, orbitscan::isXlRigProfile(g_interlock));
+      float tS = static_cast<float>(static_cast<unsigned long>(nowUs - g_ttMoveStartUs)) * 1e-6f;
+      long targetDone = lroundf(orbitscan::evaluateShapedSteps(g_ttShapedPlan, tS));
+      emitStep = (static_cast<unsigned long>(nowUs - g_lastStepUs) >= limits.minStepIntervalUs) &&
+                 (done < targetDone || tS >= g_ttShapedPlan.totalDurationS);
+    } else {
+      emitStep = static_cast<unsigned long>(nowUs - g_lastStepUs) >= g_ttNextStepIntervalUs;
+    }
+
+    if (emitStep) {
       g_lastStepUs = nowUs;
       int dir = (g_targetSteps > g_currSteps) ? 1 : -1;
       g_currSteps += dir;
@@ -916,8 +937,6 @@ void updateMotion() {
             g_sweep.plan.speedDegS, g_sweep.plan.accelDegS2, spd, g_motorType, dir);
         g_ttNextStepIntervalUs = prof.stepIntervalUs;
         g_sweep.currentVelDegS = prof.velDegS;
-      } else {
-        g_ttNextStepIntervalUs = computeTurntableStepIntervalUs(done + 1L, rem - 1L, total);
       }
     }
 

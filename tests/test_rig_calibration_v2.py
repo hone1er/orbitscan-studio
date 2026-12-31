@@ -411,9 +411,9 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert (39.0, 42.0) in arm_pairs
             assert (25.0, 28.0) in arm_pairs
             assert (28.0, 50.0) in arm_pairs
-            assert (50.0, 60.0) in arm_pairs
+            assert (50.0, 65.0) in arm_pairs
             shot_arms = [d["arm_deg"] for d in cal["per_frame_diagnostics"]]
-            assert shot_arms == [42.0] * 5 + [28.0] * 5 + [50.0] * 5 + [60.0] * 5
+            assert shot_arms == [42.0] * 5 + [28.0] * 5 + [50.0] * 5 + [65.0] * 5
             assert len(sent_capture_cmds) == 20
             assert sent_capture_cmds[0]["upload_path"] == "/api/rig/calibrate/upload"
             assert sent_capture_cmds[0]["purpose"] == "rig_calibration"
