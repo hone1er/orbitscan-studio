@@ -174,6 +174,8 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/rig/jog", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/rig/leds", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/rig/rename", TIER_PAIRED_DEVICE),
+    RoutePolicy("GET", "/api/rig/screens", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/rig/screens", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/rig/simulate-button", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/rig/status", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions", TIER_PAIRED_DEVICE),
