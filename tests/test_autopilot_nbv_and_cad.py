@@ -348,12 +348,20 @@ def test_headless_physical_rig_button_starts_autoscan_only_without_studio_tab(
     assert calls[0]["payload"]["elevation_angles"] == [18.0, 50.0]
     assert calls[0]["payload"]["detail"] == "medium"
 
+    # The number of photos set in the menu of the rig counts more than the recipe of the project
+    asyncio.run(server.hub._on_rig_button_event({"action": "start_scan", "seq": 2, "photos": 96}))
+    assert calls[1]["payload"]["elevation_angles"] == [18.0, 34.0, 50.0, 65.0]
+    assert calls[1]["payload"]["shots_per_ring"] == 24
+    assert calls[1]["payload"]["detail"] == "medium"
+    calls.clear()
+
     # 2. Studio client connected -> defers cleanly to browser tab
     server.hub.clients[sid] = {object(): {"role": "studio"}}
-    ev2 = {"action": "start_scan", "seq": 2, "source": "physical_button"}
+    ev2 = {"action": "start_scan", "seq": 3, "source": "physical_button", "photos": 36}
     asyncio.run(server.hub._on_rig_button_event(ev2))
     assert ev2.get("handled_by_server") is None
-    assert len(calls) == 1
+    assert ev2["scan_plan"] == {"elevation_angles": [18.0, 50.0], "shots_per_ring": 18}
+    assert calls == []
 
 
 def test_autopilot_audit_regressions_symlinks_and_guards(

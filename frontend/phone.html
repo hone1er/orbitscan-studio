@@ -2113,7 +2113,8 @@
       }
     }
 
-    async function launchRigAutoScanNow() {
+    // rigPlan: angles and photos per turn, when the number of photos is set in the menu of the rig
+    async function launchRigAutoScanNow(rigPlan = null) {
       if (!sessionId) return;
       if (aeafSupported && !aeafLocked) {
         await toggleAeAfLock();
@@ -2132,8 +2133,7 @@
           }
         : {
             manual_arm: false,
-            elevation_angles: [15, 30, 46, 62],
-            shots_per_ring: 18,
+            ...(rigPlan || { elevation_angles: [15, 30, 46, 62], shots_per_ring: 18 }),
             settle_ms: 200,
             auto_reconstruct: autoRecon,
             auto_connect_rig: true,
@@ -2603,7 +2603,7 @@
       }
     });
 
-    function startAutoScanWithCountdown() {
+    function startAutoScanWithCountdown(rigPlan = null) {
       if (autoScanActive || autoScanWaitingForArm || countdownTimer) return;
       const manualMode = phoneRigArmMode === "manual";
       const cdTitle = document.getElementById("countdownTitle");
@@ -2627,7 +2627,7 @@
           clearInterval(countdownTimer);
           countdownTimer = null;
           countdownOverlay.classList.remove("show");
-          launchRigAutoScanNow();
+          launchRigAutoScanNow(rigPlan);
         }
       }, 1000);
     }
@@ -2676,8 +2676,11 @@
           showToast(`${label} Pressed!`, { sub: "Tap the Start button on this iPhone first to open the camera.", tone: "warn" });
           return;
         }
-        showToast(`${label} Pressed!`, { sub: "Starting automated 360° scan sequence…", tone: "pass" });
-        startAutoScanWithCountdown();
+        const starting = ev.scan_plan && !isPhoneManualArmMode()
+          ? `Taking ${ev.photos} photos, as set on the rig.`
+          : "Starting automated 360° scan sequence…";
+        showToast(`${label} Pressed!`, { sub: starting, tone: "pass" });
+        startAutoScanWithCountdown(ev.scan_plan);
       }
     }
 

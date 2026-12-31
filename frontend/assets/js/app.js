@@ -6058,7 +6058,8 @@ import {
 
     let autoScanStartInFlight = false;
 
-    async function startMotorizedAutoScan(fromPhysicalButton = false) {
+    // rigPlan: angles and photos per turn, when the number of photos is set in the menu of the rig
+    async function startMotorizedAutoScan(fromPhysicalButton = false, rigPlan = null) {
       if (!currentSession) {
         return;
       }
@@ -6103,7 +6104,7 @@ import {
               surface_mode: activeSurfaceMode,
             }
           : {
-              ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (presets[recipe] || presets.high)),
+              ...(isSimDryRun ? { elevation_angles: [20, 48], shots_per_ring: 6 } : (rigPlan || presets[recipe] || presets.high)),
               manual_arm: false,
               capture_mode: useContinuousSweep ? "continuous_sweep" : "stop_and_go",
               capture_profile: activeCaptureProfile,
@@ -11210,6 +11211,9 @@ import {
         showToast(`${srcLabel}: Long-Press Abort`, "Stopping scan and homing turntable & arm safely.", "warn", 5000);
         stopMotorizedAutoScan();
       } else if (ev.action === "start_scan") {
+        const starting = ev.scan_plan && !isManualArmMode()
+          ? `Taking ${ev.photos} photos, as set on the rig.`
+          : "Launching automated 360° multi-angle scan…";
         if (ev.source === "simulated" && !fromDirectClick && document.hidden) {
           return;
         }
@@ -11217,9 +11221,9 @@ import {
           setTimeout(() => {
             if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
             playButtonChime(false);
-            showToast(`${srcLabel} Pressed!`, "Launching automated 360° multi-angle scan…", "ok", 5000);
+            showToast(`${srcLabel} Pressed!`, starting, "ok", 5000);
             if (activeTab !== "scan") switchTab("scan");
-            startMotorizedAutoScan(true);
+            startMotorizedAutoScan(true, ev.scan_plan);
           }, 180);
           return;
         }
@@ -11241,9 +11245,9 @@ import {
           startNextManualArmRing();
           return;
         }
-        showToast(`${srcLabel} Pressed!`, "Launching automated 360° multi-angle scan…", "ok", 5000);
+        showToast(`${srcLabel} Pressed!`, starting, "ok", 5000);
         if (activeTab !== "scan") switchTab("scan");
-        startMotorizedAutoScan(true);
+        startMotorizedAutoScan(true, ev.scan_plan);
       }
     }
 

@@ -4431,7 +4431,7 @@ def test_preflight_modal_and_studio_defaults_dom_css_and_wiring() -> None:
 
     # 4. Crucial settings open on New Project (+ New & Projects Setup Options…); Start Scan is direct 1-click
     assert "requestStartMotorizedAutoScan(" in app_js
-    assert "startMotorizedAutoScan(true);" in app_js
+    assert "startMotorizedAutoScan(true, ev.scan_plan);" in app_js
     req_fn = _extract_js_function(app_js, "requestStartMotorizedAutoScan")
     assert "preflightModalRef.open(" not in req_fn
     assert "persistAutopilotSettings()" in req_fn

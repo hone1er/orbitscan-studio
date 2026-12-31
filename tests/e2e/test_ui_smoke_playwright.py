@@ -198,6 +198,14 @@ def _create_project_api(base_url: str, name: str) -> str:
         return str(json.loads(resp.read().decode("utf-8"))["id"])
 
 
+def _post(live_server: Dict[str, Any], path: str, body: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    data = json.dumps(body or {}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    req = urllib.request.Request(live_server["base_url"] + path, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        return dict(json.loads(resp.read().decode("utf-8")))
+
+
 def test_flow_1_offline_boot_and_viewport_canvas(live_server: Dict[str, Any], browser: Any) -> None:
     """Flow 1: Boot offline with non-localhost hosts blocked, zero console/page errors, Three.js viewport renders."""
     ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser)
@@ -900,11 +908,7 @@ def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any,
     ctx, page, console_errors, page_errors, _blocked = _open_offline_context(browser)
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
-        page.evaluate(
-            "url => fetch('/api/rig/connect', {method: 'POST', headers: {'Content-Type': 'application/json'},"
-            " body: JSON.stringify({url})}).then(r => r.json()).then(st => { if (!st.connected) throw new Error(JSON.stringify(st)); })",
-            pretend_rig["url"],
-        )
+        assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["connected"] is True
         page.reload(wait_until="domcontentloaded")
         page.evaluate("() => { document.getElementById('esp32Drawer').open = true; }")
         page.wait_for_function("() => document.querySelectorAll('#rigScreenSelect option').length === 4", timeout=10000)
@@ -937,5 +941,59 @@ def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any,
         assert [e for e in console_errors if "400" not in e] == []
     finally:
         page.unroute_all(behavior="ignoreErrors")
-        urllib.request.urlopen(urllib.request.Request(f"{live_server['base_url']}/api/rig/disconnect", method="POST"), timeout=5).close()
+        _post(live_server, "/api/rig/disconnect")
         ctx.close()
+
+
+def test_a_scan_started_at_the_rig_takes_as_many_photos_as_set_there(
+    live_server: Dict[str, Any], browser: Any, pretend_rig: Dict[str, Any]
+) -> None:
+    """The Studio page and the phone page use the number from the menu of the rig, or their own when it has none."""
+    _create_project_api(live_server["base_url"], "Knob Bracket")
+    assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["connected"] is True
+    studio_ctx, studio, _console_errors, studio_errors, _blocked = _open_offline_context(browser)
+    phone_ctx, phone, _console_errors, phone_errors, _blocked = _open_offline_context(browser)
+    started: List[Dict[str, Any]] = []
+
+    def _start(route: Any) -> None:
+        started.append(json.loads(route.request.post_data))
+        route.fulfill(status=409, content_type="application/json", body='{"detail": "Only a test"}')
+
+    def _press(**photos: int) -> List[Any]:
+        started.clear()
+        _post(live_server, "/api/rig/button-trigger", {"action": "start_scan", **photos})
+        for number in photos.values():
+            said = f"() => document.body.textContent.includes('Taking {number} photos, as set on the rig.')"
+            studio.wait_for_function(said, timeout=3000)
+            phone.wait_for_function(said, timeout=3000)
+        deadline = time.monotonic() + 10
+        while len(started) < 2 and time.monotonic() < deadline:  # The phone counts down first
+            phone.wait_for_timeout(50)
+        return [(s["manual_arm"], s["elevation_angles"], s["shots_per_ring"]) for s in started]
+
+    try:
+        for page in (studio, phone):
+            page.route("**/auto-scan/start", _start)
+        studio.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        project_is_open = "() => document.getElementById('navProjectName')?.textContent.includes('Knob Bracket')"
+        studio.wait_for_function(project_is_open, timeout=10000)
+        studio.wait_for_function("() => document.getElementById('connSseBadge')?.textContent.includes('Live')")
+        phone.add_init_script(
+            """navigator.mediaDevices.getUserMedia = async () => {
+                const canvas = Object.assign(document.createElement('canvas'), {width: 640, height: 480});
+                canvas.getContext('2d').fillRect(0, 0, 640, 480);
+                return canvas.captureStream(5);
+            };"""
+        )
+        phone.goto(live_server["base_url"] + "/phone", wait_until="domcontentloaded", timeout=15000)
+        phone.locator("#btnStart").click()
+        phone.wait_for_function("() => cameraStarted && ws?.readyState === WebSocket.OPEN", timeout=10000)
+
+        assert _press(photos=36) == 2 * [(False, [18, 50], 18)]
+        assert _press() == 2 * [(False, [15, 30, 46, 62], 18)]
+        assert studio_errors + phone_errors == []
+    finally:
+        _post(live_server, "/api/rig/disconnect")
+        for page, ctx in ((studio, studio_ctx), (phone, phone_ctx)):
+            page.unroute_all(behavior="ignoreErrors")
+            ctx.close()

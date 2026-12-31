@@ -1075,6 +1075,9 @@ class HubState:
         # Handle physical start_scan server-side when a Manual Arm scan is paused waiting for the next ring,
         # OR headlessly when zero Studio browser tabs are connected to the open project!
         if action == "start_scan":
+            rig_plan = _scan_plan_for_photos(event.get("photos"))
+            if rig_plan is not None:
+                event["scan_plan"] = rig_plan
             waiting_sid: Optional[str] = None
             for sid, state in list(self.auto_scans.items()):
                 if (
@@ -1112,16 +1115,8 @@ class HubState:
                         try:
                             target_data = _load_session(target_sid)
                             auto_pl = _normalize_auto_pipeline(target_data.get("auto_pipeline"))
-                            recipe_map = {
-                                "fast": ([18.0, 50.0], 18),
-                                "high": ([15.0, 30.0, 46.0, 62.0], 18),
-                                "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
-                                "maximum": ([15.0, 27.0, 39.0, 51.0, 64.0], 36),
-                            }
-                            elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
                             btn_scan_payload: Dict[str, Any] = {
-                                "elevation_angles": elev_angles,
-                                "shots_per_ring": shots_per_ring,
+                                **(rig_plan or _SCAN_RECIPES[auto_pl["scan_recipe"]]),
                                 "auto_reconstruct": True,
                                 "detail": auto_pl["recon_detail"],
                             }
@@ -4102,7 +4097,23 @@ async def list_sessions() -> List[Dict]:
     return await asyncio.to_thread(_list_sessions_sync)
 
 
-_AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra", "maximum")
+# Angles of the arm, and photos per turn of the table
+_SCAN_RECIPES: Dict[str, Dict[str, Any]] = {
+    "fast": {"elevation_angles": [18.0, 50.0], "shots_per_ring": 18},
+    "high": {"elevation_angles": [15.0, 30.0, 46.0, 62.0], "shots_per_ring": 18},
+    "ultra": {"elevation_angles": [18.0, 34.0, 50.0, 65.0], "shots_per_ring": 24},
+    "maximum": {"elevation_angles": [15.0, 27.0, 39.0, 51.0, 64.0], "shots_per_ring": 36},
+}
+
+
+def _scan_plan_for_photos(photos: Any) -> Optional[Dict[str, Any]]:
+    """The recipe with this many photos. The menu of the rig only knows them by that number."""
+    for recipe in _SCAN_RECIPES.values():
+        if photos == len(recipe["elevation_angles"]) * recipe["shots_per_ring"]:
+            return dict(recipe)
+    return None
+
+
 _AUTOPILOT_RECON_DETAILS = ("preview", "reduced", "medium", "full")
 _MIN_POLY_BUDGET = 25_000
 _MAX_POLY_BUDGET = 10_000_000
@@ -4182,7 +4193,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
     scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
-    if scan_recipe not in _AUTOPILOT_SCAN_RECIPES:
+    if scan_recipe not in _SCAN_RECIPES:
         scan_recipe = "high"
     manual_shots = _clamp_int(raw.get("manual_shots_per_ring"), 18, 1, 72)
     recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
@@ -7677,6 +7688,7 @@ async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
             hostname=payload.get("hostname"),
             ip=payload.get("ip"),
             fw_version=payload.get("fw_version"),
+            photos=payload.get("photos"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1066,8 +1066,12 @@ class RigController:
         hostname: Optional[str] = None,
         ip: Optional[str] = None,
         fw_version: Optional[str] = None,
+        photos: Any = None,
     ) -> Tuple[bool, Dict[str, Any]]:
-        """Process a physical (or simulated) Start Scan button event with sequence deduplication."""
+        """Process a physical (or simulated) Start Scan button event with sequence deduplication.
+
+        `photos` is the number set in the menu of the rig, if it has one.
+        """
         clean_action = str(action or "").strip().lower()
         if clean_action not in ("start_scan", "abort_scan"):
             raise ValueError("action must be 'start_scan' or 'abort_scan'")
@@ -1117,6 +1121,8 @@ class RigController:
             "fw_version": fw_version or self.fw_version,
             "timestamp": _now_iso(),
         }
+        if clean_action == "start_scan" and type(photos) is int and photos > 0:
+            event["photos"] = photos
         self.last_button_event = event
         self.pending_action = None
 
@@ -1195,6 +1201,7 @@ class RigController:
                     hostname=self.hostname,
                     ip=self.ip,
                     fw_version=self.fw_version,
+                    photos=data.get("scan_photos"),
                 )
                 await self.ack_button(seq)
                 if not deduped:

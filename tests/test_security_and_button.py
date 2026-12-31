@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -19,9 +20,12 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from backend import notifier
+from backend.rig_controller import RigController
 from backend.security import ensure_within_dir, validate_outbound_url
 from backend.server import SCANS_DIR, app, hub
 from backend.tls_certs import ensure_tls_certificate
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_security_headers_present_on_responses() -> None:
@@ -255,6 +259,8 @@ def test_physical_button_trigger_dedupe_status_and_sse(monkeypatch: pytest.Monke
         assert b1["event"]["seq"] == next_seq
         assert b1["event"]["source"] == "esp32_push"
 
+        assert "photos" not in b1["event"] and "scan_plan" not in b1["event"]
+
         # 2. Duplicate seq is cleanly deduplicated
         r2 = client.post(
             "/api/rig/button-trigger",
@@ -283,6 +289,53 @@ def test_physical_button_trigger_dedupe_status_and_sse(monkeypatch: pytest.Monke
         assert "text/event-stream" in (r_sse.headers.get("content-type") or "")
         assert "event: rig_status" in r_sse.text
         assert "abort_scan" in r_sse.text
+
+
+def test_the_rig_says_how_many_photos_to_take(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.delenv("ORBITSCAN_RIG_TOKEN", raising=False)
+    seq = max(5200, hub.rig.button_trigger_seq + 10)
+
+    with TestClient(app) as client:
+
+        def pressed(photos: Any) -> Dict[str, Any]:
+            nonlocal seq
+            seq += 1
+            body = {"action": "start_scan", "seq": seq, "photos": photos}
+            answer = client.post("/api/rig/button-trigger", json=body)
+            assert answer.status_code == 200
+            return answer.json()["event"]
+
+        # Every number in the menu of the rig is one Studio has a recipe for
+        menu = (REPO_ROOT / "firmware/esp32_orbitscan_rig/src/knob_ui.cpp").read_text(encoding="utf-8")
+        numbers = [int(n) for n in re.findall(r'\{(\d+), "\1"\}', menu)]
+        assert numbers == [36, 72, 96, 180]
+        for photos in numbers:
+            event = pressed(photos)
+            plan = event["scan_plan"]
+            assert event["photos"] == photos == len(plan["elevation_angles"]) * plan["shots_per_ring"]
+
+        # Anything else leaves it to Studio
+        for photos in (0, 50, -36, "36", True, 36.5, None, [36]):
+            assert "scan_plan" not in pressed(photos)
+
+
+def test_the_number_of_photos_also_arrives_by_asking_the_rig() -> None:
+    class _Client:
+        is_closed = False
+
+        async def get(self, url: str, **_kw: Any) -> httpx.Response:
+            status = {"button_trigger_seq": 7, "pending_action": "start_scan", "scan_photos": 72}
+            return httpx.Response(200, json=status, request=httpx.Request("GET", url))
+
+        async def post(self, url: str, **_kw: Any) -> httpx.Response:
+            return httpx.Response(200, json={}, request=httpx.Request("POST", url))
+
+    rig = RigController()
+    rig.connected, rig.url, rig.is_simulated = True, "http://orbitscan-rig.local", False
+    rig._client = _Client()  # type: ignore[assignment]
+    event = asyncio.run(rig.poll_once())
+    assert event is not None and (event["action"], event["photos"]) == ("start_scan", 72)
 
 
 def test_rig_events_sse_streams_live_button_event(monkeypatch: pytest.MonkeyPatch) -> None:
