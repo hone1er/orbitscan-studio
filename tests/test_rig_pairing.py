@@ -9,6 +9,7 @@ import re
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional, Set
 
 from cryptography.exceptions import InvalidTag
@@ -19,7 +20,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from backend import server
+from backend import rig_controller, server
 from backend.rig_controller import RigController
 from backend.rig_pairing import rig_key_from_status, seal_for_rig
 from backend.server import hub
@@ -407,3 +408,18 @@ def test_a_rig_that_does_not_take_the_answer(studio: _Studio, trouble: str, capl
     studio.allow(True)
     assert "pair" in _fields(studio.choose_pair_phone())
     assert len(server._PAIR_CODES) == 1
+
+
+def test_a_restarted_rig_counts_from_one_again(studio: _Studio, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(rig_controller, "time", SimpleNamespace(monotonic=lambda: now[0], perf_counter=time.perf_counter))
+    studio.connect()
+    first = studio.choose_pair_phone()
+    studio.rig.status["button_trigger_seq"] = 0
+    now[0] += 7.0  # The same press can still arrive a second time
+    assert studio.choose_pair_phone() == first and len(studio.rig.shows) == 1
+    studio.rig.status["button_trigger_seq"] = 0
+    now[0] += 4.0
+    second = studio.choose_pair_phone()
+    assert len(studio.rig.shows) == 2
+    assert studio.pair(_fields(second)["pair"]).status_code == 200

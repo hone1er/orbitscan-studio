@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **The rig no longer drops off the network.** After a while some rigs stopped answering although their Wi-Fi was still connected.
 - **Holding the button stops everything where it is.** The arm used to drive back to 20° afterwards.
+- **A press right after the rig has restarted counts.** Studio could ignore it for up to two minutes.
 
 ---
 

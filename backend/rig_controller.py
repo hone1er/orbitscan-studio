@@ -44,6 +44,9 @@ logger = logging.getLogger(__name__)
 
 # What someone can ask Studio for at the rig
 _RIG_ACTIONS = ("start_scan", "abort_scan", "pair_phone")
+# The rig tells Studio about a press, and Studio also asks the rig, so the same one can arrive twice within seconds. The
+# rig numbers them from 1 again when it restarts: remembering them for longer would swallow new ones.
+_SAME_PRESS_S = 10.0
 
 
 def _format_exc_detail(exc: BaseException) -> str:
@@ -1112,14 +1115,14 @@ class RigController:
             eff_seq = int(seq) if seq is not None else self._sim_seq
         else:
             now_mono = time.monotonic()
-            # Prune expired entries from rolling dedupe window (120s TTL, max 64 entries)
+            # Prune expired entries from rolling dedupe window (max 64 entries)
             self._recent_btn_seqs = {
-                k: ts for k, ts in self._recent_btn_seqs.items() if (now_mono - ts) < 120.0
+                k: ts for k, ts in self._recent_btn_seqs.items() if (now_mono - ts) < _SAME_PRESS_S
             }
             eff_seq = int(seq) if seq is not None else (self._last_handled_seq + 1)
             dedupe_key = (clean_action, eff_seq)
             # SAFETY (H3): NEVER de-duplicate emergency abort_scan presses!
-            # A rig reboot resetting seq=1 within 120s must NEVER drop a real physical abort.
+            # A rig reboot resetting seq=1 within that time must NEVER drop a real physical abort.
             if clean_action != "abort_scan" and seq is not None and eff_seq > 0 and dedupe_key in self._recent_btn_seqs:
                 existing = self.last_button_event or {
                     "event_id": f"btn_dup_{eff_seq}",
