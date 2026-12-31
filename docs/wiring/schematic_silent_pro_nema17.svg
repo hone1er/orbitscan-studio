@@ -449,7 +449,7 @@
 <text x="1500.0" y="609.0" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0F172A">GND</text>
 <text x="1328" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>
 <text x="1328" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>
-<text x="1328" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>
+<text x="1328" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Stop the motors</text>
 <rect x="54" y="708" width="986" height="308" rx="6" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4" stroke-dasharray="7,5"/>
 <rect x="68" y="697" width="576" height="22" rx="4" fill="#E0F2FE" stroke="#0284C7" stroke-width="1.2"/>
 <text x="78" y="712" font-size="11" font-weight="800" fill="#0369A1">OPTIONAL SUB-CIRCUIT: 4-LED PHOTOMETRIC STEREO RING (11_optical_led_ring_mount)</text>

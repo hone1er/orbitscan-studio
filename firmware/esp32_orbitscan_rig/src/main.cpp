@@ -7,7 +7,9 @@
  *  - safety_interlocks.* : pure host-testable hardware interlock state machine
  *  - diagnostics.*       : esp_task_wdt watchdog & esp_reset_reason() reporting
  *  - motion_controller.* : S-curve turntable/arm stepping, 3-phase homing, button webhook
- *  - lcd_ui.*            : optional 1602A I2C LCD (PCF8574A 0x3F / PCF8574 0x27)
+ *  - lcd_ui.*            : optional 1602A I2C LCD (PCF8574A 0x3F / PCF8574 0x27), and screens of the screens library
+ *  - knob_ui.*           : start button or knob (knob.*), and what it can choose on such a screen (rig_home.*, rig_menu.*)
+ *  - code_page.*         : QR codes on such a screen, for pairing a phone
  *  - http_api.*          : REST API, Captive Portal (/setup), NVS & Wi-Fi/mDNS lifecycle
  */
 
@@ -18,6 +20,7 @@
 #include "config.h"
 #include "diagnostics.h"
 #include "http_api.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 
@@ -45,7 +48,7 @@ void setup() {
   applyLedMask(0x00);
 
   String bootTitle = httpApiRigName();
-  lcdInit(bootTitle.length() > 0 ? bootTitle.c_str() : "OrbitScan Rig");
+  lcdInit(bootTitle.length() > 0 && !lcdPrivacy() ? bootTitle.c_str() : "OrbitScan Rig");
 
   // Reserve LEDC timer 0 in RAM (does not drive any pin until Compact servo attaches)
   ESP32PWM::allocateTimer(0);
@@ -53,7 +56,8 @@ void setup() {
   // Initialize Task Watchdog before potentially blocking boot-portal / Wi-Fi loops
   diagnosticsInitWatchdog(WDT_TIMEOUT_S);
 
-  bool forcePortal = isBootPortalButtonHeld();
+  const bool setupRequested = httpApiTakeSetupRequest();
+  bool forcePortal = isBootPortalButtonHeld() || setupRequested;
   connectWifiOrPortal(forcePortal);
 
   httpApiRegisterRoutes();
@@ -98,13 +102,16 @@ void loop() {
   updateMotion();
   updateStatusBlink();
 
-  // Never perform I2C LCD writes while steppers or homing are actively stepping
   const bool motionActive = isMotionActive();
-  if (!motionActive && static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
+  if (static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
     lastDisplayMs = millis();
-    String ipStr = httpApiCurrentIpString();
-    String ssidStr = httpApiWifiSsid();
-    lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
+    // Never while steppers or homing are actively stepping: writing to a display would disturb that
+    if (!motionActive) {
+      knobService();
+      String ipStr = httpApiCurrentIpString();
+      String ssidStr = httpApiWifiSsid();
+      lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
+    }
   }
 
   // Throttle WebServer handleClient() to ~250 Hz (4 ms) during active stepping

@@ -65,9 +65,15 @@ void updateButton();
 void updateMotion();
 
 void startElevationHoming();
+void goToStart();  // The table to its last full turn, and the arm home
+void changeElevationDrive(int elevMode, float gearRatio, bool dirInvert);  // Only after checkHardwareConfigChange()
 bool startArmProbe(float deltaDeg);
-bool startArmMove(float targetDeg, float degPerSec = 24.0f);
-void startTurntableMove(float targetDeg);
+// followsKnob: someone is setting this angle with the knob, so the screen goes on showing it. For every other motion, the
+// screen shows how to stop it. If that one comes while a motor follows the knob, it takes over.
+static constexpr float ARM_SPEED_DEG_S = 24.0f;
+bool startArmMove(float targetDeg, float degPerSec = ARM_SPEED_DEG_S, bool followsKnob = false);
+void startTurntableMove(float targetDeg, bool followsKnob = false);
+bool motorFollowsKnob();  // The one that moves, or is just about to
 bool isSweepActive();
 const char* currentSweepId();
 bool isLedSequenceActive();
@@ -76,6 +82,10 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
                                                 orbitscan::SweepPlan* planOut = nullptr);
 orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest& req);
 void stopLedSequenceAndLedsOff();
-void emergencyStopAndHomeServo();
-void emergencyStopImmediate();
+void startScanAtRig(uint32_t pressMs);  // Asks OrbitScan Studio to start a scan, or to go on with the next ring
+void stopAtRig(uint32_t pressMs);       // Stops the motors at once, and tells OrbitScan Studio
+uint32_t askForPairingCode();           // Asks OrbitScan Studio, and returns the number of this request
+void withdrawRequest(uint32_t number);  // Studio has not seen it yet, and it is not needed any more
+bool studioIsKnown();                   // OrbitScan Studio has connected to this rig before
+void emergencyStopImmediate();          // Everything stays where it is, and nothing starts again by itself
 void zeroTurntablePosition();

@@ -144,6 +144,18 @@ static constexpr uint8_t LCD_I2C_ADDR_PCF8574  = 0x27;
 static constexpr unsigned long LCD_MIN_UPDATE_MS = 200UL;
 static constexpr float LCD_OVERRIDE_TTL_MAX_S = 3600.0f;
 
+// Optional screen from https://github.com/hone1er/orbitscan-screens, which also says how to connect each one.
+// These two pins are only free with NEMA 17 motors: the ULN2003 of a 28BYJ-48 build needs them. A screen can also use
+// the I2C pins of the 1602 above.
+static constexpr int PIN_SCREEN_TX = 33;  // Rig to screen
+static constexpr int PIN_SCREEN_RX = 32;  // Screen to rig
+static constexpr size_t SCREEN_CHOICE_SIZE = 32;  // Longest id of a screen, with the zero at its end
+
+// Turning contacts A and B of the knob on such a screen, with 1 kOhm in series. They take the pins of the 1602, so a rig
+// has one or the other. Pressing the knob is the start button on GPIO 27.
+static constexpr int PIN_KNOB_A = PIN_LCD_SDA;
+static constexpr int PIN_KNOB_B = PIN_LCD_SCL;
+
 // Elevation Arm Mechanical Bounds & Exact Servo Microsecond Calibration
 static constexpr float ARM_MIN_DEG  = 15.0f;
 static constexpr float ARM_MAX_DEG  = 65.0f;
@@ -169,4 +181,5 @@ static constexpr float         ELEV_PROBE_NET_MAX_DEG    = 6.0f;  // Cumulative 
 static constexpr unsigned long BTN_DEBOUNCE_MS      = 50UL;
 static constexpr unsigned long BTN_SHORT_MAX_MS     = 1200UL;
 static constexpr unsigned long BTN_LONG_PRESS_MS    = 1500UL;
+static constexpr unsigned long BTN_SECOND_PRESS_MS  = 400UL;   // Longest pause between two presses that belong together
 static constexpr unsigned long BTN_BOOT_PORTAL_MS   = 2000UL;

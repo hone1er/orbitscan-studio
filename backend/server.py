@@ -181,6 +181,7 @@ from backend.printer_profiles import (
     save_default_printer,
 )
 from backend.rig_controller import RigController, RigNotHomedError
+from backend.rig_pairing import seal_for_rig
 from backend.tls_certs import (
     build_reloading_ssl_context,
     cert_public_key_sha256,
@@ -878,6 +879,7 @@ class HubState:
         self.live_mesh_broadcaster = LiveMeshBroadcaster(self.broadcast)
         # Connected SSE queues for /api/rig/events
         self.rig_sse_queues: Set[asyncio.Queue] = set()
+        self.rig_pair_code: str = ""  # The pairing code on the rig's screen
         self.rig.add_button_listener(self._on_rig_button_event)
         self.rig.add_status_listener(self._on_rig_status_event)
 
@@ -1070,11 +1072,46 @@ class HubState:
         for sid in targets:
             await self.broadcast(sid, alert)
 
+    def end_rig_pair_code(self) -> None:
+        """The code on the rig's screen, if there is one, opens nothing any more."""
+        _consume_pair_code(self.rig_pair_code)
+        self.rig_pair_code = ""
+
+    async def _show_pairing_code_at_rig(self, request: int) -> None:
+        """Someone chose "Pair phone" at the rig. SECURITY.md describes who can do that, and what protects the code."""
+        await asyncio.to_thread(self.refresh_network_state)  # The address may have changed since a page was open
+        if not self.rig.pairing_allowed:
+            await self.rig.answer_pairing_request(request, {"line1": "Allow this first in", "line2": "OrbitScan Studio."})
+            return
+        host = self.lan_ip if (self.lan_ip and self.lan_ip != "127.0.0.1") else _mdns_hostname()
+        page = f"{self.protocol}://{host}:{self.port}/phone"
+        self.end_rig_pair_code()  # Only the newest one works
+        code, seconds = _create_pair_code() if get_api_token() else ("", int(_PAIR_CODE_TTL_S))
+        self.rig_pair_code = code
+        try:
+            # Without the other addresses of Studio, so that the code stays small. The phone asks for them later.
+            link = _append_qr_fragment(page, primary_host=host, pair_code=code, with_alternatives=False)
+            key, sealed = seal_for_rig(link, self.rig.pairing_key, request)
+            # The rig counts from when it gets the code, and must not show it any longer than it works
+            await self.rig.answer_pairing_request(request, {"key": key, "sealed": sealed, "expires_in_s": seconds - 3})
+        except Exception:
+            _consume_pair_code(code)  # Nobody can see it
+            raise
+
     async def _on_rig_button_event(self, event: Dict) -> None:
         action = str(event.get("action") or "").strip().lower()
+        if action == "pair_phone":
+            try:
+                await self._show_pairing_code_at_rig(event["seq"])
+            except Exception as exc:
+                logger.warning("The rig did not take the answer to its pairing request: %s", exc)
+            return
         # Handle physical start_scan server-side when a Manual Arm scan is paused waiting for the next ring,
         # OR headlessly when zero Studio browser tabs are connected to the open project!
         if action == "start_scan":
+            rig_plan = _scan_plan_for_photos(event.get("photos"))
+            if rig_plan is not None:
+                event["scan_plan"] = rig_plan
             waiting_sid: Optional[str] = None
             for sid, state in list(self.auto_scans.items()):
                 if (
@@ -1112,16 +1149,8 @@ class HubState:
                         try:
                             target_data = _load_session(target_sid)
                             auto_pl = _normalize_auto_pipeline(target_data.get("auto_pipeline"))
-                            recipe_map = {
-                                "fast": ([18.0, 50.0], 18),
-                                "high": ([15.0, 30.0, 46.0, 62.0], 18),
-                                "ultra": ([18.0, 34.0, 50.0, 65.0], 24),
-                                "maximum": ([15.0, 27.0, 39.0, 51.0, 64.0], 36),
-                            }
-                            elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
                             btn_scan_payload: Dict[str, Any] = {
-                                "elevation_angles": elev_angles,
-                                "shots_per_ring": shots_per_ring,
+                                **(rig_plan or _SCAN_RECIPES[auto_pl["scan_recipe"]]),
                                 "auto_reconstruct": True,
                                 "detail": auto_pl["recon_detail"],
                             }
@@ -2103,6 +2132,12 @@ def _require_master_auth(request: Request) -> None:
         )
 
 
+def _is_from_owner(request: Request) -> bool:
+    """Not from a paired device. Without an API token everybody on the network counts as the owner."""
+    api_token = get_api_token()
+    return not api_token or _resolve_request_auth(request, api_token)[1]
+
+
 def _is_allowed_ws_origin(ws: WebSocket) -> bool:
     """Validate browser WebSocket Origin header to mitigate Cross-Site WebSocket Hijacking (CSWSH)."""
     origin = ws.headers.get("origin")
@@ -2626,7 +2661,9 @@ async def exchange_ephemeral_pair_code(
 
     body = payload or {}
     code = str(body.get("code") or "").strip()
-    if not _consume_pair_code(code):
+    valid = _consume_pair_code(code)
+    from_rig = valid and code == hub.rig_pair_code
+    if not valid or (from_rig and not hub.rig.pairing_allowed):  # Only while that rig is connected and may show codes
         _record_pair_exchange_failure(client_ip)
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
 
@@ -2648,6 +2685,11 @@ async def exchange_ephemeral_pair_code(
             }
         )
         _save_paired_devices_locked(devices)
+
+    if from_rig:
+        _push_rig_lcd("Phone Paired!", "Ready to scan", ttl_s=8.0)
+        for sid in list(hub.clients.keys()):
+            await hub.broadcast(sid, {"type": "paired_at_rig", "device_name": clean_name}, roles={"studio"})
 
     is_https = (
         request.url.scheme == "https"
@@ -3755,6 +3797,7 @@ def _append_qr_fragment(
     *,
     primary_host: str,
     pair_code: Optional[str] = None,
+    with_alternatives: bool = True,
 ) -> str:
     """Append verified `#pk=...&alt=...` (and optional `&pair=...`) fragment metadata for native/Safari QR scans."""
     frag_parts: List[str] = []
@@ -3766,7 +3809,7 @@ def _append_qr_fragment(
     primary_host_low = str(primary_host or "").strip().lower()
     alts: List[str] = []
     seen_alts: Set[str] = set()
-    for addr in hub.studio_addresses():
+    for addr in hub.studio_addresses() if with_alternatives else ():
         try:
             parsed = urllib.parse.urlparse(addr)
         except ValueError:
@@ -4102,7 +4145,25 @@ async def list_sessions() -> List[Dict]:
     return await asyncio.to_thread(_list_sessions_sync)
 
 
-_AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra", "maximum")
+# Angles of the arm, and photos per turn of the table
+_SCAN_RECIPES: Dict[str, Dict[str, Any]] = {
+    "fast": {"elevation_angles": [18.0, 50.0], "shots_per_ring": 18},
+    "high": {"elevation_angles": [15.0, 30.0, 46.0, 62.0], "shots_per_ring": 18},
+    "ultra": {"elevation_angles": [18.0, 34.0, 50.0, 65.0], "shots_per_ring": 24},
+    "maximum": {"elevation_angles": [15.0, 27.0, 39.0, 51.0, 64.0], "shots_per_ring": 36},
+}
+
+
+def _scan_plan_for_photos(photos: Any) -> Optional[Dict[str, Any]]:
+    """The recipe with this many photos. The menu of the rig only knows them by that number."""
+    if type(photos) is not int:
+        return None
+    for recipe in _SCAN_RECIPES.values():
+        if photos == len(recipe["elevation_angles"]) * recipe["shots_per_ring"]:
+            return {**recipe, "elevation_angles": list(recipe["elevation_angles"])}
+    return None
+
+
 _AUTOPILOT_RECON_DETAILS = ("preview", "reduced", "medium", "full")
 _MIN_POLY_BUDGET = 25_000
 _MAX_POLY_BUDGET = 10_000_000
@@ -4182,7 +4243,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     raw = raw if isinstance(raw, dict) else {}
     fields = raw.get("fields") if isinstance(raw.get("fields"), dict) else {}
     scan_recipe = str(raw.get("scan_recipe") or "high").strip().lower()
-    if scan_recipe not in _AUTOPILOT_SCAN_RECIPES:
+    if scan_recipe not in _SCAN_RECIPES:
         scan_recipe = "high"
     manual_shots = _clamp_int(raw.get("manual_shots_per_ring"), 18, 1, 72)
     recon_detail = str(raw.get("recon_detail") or "full").strip().lower()
@@ -7449,6 +7510,52 @@ async def rig_config(payload: Dict) -> Dict:
     return st
 
 
+async def _rig_screen_call(call: Awaitable[Dict[str, Any]]) -> Dict[str, Any]:
+    try:
+        return await call
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"The rig did not answer: {exc}") from exc
+
+
+@app.get("/api/rig/screens")
+async def rig_screens() -> Dict:
+    """The screens the connected rig knows, and which one is chosen."""
+    return await _rig_screen_call(hub.rig.list_screens())
+
+
+@app.post("/api/rig/screens")
+async def rig_set_screen(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Choose the rig's `screen` ("auto", "off" or an id), or set `privacy_mode` for all of its displays."""
+    payload = payload or {}
+    screen, privacy_mode = payload.get("screen"), payload.get("privacy_mode")
+    if not isinstance(screen, (str, type(None))) or not isinstance(privacy_mode, (bool, type(None))):
+        raise HTTPException(status_code=400, detail="'screen' must be a string and 'privacy_mode' true or false.")
+    if hub.active_autoscan_session() or hub.rig.busy:  # Saving it would disturb the motors
+        raise HTTPException(status_code=409, detail="Wait until the rig is done, then change the screen.")
+    st = await _rig_screen_call(hub.rig.set_screen(screen=screen, privacy_mode=privacy_mode))
+    for sid in list(hub.clients.keys()):
+        await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
+    return st
+
+
+@app.post("/api/rig/pairing")
+async def rig_allow_pairing(payload: Optional[Dict] = Body(default=None)) -> Dict:
+    """Whether whoever uses the knob of the connected rig may pair a phone with a code on its screen (master-only)."""
+    allow = (payload or {}).get("allow")
+    if not isinstance(allow, bool):
+        raise HTTPException(status_code=400, detail="'allow' must be true or false.")
+    try:
+        hub.rig.allow_pairing(allow)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    hub.end_rig_pair_code()  # Also one that someone has just taken a picture of
+    st = hub.rig.status_dict()
+    await _broadcast_rig_updated(st)
+    return st
+
+
 @app.get("/api/rig/discover")
 async def rig_discover_get(
     scan_lan: bool = Query(True),
@@ -7481,13 +7588,17 @@ async def rig_discover_post(payload: Optional[Dict] = Body(default=None)) -> Dic
 
 
 @app.post("/api/rig/connect")
-async def rig_connect(payload: Dict) -> Dict:
+async def rig_connect(request: Request, payload: Dict) -> Dict:
     default_host = os.environ.get("ORBITSCAN_RIG_HOST", "orbitscan-rig.local").strip() or "orbitscan-rig.local"
     url = str(payload.get("url") or f"http://{default_host}").strip()
     token = payload.get("token")
     callback_url = _rig_callback_url()
     try:
         st = await hub.rig.connect(url, token=token, studio_callback_url=callback_url)
+        # The first rig that the owner connects may show pairing codes. Any later change is a choice in the settings.
+        if hub.rig.pairing_key and hub.rig.trusted_pairing_key is None and _is_from_owner(request):
+            hub.rig.allow_pairing(True)
+            st = hub.rig.status_dict()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RigNotHomedError as exc:
@@ -7587,7 +7698,7 @@ async def rig_set_display(payload: Optional[Dict] = Body(default=None)) -> Dict:
 
 @app.post("/api/rig/button-trigger")
 async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
-    """Receive physical GPIO 27 push-button webhook from ESP32 (`start_scan` or `abort_scan`)."""
+    """Receive what someone chose at the rig from the ESP32 (`start_scan`, `abort_scan` or `pair_phone`)."""
     rig_tok = get_rig_token()
     api_tok = get_api_token()
     provided = _extract_request_token(request)
@@ -7647,6 +7758,7 @@ async def rig_button_trigger(request: Request, payload: Dict) -> Dict:
             hostname=payload.get("hostname"),
             ip=payload.get("ip"),
             fw_version=payload.get("fw_version"),
+            photos=payload.get("photos"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -7716,6 +7828,7 @@ async def rig_events_sse(request: Request, once: bool = Query(False)) -> Streami
 @app.post("/api/rig/disconnect")
 async def rig_disconnect() -> Dict:
     st = await hub.rig.disconnect(user_initiated=True)
+    hub.end_rig_pair_code()
     await _broadcast_rig_updated(st)
     return st
 

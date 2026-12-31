@@ -5,7 +5,11 @@
 #include <math.h>
 #include <string.h>
 
+#include "code_page.h"
 #include "config.h"
+#include "display_privacy.h"
+#include "http_api.h"
+#include "knob_ui.h"
 #include "motion_controller.h"
 #include "safety_interlocks.h"
 
@@ -32,6 +36,31 @@ static char          g_lcdOverrideLines[2][17] = {"                ", "         
 static bool          g_lcdBannerActive = false;
 static unsigned long g_lcdBannerUntilMs = 0UL;
 static char          g_lcdBannerLines[2][17] = {"                ", "                "};
+
+static constexpr unsigned long SCREEN_PAGE_MS = 20UL;      // How often the page is put together. It follows the knob
+static constexpr unsigned long SCREEN_FLUSH_MS = 250UL;    // Longest wait for the screen, enough for a new page
+static constexpr unsigned long SCREEN_UPDATE_MS = 40UL;    // The same between the moves of a scan
+static constexpr unsigned long SCREEN_SIGNAL_MS = 3000UL;  // Slow, so that the Wi-Fi bars do not flicker
+static orbitscan::Screens    g_screens;
+static orbitscan::ScreenPage g_page;
+static char                  g_screenChoice[SCREEN_CHOICE_SIZE] = "auto";
+static bool                  g_screenChanged = false;  // Another screen was chosen, so start again with that one
+static bool                  g_serialPinsFree = false;
+static bool                  g_skipIntro = false;
+static bool                  g_online = false;         // Connected to a router
+static unsigned long         g_screenUsedMs = 0UL;     // The last turn, press, message or motion, for turning dark
+
+// The page follows the rig all the time, except while the rig is too busy for that. The last page before it says why.
+enum Moment : uint8_t { USUAL, BEFORE_MOTION, BEFORE_WORK };
+static struct {
+  Moment moment = USUAL;
+  const char* line1 = "";
+  const char* line2 = "";
+} g_last;
+
+static constexpr int SCREEN_DIM = 4;  // Percent, when Studio asks for the display light off. Still readable up close
+static constexpr unsigned long DETAILS_MS = 20000UL;  // How long the hidden details are shown
+static orbitscan::DisplayPrivacy g_privacy;
 
 static bool probeI2cAddress(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -116,13 +145,203 @@ static void lcdFlushNow() {
   g_lcdLastWriteMs = millis();
 }
 
+// ===================== THE PAGE OF THE SCREEN =====================
+// Studio's second line while a scan waits for someone to move the arm: "Tap Btn: Ring 2". The page has a button for it.
+const char* lcdNextRing() {
+  static constexpr char BEFORE_IT[] = "Tap Btn: ";
+  const bool waits = g_lcdOverrideActive && strncmp(g_lcdOverrideLines[1], BEFORE_IT, sizeof(BEFORE_IT) - 1) == 0;
+  return waits ? g_lcdOverrideLines[1] + sizeof(BEFORE_IT) - 1 : "";
+}
+
+orbitscan::HomeSituation lcdSituation() {
+  orbitscan::HomeSituation now;
+  now.moving = isMotionActive() || g_last.moment == BEFORE_MOTION;
+  now.message = g_last.moment == BEFORE_WORK;
+  now.setup = httpApiIsApMode();
+  now.online = g_online;
+  now.detailsHide = g_privacy.enabled();
+  now.turns = knobTurns();
+  if (now.message || !(g_lcdBannerActive || g_lcdOverrideActive)) return now;
+
+  const orbitscan::ScreenTone tone =
+      orbitscan::screenToneFor(g_lcdBannerActive ? g_lcdBannerLines[0] : g_lcdOverrideLines[0]);
+  now.stopped = tone == orbitscan::SCREEN_TONE_STOP;
+  now.busy = tone == orbitscan::SCREEN_TONE_BUSY || tone == orbitscan::SCREEN_TONE_WAIT;
+  now.waitsForArm = !g_lcdBannerActive && lcdNextRing()[0] != '\0';
+  now.message = g_lcdBannerActive && !now.stopped && !now.busy;
+  return now;
+}
+
+static bool screenIsDark() {
+  const unsigned long after = static_cast<unsigned long>(g_menuSettings.darkAfterMin) * 60000UL;
+  if (after == 0UL || !g_screens.ready() || codePageIsOpen()) return false;
+  return static_cast<unsigned long>(millis() - g_screenUsedMs) >= after;
+}
+
+static int screenLight() {
+  if (codePageIsOpen()) return g_menuSettings.brightness;  // Someone is pointing a phone at that
+  if (screenIsDark()) return 0;
+  const bool dim = g_lcdOverrideActive && !g_lcdOverrideBacklight && !g_lcdBannerActive;
+  return dim ? min(SCREEN_DIM, g_menuSettings.brightness) : g_menuSettings.brightness;
+}
+
+bool lcdWake() {
+  const bool wasDark = screenIsDark();
+  g_screenUsedMs = millis();
+  return wasDark;
+}
+
+// Same priority as on the 1602: a banner, then text from Studio, then the state of the rig itself
+static void fillStatus() {
+  const bool beforeMotion = g_last.moment == BEFORE_MOTION;
+  if (g_last.moment == BEFORE_WORK || (beforeMotion && !g_lcdOverrideActive)) {
+    orbitscan::screenSetStatus(g_page, g_last.line1, g_last.line2);
+  } else if (g_lcdBannerActive && !beforeMotion) {
+    orbitscan::screenSetStatus(g_page, g_lcdBannerLines[0], g_lcdBannerLines[1]);
+  } else if (g_lcdOverrideActive) {
+    orbitscan::screenSetStatus(g_page, g_lcdOverrideLines[0], lcdNextRing()[0] != '\0' ? "" : g_lcdOverrideLines[1]);
+  } else if (httpApiIsApMode()) {
+    orbitscan::screenSetStatus(g_page, "Wi-Fi setup", "Join with phone");
+  } else if (!g_online) {
+    orbitscan::screenSetStatus(g_page, "Wi-Fi lost", "Retrying...");
+  } else {
+    char photos[17] = "";
+    if (g_menuSettings.photos > 0) snprintf(photos, sizeof(photos), "%d photos", g_menuSettings.photos);
+    orbitscan::screenSetStatus(g_page, "Ready", photos);
+  }
+}
+
+// Private details only go in when they may be seen. Every rig has the same setup network, so that is none.
+static void fillPage() {
+  static unsigned long lastSignalMs = 0UL;
+  const unsigned long now = millis();
+  if (lastSignalMs == 0UL || static_cast<unsigned long>(now - lastSignalMs) >= SCREEN_SIGNAL_MS) {
+    lastSignalMs = now;
+    g_page.signal = orbitscan::screenSignalBars(httpApiWifiRssi());
+  }
+  const bool setup = httpApiIsApMode();
+  const bool hidden = g_privacy.hides(now);
+  fillStatus();
+
+  const String name = httpApiRigName();
+  orbitscan::screenCopyText(g_page.name, sizeof(g_page.name),
+                            (hidden || name.length() == 0) ? "OrbitScan Rig" : name.c_str());
+  if (g_interlock.elevMode == 1 && !g_interlock.armHomed) {
+    orbitscan::screenFormatDegrees(g_page.arm, NAN, false);  // Not known yet, shown as "--"
+  } else {
+    orbitscan::screenFormatDegrees(g_page.arm, g_armDeg, false);
+  }
+  orbitscan::screenFormatDegrees(g_page.table, currentTurntableDeg(), true);
+
+  g_page.locked = hidden && !setup;
+  g_page.timeLeft = g_privacy.timeLeft(now);
+  if (g_page.locked) {
+    orbitscan::screenCopyText(g_page.network, sizeof(g_page.network), g_online ? "Wi-Fi connected" : "No Wi-Fi");
+    orbitscan::screenCopyText(g_page.address, sizeof(g_page.address), "Details hidden");
+  } else {
+    const String network = httpApiWifiSsid();
+    const String address = httpApiCurrentIpString();
+    orbitscan::screenCopyText(g_page.network, sizeof(g_page.network), setup ? SETUP_AP_SSID : network.c_str());
+    orbitscan::screenCopyText(g_page.address, sizeof(g_page.address),
+                              (setup || g_online) ? address.c_str() : "Not connected");
+  }
+
+  g_page.light = screenLight();
+  g_page.starting = false;
+  if (g_screens.showsPage()) g_skipIntro = false;
+  g_page.urgent = g_skipIntro || g_lcdBannerActive || g_lcdOverrideActive;
+  const char* note = setup ? "Wi-Fi setup" : (g_online ? "Connected" : "No Wi-Fi yet");
+  orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), note);
+  knobShow(g_page);
+}
+
+static void fillLastPage(Moment moment, const char* line1, const char* line2) {
+  g_last.moment = moment;
+  g_last.line1 = line1;
+  g_last.line2 = line2;
+  fillPage();
+  g_last.moment = USUAL;
+}
+
+bool lcdSetScreen(const char* choice) {
+  if (!orbitscan::Screens::validChoice(choice) || strlen(choice) >= sizeof(g_screenChoice)) return false;
+  g_screenChanged = g_screenChanged || strcmp(choice, g_screenChoice) != 0;
+  orbitscan::screenCopyText(g_screenChoice, sizeof(g_screenChoice), choice);
+  return true;
+}
+
+const char* lcdScreen() { return g_screenChoice; }
+
+void lcdStartScreen(bool serialPinsFree) {
+  g_serialPinsFree = serialPinsFree;
+  g_screenChanged = false;
+  orbitscan::ScreenPins pins;
+  if (serialPinsFree) {
+    pins.tx = PIN_SCREEN_TX;
+    pins.rx = PIN_SCREEN_RX;
+  }
+  pins.sda = PIN_LCD_SDA;
+  pins.scl = PIN_LCD_SCL;
+  snprintf(g_page.version, sizeof(g_page.version), "v%s", FW_VERSION);
+  g_screens.begin(pins, g_screenChoice);
+}
+
+void lcdStopScreen() { g_screens.end(); }
+const orbitscan::ScreenEntry* lcdScreenInUse() { return g_screens.current(); }
+bool lcdScreenAnswers() { return g_screens.answers(); }
+bool lcdShowsPage() { return g_screens.showsPage(); }
+void lcdSkipIntro() { g_skipIntro = true; }
+int lcdCodeRoom() { return g_screens.codeRoom(); }
+
 void lcdShowImmediate(const char* line1, const char* line2) {
   // Only flush immediately when no stepper/homing motion is active!
-  if (!g_lcdDetected || isMotionActive()) return;
+  if (isMotionActive()) return;
+  g_privacy.hide();  // The caller is about to keep the main loop busy, so nobody would hide them later
+  if (g_screens.ready()) {
+    fillLastPage(BEFORE_WORK, line1, line2);
+    g_screens.flush(g_page, SCREEN_FLUSH_MS);
+  }
+  if (!g_lcdDetected) return;
   lcdSetDesired(line1, line2, true);
   if (g_lcdDirty) {
     lcdFlushNow();
   }
+}
+
+void lcdPrepareForMotion(const char* line1, const char* line2) {
+  if (isMotionActive()) return;
+  const bool detailsSeen = g_privacy.hide();
+  if (g_screens.ready()) {
+    // While the motor moves, a press stops it. So the page has to show that button before it starts.
+    const bool showsStop = g_page.buttons[0].stop && !g_page.menu.open && g_page.code == nullptr;
+    g_screenUsedMs = millis();
+    fillLastPage(BEFORE_MOTION, line1, line2);
+    g_screens.flush(g_page, showsStop ? SCREEN_UPDATE_MS : SCREEN_FLUSH_MS);
+  }
+  if (!g_lcdDetected) return;
+  const bool sayIt = !g_lcdOverrideActive && static_cast<unsigned long>(millis() - g_lcdLastWriteMs) >= LCD_MIN_UPDATE_MS;
+  if (sayIt) {
+    lcdSetDesired(line1, line2, true);
+  } else if (detailsSeen) {
+    lcdSetDesired("OrbitScan Rig", "Moving...", true);
+  } else {
+    return;
+  }
+  if (g_lcdDirty) {
+    lcdFlushNow();
+  }
+}
+
+void lcdSetPrivacy(bool on) {
+  g_privacy.setEnabled(on);
+  g_lcdDirty = true;
+}
+
+bool lcdPrivacy() { return g_privacy.enabled(); }
+bool lcdHidesDetails() { return g_privacy.hides(millis()); }
+
+void lcdToggleDetails() {
+  if (!isMotionActive() && !g_privacy.hide()) g_privacy.show(millis(), DETAILS_MS);
 }
 
 void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durationMs, bool clearOverride) {
@@ -134,6 +353,7 @@ void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durati
   orbitscan::sanitizeLcdLinePure(line2, g_lcdBannerLines[1]);
   g_lcdBannerActive = true;
   g_lcdBannerUntilMs = millis() + durationMs;
+  g_screenUsedMs = millis();
   g_lcdDirty = true;
 }
 
@@ -156,13 +376,20 @@ void lcdSetOverride(const char* rawLine1,
   g_lcdOverrideActive = true;
   g_lcdOverrideHasExpiry = (clampedTtl > 0.0f);
   g_lcdOverrideUntilMs = millis() + static_cast<unsigned long>(clampedTtl * 1000.0f);
+  g_screenUsedMs = millis();
   g_lcdBannerActive = false;
   g_lcdDirty = true;
+  // The phone is paired, for example. A message that can wait does not close the code.
+  if (orbitscan::screenToneFor(clean1Out) == orbitscan::SCREEN_TONE_DONE) codePageClose();
 }
 
 void lcdInit(const char* bootTitle) {
   g_lcdDetected = false;
   g_lcdAddr = 0x00;
+  knobStop();
+
+  const orbitscan::ScreenEntry* screen = orbitscan::findScreen(g_screenChoice);
+  if (screen != nullptr && screen->usesI2cPins) return;  // That screen needs the pins for itself
 
   Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL);
   Wire.setClock(100000);
@@ -179,6 +406,8 @@ void lcdInit(const char* bootTitle) {
   if (!g_lcdDetected) {
     Serial.printf("[LCD] No 1602 I2C display detected on SDA=GPIO%d, SCL=GPIO%d (probed 0x3F, 0x27).\n",
                   PIN_LCD_SDA, PIN_LCD_SCL);
+    Wire.end();
+    knobStart();
     return;
   }
 
@@ -218,6 +447,7 @@ static void lcdComposeLocalState(bool apMode,
                                  bool wifiConnected,
                                  const char* ipStr,
                                  const char* wifiSsid,
+                                 bool hidden,
                                  char line1[17],
                                  char line2[17]) {
   if (apMode) {
@@ -227,19 +457,35 @@ static void lcdComposeLocalState(bool apMode,
   }
   if (!wifiConnected) {
     orbitscan::sanitizeLcdLinePure("Wi-Fi Retrying..", line1);
-    const char* ssidLabel = (wifiSsid != nullptr && wifiSsid[0] != '\0') ? wifiSsid : "Check Router";
+    const char* ssidLabel = (!hidden && wifiSsid != nullptr && wifiSsid[0] != '\0') ? wifiSsid : "Check Router";
     orbitscan::sanitizeLcdLinePure(ssidLabel, line2);
     return;
   }
-  orbitscan::sanitizeLcdLinePure(ipStr, line1);
+  // With a color screen as well, the button only does what that one highlights
+  const char* const howToShow = g_screens.ready() ? "OrbitScan Rig" : "Tap 2x: Show IP";
+  orbitscan::sanitizeLcdLinePure(hidden ? howToShow : ipStr, line1);
   orbitscan::sanitizeLcdLinePure("Tap Btn: Start", line2);
 }
 
+void lcdServiceWhileConnecting() {
+  fillLastPage(BEFORE_WORK, "Connecting WiFi", "Please wait...");
+  g_page.starting = true;
+  orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), "Connecting to Wi-Fi");
+  g_screens.service(g_page);
+}
+
 void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
-  // Zero I2C writes when no display is attached, AND never write I2C while any stepper/homing is active!
-  if (!g_lcdDetected || isMotionActive()) return;
+  // Never write to a display while any stepper/homing is active!
+  if (isMotionActive()) return;
+
+  if (g_screenChanged) {
+    lcdStopScreen();
+    lcdInit(nullptr);
+    lcdStartScreen(g_serialPinsFree);
+  }
 
   unsigned long now = millis();
+  g_online = wifiConnected;
   if (g_lcdBannerActive && (long)(now - g_lcdBannerUntilMs) >= 0) {
     g_lcdBannerActive = false;
     g_lcdDirty = true;
@@ -250,14 +496,22 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
     g_lcdDirty = true;
   }
 
+  static unsigned long lastPageMs = 0UL;
+  if (static_cast<unsigned long>(now - lastPageMs) >= SCREEN_PAGE_MS) {
+    lastPageMs = now;
+    fillPage();
+  }
+  g_screens.service(g_page);
+  if (!g_lcdDetected) return;  // Zero I2C writes when no 1602 is attached
+
   if (g_lcdBannerActive) {
     lcdSetDesired(g_lcdBannerLines[0], g_lcdBannerLines[1], true);
-  } else if (g_lcdOverrideActive) {
+  } else if (g_lcdOverrideActive && !g_privacy.shows(now)) {
     lcdSetDesired(g_lcdOverrideLines[0], g_lcdOverrideLines[1], g_lcdOverrideBacklight);
   } else {
     char l1[17];
     char l2[17];
-    lcdComposeLocalState(apMode, wifiConnected, ipStr, wifiSsid, l1, l2);
+    lcdComposeLocalState(apMode, wifiConnected, ipStr, wifiSsid, g_privacy.hides(now), l1, l2);
     lcdSetDesired(l1, l2, true);
   }
 
@@ -266,8 +520,11 @@ void lcdService(bool apMode, bool wifiConnected, const char* ipStr, const char* 
   lcdFlushNow();
 }
 
-bool lcdIsDetected() { return g_lcdDetected; }
+bool lcdIsDetected() { return g_lcdDetected || g_screens.ready(); }
+
+const char* lcdTypeName() {
+  const orbitscan::ScreenEntry* screen = g_screens.current();
+  return screen != nullptr ? screen->id : (g_lcdDetected ? "lcd1602_i2c" : "none");
+}
 uint8_t lcdAddress() { return g_lcdAddr; }
-bool lcdIsOverrideActive() { return g_lcdOverrideActive; }
 bool lcdOverrideHasExpiry() { return g_lcdOverrideHasExpiry; }
-unsigned long lcdLastWriteMs() { return g_lcdLastWriteMs; }

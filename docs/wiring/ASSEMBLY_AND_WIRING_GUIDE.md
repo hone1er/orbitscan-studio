@@ -86,7 +86,7 @@ Open **[`wiring_viewer.html`](wiring_viewer.html)** in any browser for an intera
 
 ## Physical ESP32-WROOM-32 Pinout Reference (Shared by XL & Compact)
 
-Use the physical left/right board map below to count pins directly on your **ESP32-WROOM-32 DevKitC** (USB-C port facing **down**, antenna at **top**). Do **NOT** use an **ESP32-WROVER** module (WROVER reserves `GPIO 16` and `GPIO 17` for onboard PSRAM), and avoid SPI flash (`IO6–IO11`) and boot-strapping pins (`IO0`, `IO2`, `IO12`, `IO15`). *(Optional 1602 I²C LCD uses `GPIO 4` SDA and `GPIO 5` SCL **only through a `BSS138` 3.3V↔5V level shifter** — `GPIO 5`'s boot-strapping default is HIGH, matching I²C idle HIGH.)*
+Use the physical left/right board map below to count pins directly on your **ESP32-WROOM-32 DevKitC** (USB-C port facing **down**, antenna at **top**). Do **NOT** use an **ESP32-WROVER** module (WROVER reserves `GPIO 16` and `GPIO 17` for onboard PSRAM), and avoid SPI flash (`IO6–IO11`) and boot-strapping pins (`IO0`, `IO2`, `IO12`, `IO15`). *(Optional 1602 I²C LCD uses `GPIO 4` SDA and `GPIO 5` SCL **only through a `BSS138` 3.3V↔5V level shifter** — `GPIO 5`'s boot-strapping default is HIGH, matching I²C idle HIGH. The [color screen](#optional-color-screen-with-a-knob) is the other choice.)*
 
 ![Physical ESP32-WROOM-32 DevKitC Pinout Map](visual_esp32_pinout_map.png)
 
@@ -128,9 +128,11 @@ The **AutoRig XL Dual-Stepper** edition replaces the hobby elevation servo with 
 | **`GPIO 22`** | **`EL_DIR`** | **TMC2209 #2** (Elevation MG20) `DIR` | `22–26 AWG` Magenta |
 | **`GPIO 13`** | **`EL_EN_N`** | **TMC2209 #2** (Elevation MG20) `EN` (+ `R2 10 kΩ → 3V3`) | `22–26 AWG` Slate/Pink · Active-LOW, driven HIGH first in `setup()`, held LOW on `/stop` |
 | **`GPIO 14`** | **`ELEV_HOME`** | **`KW11-3Z` 15.0° Home Microswitch `NO`** + **`C4 100 nF (104) → GND`** | `22–26 AWG` Amber · `COM → GND`; internal `INPUT_PULLUP` (active-LOW) |
-| `GPIO 27` | `START_BTN` | **Ø12 mm Start Scan Push Button** `Pin 1` (`Pin 2 → GND`) | `22–26 AWG` Teal · `INPUT_PULLUP` (short `<1.2s`: Start, long `≥1.5s`: Abort, hold `≥2s` at boot: SoftAP) |
+| `GPIO 27` | `START_BTN` | **Ø12 mm Start Scan Push Button** `Pin 1` (`Pin 2 → GND`) | `22–26 AWG` Teal · `INPUT_PULLUP` (short `<1.2s`: Start, long `≥1.5s`: Abort, hold `≥2s` at boot: SoftAP). The knob of the color screen can be connected here too |
 | `GPIO 16/17/19/21` | `LED_TOP/RIGHT/BOT/LEFT` | Optional 4-LED Photometric Stereo Ring (`2N2222A` / MOSFET) | `26 AWG` Green · Default **OFF (`0x00`)** at boot |
 | `GPIO 4` / `GPIO 5` | `LCD_SDA` / `LCD_SCL` | Optional **1602A `16×2` I²C LCD** (`PCF8574A` `0x3F` / `PCF8574` `0x27`) **via `BSS138` 3.3V↔5V level shifter** | `26 AWG` Cyan · **NEVER wire 5V pull-ups straight to ESP32!** Auto-detected at boot; zero overhead if absent |
+| `GPIO 33` / `GPIO 32` | `SCREEN_TX` / `SCREEN_RX` | Optional [color screen](#optional-color-screen-with-a-knob) `DIN` / `DOUT` | `26 AWG` · Each through `1 kΩ` |
+| `GPIO 4` / `GPIO 5` | `KNOB_A` / `KNOB_B` | Knob of the color screen `A` / `B`, **instead of a `1602A`** | `26 AWG` · Each through `1 kΩ` |
 
 ### Optional `1602A` (`16×2`) I²C Character LCD (`PCF8574A` `0x3F` / `PCF8574` `0x27`)
 
@@ -149,6 +151,34 @@ Want a live bench readout (IP address, Wi-Fi/SoftAP status, homing/probe progres
 
 - **Bench Setup Tips:** Keep the black **`LED` backlight jumper** installed on the backpack header. If the screen lights up blank or shows solid top-row blocks on first boot, slowly turn the **blue `3362` contrast trimpot** on the back until text snaps into sharp focus.
 - **Status & Remote API:** Detected screens appear in `GET /status` under `"display"` (`detected`, `type: "lcd1602_i2c"`, `address: "0x3f"` or `"0x27"`, `sda_pin: 4`, `scl_pin: 5`), and OrbitScan Studio can push custom 2-line ASCII messages via authenticated `POST /display` (`{"line1", "line2", "backlight", "ttl_s"}`).
+- **Privacy:** The address of the rig stays hidden until you press the Start button twice. You can turn this off in Studio, in the rig card under **Screen on the rig**.
+
+### Optional Color Screen with a Knob
+
+The rig can also use the color screen of a **Creality Ender 3 V2**. It shows how the scan is going, and you can use the rig with its knob. The page [Ender 3 V2](https://github.com/hone1er/orbitscan-screens/tree/main/screens/ender3-v2) has pictures and help if something does not work. It is part of [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), where more screens can be added.
+
+| Screen | ESP32 | Notes |
+|---|---|---|
+| `5V` | `+5.0V_LOGIC` | |
+| `GND` | Star `GND` | |
+| `DIN` | `GPIO 33` | Through `1 kΩ` |
+| `DOUT` | `GPIO 32` | Through `1 kΩ` |
+| `ENT` (pressing the knob) | `GPIO 27` | Through `1 kΩ`. Same pin as the Start button. You can connect both, and then both do the same |
+| `A` and `B` (turning the knob) | `GPIO 4` and `GPIO 5` | Each through `1 kΩ`. Without them you can only start and stop a scan |
+
+> [!CAUTION]
+> Connect only `5V` and `GND` first, and measure `DOUT`, `ENT`, `A` and `B` against `GND`. If one of them shows 5 V, do not connect it: it would damage the ESP32.
+
+- **Only with a NEMA 17 turntable.** On Compact Standard the ULN2003 needs `GPIO 32` and `GPIO 33`.
+- **The menu or a `1602A`.** Both use `GPIO 4` and `GPIO 5`, so a rig has one or the other.
+- **Knob:** turning it moves the highlight, and pressing it selects what is highlighted. Holding it always stops the motors.
+- **Main page:** choose **Start scan**, **Menu** or the box with the Wi-Fi. While the rig moves or scans, there is only **Stop**.
+- **Menu:** set the number of photos, move the table and the arm, switch the light ring, pair a phone, and change the settings of the screen and the rig.
+- **Pair phone:** shows a QR code. Point the camera of a phone at it, and Studio opens there. The code works once and for two minutes. The rig can only show one if you allow it in Studio, in the rig card under **Screen on the rig**. For the first rig that you connect, this is already switched on. [SECURITY.md](../../SECURITY.md) says who can get in this way.
+- **Setting up the Wi-Fi:** when the rig has its own Wi-Fi, choose **Show code** to join it with a phone.
+- **Number of photos:** counts for scans you start at the rig. When you move the arm by hand, Studio's own setting counts.
+- **Privacy:** the Wi-Fi name, the address and the setup password stay hidden. Choose the box with the Wi-Fi to see them for 20 seconds. You can turn this off in the menu or in Studio, next to the choice of the screen.
+- **Remote API:** `GET /status` shows the screen under `"display"` (`type`, `answered`, `privacy_mode`, `knob_counts`), the number of photos as `"scan_photos"` (`0` means as set in Studio) and the key for sealing pairing codes as `"pairing_key"`. Studio sends a sealed code with `POST /pairing-code`.
 
 ### KW11-3Z 15.0° Elevation Home Microswitch (`SW2`) Wiring
 1. Hold the **`KW11-3Z`** microswitch with the **lever hinge on the left** and solder tabs pointing down: the three tabs from left to right are **`COM`** (Common), **`NO`** (Normally Open — center tab), and **`NC`** (Normally Closed — leave unconnected). Always confirm against the tiny letters molded on the switch body.
@@ -288,8 +318,8 @@ Follow the exact ESP32-WROOM-32 v0.2.0 GPIO pin map below (matches `firmware/esp
 | `GPIO 26` | Stepper Ch 1 | TMC2209 `STEP` | ULN2003 `IN1` | Blue (`22–26 AWG`) |
 | `GPIO 25` | Stepper Ch 2 | TMC2209 `DIR` | ULN2003 `IN2` | Green (`22–26 AWG`) |
 | `GPIO 23` | **Dedicated TMC2209 EN** | TMC2209 `EN` (+ `R9 10kΩ` pull-up to `3V3`) | *(unused — held HIGH)* | Cyan (`22–26 AWG`) |
-| `GPIO 33` | ULN2003 Ch 3 | *(unused)* | ULN2003 `IN3` | Cyan (`22–26 AWG`) |
-| `GPIO 32` | ULN2003 Ch 4 | *(unused)* | ULN2003 `IN4` | Yellow (`22–26 AWG`) |
+| `GPIO 33` | ULN2003 Ch 3 | Optional [color screen](#optional-color-screen-with-a-knob) `DIN` | ULN2003 `IN3` | Cyan (`22–26 AWG`) |
+| `GPIO 32` | ULN2003 Ch 4 | Optional color screen `DOUT` | ULN2003 `IN4` | Yellow (`22–26 AWG`) |
 | `GPIO 18` | Elevation Servo PWM | DS3235/DS3225 Signal (Orange) | DS3235/DS3225 Signal (Orange) | Purple (`22–26 AWG`) |
 | `GPIO 27` | **Start Scan Button** | `SW1` Pin 1 (`Pin 2 → GND`) | `SW1` Pin 1 (`Pin 2 → GND`) | Teal (`22–26 AWG`) |
 | `GPIO 16/17/19/21` | Optional 4-LED Ring *(boots OFF)* | 5mm LEDs: `1kΩ → 2N2222A`; 1W LEDs: `AO3400/IRLB8721` + `100kΩ` gate pull-downs + separate 5V rail | Same | Green (`26 AWG`) |

@@ -623,7 +623,7 @@ def build_schematic_silent_pro() -> str:
     _eng_gnd_symbol(svg, swx + 92, swy + 28, "GND")
     svg.add(f'<text x="{swx - 80}" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>')
     svg.add(f'<text x="{swx - 80}" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 5: OPTIONAL 4-LED PHOTOMETRIC STEREO STAGE (Bottom-Left)
@@ -868,7 +868,7 @@ def build_schematic_standard() -> str:
     _eng_gnd_symbol(svg, swx + 92, swy + 28, "GND")
     svg.add(f'<text x="{swx - 80}" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>')
     svg.add(f'<text x="{swx - 80}" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 5: OPTIONAL 4-LED PHOTOMETRIC STEREO STAGE
@@ -1008,7 +1008,7 @@ def build_schematic_xl_dual_stepper() -> str:
     _eng_gnd_symbol(svg, 466, 582, "GND")
     svg.add('<text x="312" y="634" font-size="8.9" font-weight="700" fill="#0F172A">INPUT_PULLUP (active-LOW):</text>')
     svg.add('<text x="312" y="649" font-size="8.8" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add('<text x="312" y="663" font-size="8.8" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add('<text x="312" y="663" font-size="8.8" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 2 (Center): U1 ESP32-WROOM-32 DevKitC
@@ -1518,7 +1518,7 @@ def build_beginner_silent_pro() -> str:
     svg.add('<text x="1384" y="594" font-size="11.5" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1384" y="615" font-size="11.5" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1384" y="640" font-size="10.2" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Stop the motors</text>')
     _beg_step_badge(svg, 1276, 514, "6", "#0EA5B7")
 
     # Optional 4-LED Ring Note Card (Bottom-Center/Right: y=732..972)
@@ -1733,7 +1733,7 @@ def build_beginner_standard() -> str:
     svg.add('<text x="1384" y="594" font-size="11.5" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1384" y="615" font-size="11.5" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1384" y="640" font-size="10.2" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Stop the motors</text>')
     _beg_step_badge(svg, 1276, 514, "6", "#0EA5B7")
 
     # Optional 4-LED Card
@@ -2036,7 +2036,7 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<text x="1370" y="716" font-size="11.2" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1370" y="736" font-size="11.2" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1370" y="758" font-size="10.0" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1370" y="776" font-size="10.0" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1370" y="776" font-size="10.0" fill="#334155">Hold 1.5s: Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # OPTIONAL 4-LED PHOTOMETRIC STEREO HALO STRIP (Bottom: y=828..978)
@@ -2224,11 +2224,11 @@ def build_visual_esp32_pinout_map() -> str:
         (4, "VN", "GPIO 39 · Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
         (5, "IO34", "Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
         (6, "IO35", "Input-only (unused)", "#F1F5F9", "#64748B", "#CBD5E1", False),
-        (7, "IO32", "Compact Std ONLY: ULN2003 IN4 (XL: unused)", "#FEFCE8", "#854D0E", "#CA8A04", True),
-        (8, "IO33", "Compact Std ONLY: ULN2003 IN3 (XL: unused)", "#F0F9FF", "#0369A1", "#0284C7", True),
+        (7, "IO32", "Opt. color screen DOUT via 1kΩ  (or ULN2003 IN4, Compact Std)", "#FEFCE8", "#854D0E", "#CA8A04", True),
+        (8, "IO33", "Opt. color screen DIN via 1kΩ  (or ULN2003 IN3, Compact Std)", "#F0F9FF", "#0369A1", "#0284C7", True),
         (9, "IO25", "TT_DIR · TMC #1 DIR  (or ULN2003 IN2)", "#F0FDF4", "#166534", "#16A34A", True),
         (10, "IO26", "TT_STEP · TMC #1 STEP  (or ULN2003 IN1)", "#EFF6FF", "#1D4ED8", "#2563EB", True),
-        (11, "IO27", "START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND)", "#ECFEFF", "#0E7490", "#0EA5B7", True),
+        (11, "IO27", "START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND), knob ENT via 1kΩ", "#ECFEFF", "#0E7490", "#0EA5B7", True),
         (12, "IO14", "XL: ELEV_HOME · KW11-3Z NO + C4 100nF (104) → GND", "#FFFBEB", "#92400E", "#D97706", True),
         (13, "IO12", "DO NOT USE — Boot Strapping Pin (Flash Voltage!)", "#FEF2F2", "#991B1B", "#DC2626", False),
         (14, "GND", "STAR GND · Tie to Wago 221-415 Common Ground", "#1E293B", "#F8FAFC", "#0F172A", True),
@@ -2249,10 +2249,10 @@ def build_visual_esp32_pinout_map() -> str:
         (7, "GND", "STAR GND · Common Ground", "#1E293B", "#F8FAFC", "#0F172A", True),
         (8, "IO19", "Optional LED Ring: LED_BOT (boots OFF 0x00)", "#F0FDF4", "#166534", "#15803D", True),
         (9, "IO18", "XL: EL_STEP (TMC #2) · Compact: Servo PWM", "#EEF2FF", "#3730A3", "#4338CA", True),
-        (10, "IO5", "Opt. 1602 LCD SCL via BSS138 (boot HIGH ok; NO 5V!)", "#ECFEFF", "#155E75", "#0891B2", True),
+        (10, "IO5", "Opt. 1602 LCD SCL via BSS138 (NO 5V!)  or color screen knob B via 1kΩ", "#ECFEFF", "#155E75", "#0891B2", True),
         (11, "IO17", "Optional LED Ring: LED_RIGHT (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
         (12, "IO16", "Optional LED Ring: LED_TOP (NO WROVER!)", "#F0FDF4", "#166534", "#15803D", True),
-        (13, "IO4", "Opt. 1602 LCD SDA via BSS138 (0x3F/0x27 auto; NO 5V!)", "#ECFEFF", "#155E75", "#0891B2", True),
+        (13, "IO4", "Opt. 1602 LCD SDA via BSS138 (NO 5V!)  or color screen knob A via 1kΩ", "#ECFEFF", "#155E75", "#0891B2", True),
         (14, "IO0", "DO NOT USE — BOOT Mode Strapping Pin", "#FEF2F2", "#991B1B", "#DC2626", False),
         (15, "IO2", "DO NOT WIRE — Onboard Blue Status LED + Strapping", "#FEF2F2", "#991B1B", "#DC2626", False),
         (16, "IO15", "Strapping Pin — leave unused", "#FEF2F2", "#991B1B", "#DC2626", False),

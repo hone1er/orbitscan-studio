@@ -73,6 +73,15 @@ Verify with a multimeter in continuity (`Ω`) mode before powering on, then conf
 - Route ESP32 `GPIO 4` (`SDA`) and `GPIO 5` (`SCL`) through `BSS138` `LV1/LV2` (`LV = 3V3`, `HV = 5V`, shared `GND`) to the backpack `HV1/HV2`.
 - Firmware auto-detects `0x3F` (`PCF8574A`) or `0x27` (`PCF8574`) at boot with zero I²C overhead when absent. Confirm `"display": {"detected": true, ...}` in `GET /status` and adjust the blue contrast pot on the backpack until text is crisp.
 
+**Color screen with a knob instead** ([wiring](wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob)):
+
+- Connect only `5V` and `GND` first. `DOUT`, `ENT`, `A` and `B` must not show 5 V against `GND`. Then connect them through `1 kΩ` each.
+- After power-up the screen must change from its own logo to OrbitScan, and `GET /status` must show `"display": {"answered": true, ...}`.
+- Turn the knob: with every click the highlight moves by one, and nothing else happens. Press it: the rig does what is highlighted.
+- In the menu, choose **Move**, then **Go to start**. The screen must show **Stop** before anything moves. Press the knob: the rig stops at once. Try the same again, but hold the knob this time.
+- Turn the knob while the rig moves: nothing happens, and nothing has changed when the rig stops.
+- In the menu, choose **Pair phone**, and point the camera of a phone at the code: Studio opens on the phone, and the rig shows **Phone Paired!**
+
 ---
 
 ## 6. First-Motion Direction Probe, `3°/s` Home & `+360°` Backlash Check

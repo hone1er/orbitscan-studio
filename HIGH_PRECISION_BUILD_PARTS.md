@@ -104,7 +104,7 @@ All files are in [`cad/motorized_rig/stl/`](cad/motorized_rig/stl/) and fit a 22
 | Item | Exact Spec / Search Keywords | Qty | Est. Cost | Notes |
 |---|---|---:|---:|---|
 | **ESP32 Dev Board** | **ESP32-WROOM-32** DevKitC (30-pin or 38-pin, USB-C) | 1 | $5.00 | **Must be WROOM-32** (do NOT use WROVER — WROVER uses GPIO 16/17 for PSRAM!). Runs [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_orbitscan_rig/src/main.cpp) (**v0.2.0**) |
-| **Start-Scan Push Button** | **Ø12 mm momentary SPST panel-mount push button** (normally-open, PBS-33B / stainless or matte black cap, threaded nut, shallow body ≤ 20 mm) | 1 | $1.00 | Mounts in Ø12.2 mm chamfered bezel on `12_electronics_pod_lid.stl`; wire between **GPIO 27** & **GND** (internal `INPUT_PULLUP`). Short press (`< 1.2 s`) starts 360° scan; long press (`≥ 1.5 s`) aborts & homes; hold `≥ 2 s` during power-up to enter WPA2 Wi-Fi setup |
+| **Start-Scan Push Button** | **Ø12 mm momentary SPST panel-mount push button** (normally-open, PBS-33B / stainless or matte black cap, threaded nut, shallow body ≤ 20 mm) | 1 | $1.00 | Mounts in Ø12.2 mm chamfered bezel on `12_electronics_pod_lid.stl`; wire between **GPIO 27** & **GND** (internal `INPUT_PULLUP`). Short press (`< 1.2 s`) starts 360° scan; long press (`≥ 1.5 s`) stops the motors; hold `≥ 2 s` during power-up to enter WPA2 Wi-Fi setup |
 | **Elevation Arm Servo** | **DS3235-270** (35 kg·cm, 270°) or **DS3225-270** (25 kg·cm, 270°) metal-gear digital servo + **25T aluminum round disc horn** | 1 | $14.00 | Holds cased iPhone Pro Max at 15° w/ >3× stall margin; match firmware `SERVO_TRAVEL_DEG` (`270.0f` or `180.0f`) to your servo |
 | **Turntable Motor (Standard)** | **28BYJ-48 (5V)** stepper motor + **ULN2003** driver board | 1 | $3.00 | Default `28BYJ-48` mode (`GPIO 26/25/33/32`); `20,888.3` half-steps/rev w/ 5.125:1 printed gear |
 | **Turntable Motor (Silent Pro)** | **1.8° NEMA 17** (42×42×34–40 mm, **1.8° / 200 steps/rev ONLY**, 5 mm D-shaft) + **TMC2209** silent stepper driver (1/16 microstepping) + **10 kΩ 1/4W pull-up resistor** (`EN → 3V3`) | 1 *(opt)* | $14.00 *(instead of $3)* | Firmware uses 3200 microsteps/rev (`16,400` microsteps/platter rev — do not substitute a 0.9° motor). Tune TMC2209 **Vref ≈ 0.8 V** (`Irms ≈ Vref × 0.71`) and configure `NEMA17` via USB/SoftAP **before** applying 12 V! |
@@ -208,7 +208,7 @@ Firmware source: [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_or
   PHYSICAL START-SCAN PUSH BUTTON (Active-LOW, Internal INPUT_PULLUP):
   ESP32 GPIO 27         ----> Ø12 mm Momentary Push Button Pin 1 (Pin 2 to Star GND)
                               * Short press (< 1.2 s): Start 360° Auto-Scan
-                              * Long press (>= 1.5 s): Emergency stop & safe home
+                              * Long press (>= 1.5 s): Emergency stop, table and arm stay where they are
                               * Hold >= 2 s at boot:   Enter WPA2 OrbitScan-Rig-Setup AP mode
 
   MOTION CONTROL GPIOs:
@@ -233,6 +233,6 @@ Firmware source: [`firmware/esp32_orbitscan_rig/src/main.cpp`](firmware/esp32_or
 1. **Print & Caliper-Calibrate Mat:** Print the ArUco mat at 100% scale, measure the 100 mm bar with digital calipers, and enter the exact value in OrbitScan Studio (Section 1).
 2. **One-Time Lens Calibration:** Take 8–12 varied-angle photos of the calibration mat with your iPhone, then click **Calibrate Lens (ArUco Mat)** in the Pro Tools section. OrbitScan Studio automatically undistorts every photo before reconstruction.
 3. **Cross-Polarize & Velvet Void:** Place the matte black velvet behind the rig, snap on the 52 mm CPL filter, and rotate it 90° against the polarized ring light until glossy plastic glare disappears.
-4. **One-Press Automated 360° Scan (Optional 3× 48MP Focus Stack):** Tape the part to the platter, dock your iPhone, and **press the physical Start-Scan button on the electronics pod** (or tap **Start Motorized 360° Scan** in the UI). Hold the button for `1.5 s` anytime to immediately abort & home.
+4. **One-Press Automated 360° Scan (Optional 3× 48MP Focus Stack):** Tape the part to the platter, dock your iPhone, and **press the physical Start-Scan button on the electronics pod** (or tap **Start Motorized 360° Scan** in the UI). Hold the button for `1.5 s` anytime to stop the scan and the motors.
 5. **Optional 2-Pass Flip for Full Bottom Geometry:** Flip the part upside-down in a second session, run a second auto-scan, then click **Stitch 360°** in Pro Tools to merge Top + Bottom via Trimmed SVD ICP + watertight CSG union.
 6. **Scan-to-Print CAD Cleanup:** Click **Run CAD Cleanup** to apply volume-preserving Taubin denoising and snap flat mounting faces to exact planes (re-boring screw holes to metric `M2–M8` sizes is available through the API only: `"rebore_metric_holes": true`), then download `print_ready_cad_mm.stl` directly into your slicer (or dispatch it to a connected plugin in **Extensions & Pipelines**)!

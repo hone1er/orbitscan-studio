@@ -12,8 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "code_page.h"
 #include "config.h"
 #include "diagnostics.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 #include "ota_security.h"
@@ -124,10 +126,31 @@ static String sanitizeRigName(String raw) {
 
 bool httpApiIsApMode() { return g_apMode; }
 String httpApiWifiSsid() { return g_wifiSsid; }
+int httpApiWifiRssi() { return (!g_apMode && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0; }
 String httpApiFullHostname() { return g_hostname + ".local"; }
 String httpApiCurrentIpString() { return g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString(); }
 String httpApiRigName() { return g_rigName; }
+const char* httpApiSetupPassword() { return g_apPassword; }
 bool httpApiPendingRebootDue() { return g_pendingReboot && static_cast<long>(millis() - g_rebootAtMs) >= 0; }
+
+void httpApiRestart(bool intoSetup) {
+  lcdTriggerBanner("Restarting", "One moment...", 5000UL, true);
+  if (intoSetup) {
+    prefs.begin("orbitscan", false);
+    prefs.putBool("setup_once", true);
+    prefs.end();
+  }
+  g_pendingReboot = true;
+  g_rebootAtMs = millis() + 1400UL;
+}
+
+bool httpApiTakeSetupRequest() {
+  prefs.begin("orbitscan", false);
+  const bool asked = prefs.getBool("setup_once", false);
+  if (asked) prefs.remove("setup_once");
+  prefs.end();
+  return asked;
+}
 
 // ===================== NVS CONFIGURATION STORAGE =====================
 static void loadOrCreateApPassword() {
@@ -147,6 +170,18 @@ static void loadOrCreateApPassword() {
   strlcpy(g_apPassword, stored.c_str(), sizeof(g_apPassword));
 }
 
+// OrbitScan Studio seals pairing codes for this key. To be called with the radio on, as above.
+static void loadOrCreatePairingKey() {
+  uint8_t secret[RIG_KEY_BYTES];
+  prefs.begin("orbitscan", false);
+  if (prefs.getBytes("pair_key", secret, sizeof(secret)) != sizeof(secret)) {
+    esp_fill_random(secret, sizeof(secret));
+    prefs.putBytes("pair_key", secret, sizeof(secret));
+  }
+  prefs.end();
+  codePageSetKey(secret);
+}
+
 void loadConfigFromNvs() {
   prefs.begin("orbitscan", true);
   g_wifiSsid = prefs.getString("wifi_ssid", "");
@@ -164,6 +199,12 @@ void loadConfigFromNvs() {
   g_interlock.elevationGearRatio = clampElevationGearRatio(
       prefs.getFloat("elev_ratio", ORBITSCAN_DEFAULT_ELEVATION_GEAR_RATIO));
   g_interlock.elevDirInvert = prefs.getBool("elev_inv", false);
+  lcdSetPrivacy(prefs.getBool("privacy", true));
+  lcdSetScreen(prefs.getString("screen", "auto").c_str());
+  g_menuSettings.photos = prefs.getInt("photos", 0);
+  g_menuSettings.brightness = constrain(prefs.getInt("brightness", 100), MENU_BRIGHTNESS_MIN, 100);
+  g_menuSettings.darkAfterMin = max(0, prefs.getInt("dark_after", 0));
+  g_menuSettings.knobReversed = prefs.getBool("knob_rev", false);
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -218,6 +259,12 @@ void saveConfigToNvs() {
   prefs.putInt("elev_mode", g_interlock.elevMode);
   prefs.putFloat("elev_ratio", clampElevationGearRatio(g_interlock.elevationGearRatio));
   prefs.putBool("elev_inv", g_interlock.elevDirInvert);
+  prefs.putBool("privacy", lcdPrivacy());
+  prefs.putString("screen", lcdScreen());
+  prefs.putInt("photos", g_menuSettings.photos);
+  prefs.putInt("brightness", g_menuSettings.brightness);
+  prefs.putInt("dark_after", g_menuSettings.darkAfterMin);
+  prefs.putBool("knob_rev", g_menuSettings.knobReversed);
   prefs.end();
 }
 
@@ -347,21 +394,30 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   } else {
     doc["pending_action"] = nullptr;
   }
+  doc["scan_photos"] = g_menuSettings.photos;
+  doc["pairing_key"] = codePagePublicKey();
   doc["callback_configured"] = (cbUrl[0] != '\0');
   doc["auth_required"] = authReq;
 
   JsonObject displayObj = doc["display"].to<JsonObject>();
   displayObj["detected"] = lcdIsDetected();
-  displayObj["type"] = lcdIsDetected() ? "lcd1602_i2c" : "none";
-  if (lcdIsDetected()) {
+  displayObj["type"] = lcdTypeName();
+  if (lcdAddress() != 0) {
     char addrBuf[8];
     snprintf(addrBuf, sizeof(addrBuf), "0x%02x", static_cast<unsigned int>(lcdAddress()));
     displayObj["address"] = addrBuf;
   } else {
     displayObj["address"] = nullptr;
   }
+  displayObj["privacy_mode"] = lcdPrivacy();
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
+  displayObj["screen"] = lcdScreen();
+  displayObj["knob_counts"] = knobCounts();
+  if (lcdScreenInUse() != nullptr) {
+    displayObj["title"] = lcdScreenInUse()->title;
+    displayObj["answered"] = lcdScreenAnswers();
+  }
 
   size_t otaPubKeyLen = 0;
   const uint8_t* otaPubKey = orbitscan::getCompiledOtaPublicKey(&otaPubKeyLen);
@@ -434,6 +490,14 @@ static void handleConfig() {
 
   bool changed = false;
   bool motorChanged = false;
+
+  if (doc["screen"].is<const char*>()) {
+    if (!lcdSetScreen(doc["screen"].as<const char*>())) {
+      sendJsonError(400, "This rig does not know that screen. GET /screens lists the ones it knows");
+      return;
+    }
+    changed = true;
+  }
 
   if (doc["studio_callback_url"].is<const char*>()) {
     String raw = doc["studio_callback_url"].as<const char*>();
@@ -535,15 +599,7 @@ static void handleConfig() {
       sendJsonError(cfgCheck.httpStatus, cfgCheck.error);
       return;
     }
-    // Safety interlock: immediately stop arm, disable outputs (servo detach + ELEV_EN HIGH), and require explicit re-home!
-    g_interlock.elevMode = requestedElevMode;
-    g_interlock.elevationGearRatio = requestedRatio;
-    g_interlock.elevDirInvert = requestedDirInvert;
-    g_interlock.armHomed = false;
-    g_elevFirstHomePending = true;
-    g_armDeg = ARM_PARK_DEG;
-    g_armTargetDeg = ARM_PARK_DEG;
-    configureElevationPins();
+    changeElevationDrive(requestedElevMode, requestedRatio, requestedDirInvert);
     changed = true;
   }
 
@@ -553,6 +609,11 @@ static void handleConfig() {
       g_rigName = newName;
       changed = true;
     }
+  }
+
+  if (doc["privacy_mode"].is<bool>() && doc["privacy_mode"].as<bool>() != lcdPrivacy()) {
+    lcdSetPrivacy(!lcdPrivacy());
+    changed = true;
   }
 
   if (doc["hostname"].is<const char*>()) {
@@ -586,6 +647,22 @@ static void handleConfig() {
   populateStatusJson(resp, true);
   String out;
   serializeJson(resp, out);
+  server.send(200, "application/json", out);
+}
+
+// Every screen this version knows, for the list in OrbitScan Studio
+static void handleScreens() {
+  sendCorsHeaders(false);
+  JsonDocument doc;
+  doc["screen"] = lcdScreen();
+  JsonArray list = doc["screens"].to<JsonArray>();
+  for (int i = 0; i < orbitscan::SCREEN_COUNT; i++) {
+    JsonObject one = list.add<JsonObject>();
+    one["id"] = orbitscan::SCREENS[i].id;
+    one["title"] = orbitscan::SCREENS[i].title;
+  }
+  String out;
+  serializeJson(doc, out);
   server.send(200, "application/json", out);
 }
 
@@ -834,11 +911,7 @@ static void handleHome() {
   if (!requireAuth()) return;
   if (!requireJsonContentType()) return;
 
-  float rem = fmodf(currentTurntableDeg(), 360.0f);
-  if (rem > 180.0f) rem -= 360.0f;
-  if (rem < -180.0f) rem += 360.0f;
-  startTurntableMove(currentTurntableDeg() - rem);
-  startElevationHoming();
+  goToStart();
   sendCorsHeaders(true);
   JsonDocument resp;
   populateStatusJson(resp, true);
@@ -899,7 +972,7 @@ static void handleDisplay() {
   JsonDocument resp;
   resp["ok"] = true;
   resp["detected"] = lcdIsDetected();
-  if (lcdIsDetected()) {
+  if (lcdAddress() != 0) {
     char addrBuf[8];
     snprintf(addrBuf, sizeof(addrBuf), "0x%02x", static_cast<unsigned int>(lcdAddress()));
     resp["address"] = addrBuf;
@@ -912,6 +985,27 @@ static void handleDisplay() {
   String out;
   serializeJson(resp, out);
   server.send(200, "application/json", out);
+}
+
+// Studio's answer when someone asks for a pairing code at the rig. SECURITY.md has the details.
+static void handlePairingCode() {
+  if (!requireAuth()) return;
+  if (!requireJsonContentType()) return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, server.arg("plain")) != DeserializationError::Ok) {
+    sendJsonError(400, "Invalid JSON");
+    return;
+  }
+
+  const PairingAnswer answer = {doc["request"] | 0U,      doc["key"] | "",   doc["sealed"] | "",
+                                doc["expires_in_s"] | 0U, doc["line1"] | "", doc["line2"] | ""};
+  if (!codePageTake(answer)) {
+    sendJsonError(409, "Nobody at the rig is waiting for this, or it cannot be used on this rig");
+    return;
+  }
+  sendCorsHeaders(true);
+  server.send(200, "application/json", "{\"ok\":true}");
 }
 
 // ===================== SIGNED LAN OTA ENDPOINT (POST /ota) =====================
@@ -1179,8 +1273,7 @@ static void handleOtaFinish() {
   serializeJson(resp, out);
   server.send(200, "application/json", out);
 
-  g_pendingReboot = true;
-  g_rebootAtMs = millis() + 1400UL;
+  httpApiRestart(false);
 }
 
 // ===================== SOFTAP CAPTIVE PORTAL SETUP UI =====================
@@ -1265,6 +1358,29 @@ static void handleSetupPage() {
             "<input name='host' maxlength='32' value='");
   html += htmlEscape(g_hostname);
   html += F("' placeholder='orbitscan-rig'>"
+            "<label>Screen</label>"
+            "<select name='screen'>"
+            "<option value='auto'");
+  if (strcmp(lcdScreen(), "auto") == 0) html += F(" selected");
+  html += F(">Find it automatically (recommended)</option>");
+  for (int i = 0; i < orbitscan::SCREEN_COUNT; i++) {
+    html += F("<option value='");
+    html += orbitscan::SCREENS[i].id;
+    html += strcmp(lcdScreen(), orbitscan::SCREENS[i].id) == 0 ? F("' selected>") : F("'>");
+    html += orbitscan::SCREENS[i].title;
+    html += F("</option>");
+  }
+  html += F("<option value='off'");
+  if (strcmp(lcdScreen(), "off") == 0) html += F(" selected");
+  html += F(">None, or only the small 1602 text display</option></select>"
+            "<label>Privacy Mode</label>"
+            "<select name='privacy'>"
+            "<option value='1'");
+  if (lcdPrivacy()) html += F(" selected");
+  html += F(">On: the rig's display hides the Wi-Fi details until someone asks for them</option>"
+            "<option value='0'");
+  if (!lcdPrivacy()) html += F(" selected");
+  html += F(">Off: always show Wi-Fi name and address</option></select>"
             "<label>Optional API Token (X-OrbitScan-Token)</label>"
             "<input name='token' type='password' maxlength='64' placeholder='");
   html += hasToken ? F("Token set — leave blank to keep existing") : F("Optional shared secret (leave blank for open LAN)");
@@ -1296,8 +1412,9 @@ static void handleSetupPage() {
               "catch(e){msg.style.color='#fca5a5'; msg.textContent='Save failed: '+e;}"
               "});</script>");
   }
-  html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan; "
-            "long press (&ge;1.5s) aborts &amp; homes; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
+  html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan, "
+            "or does what is highlighted on the rig's screen; "
+            "long press (&ge;1.5s) stops the motors; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
 
   server.send(200, "text/html", html);
 }
@@ -1361,6 +1478,12 @@ static void handleSetupSave() {
   if (server.hasArg("host")) {
     g_hostname = sanitizeHostname(server.arg("host"));
   }
+  if (server.hasArg("screen")) {
+    lcdSetScreen(server.arg("screen").c_str());
+  }
+  if (server.hasArg("privacy")) {
+    lcdSetPrivacy(server.arg("privacy") != "0");
+  }
 
   // SECURITY: Never clear an existing auth_token when a blank token is submitted in /setup!
   if (server.hasArg("token")) {
@@ -1393,8 +1516,7 @@ static void handleSetupSave() {
                 htmlEscape(httpApiFullHostname()) + "</b>.</p></body></html>";
   server.send(200, "text/html", resp);
 
-  g_pendingReboot = true;
-  g_rebootAtMs = millis() + 1400UL;
+  httpApiRestart(false);
 }
 
 // ===================== WI-FI, SOFTAP & mDNS LIFECYCLE =====================
@@ -1448,7 +1570,7 @@ static void startMdnsService() {
 void connectWifiOrPortal(bool forcePortal) {
   if (forcePortal || g_wifiSsid.length() == 0) {
     Serial.println(forcePortal
-                       ? "[Wi-Fi] Boot button held >=2s -> launching WPA2 SoftAP Setup Portal."
+                       ? "[Wi-Fi] Setup asked for (button held >=2s, or menu) -> launching WPA2 SoftAP Setup Portal."
                        : "[Wi-Fi] No Wi-Fi SSID in NVS -> launching WPA2 SoftAP Setup Portal.");
     startSoftApPortal();
     return;
@@ -1460,14 +1582,17 @@ void connectWifiOrPortal(bool forcePortal) {
   WiFi.setAutoReconnect(true);
   WiFi.setHostname(g_hostname.c_str());
   WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
-  lcdShowImmediate("Connecting WiFi", g_wifiSsid.c_str());
+  lcdShowImmediate("Connecting WiFi", lcdPrivacy() ? "Please wait..." : g_wifiSsid.c_str());
   Serial.printf("[Wi-Fi] Connecting to '%s'", g_wifiSsid.c_str());
 
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && static_cast<unsigned long>(millis() - t0) < 20000UL) {
     digitalWrite(PIN_STATUS_LED, ((millis() / 250UL) % 2) ? HIGH : LOW);
     diagnosticsFeedWatchdog();
-    delay(250);
+    for (int i = 0; i < 125; i++) {  // 250 ms, in steps short enough to keep the color screen moving
+      lcdServiceWhileConnecting();
+      delay(2);
+    }
     Serial.print(".");
   }
   digitalWrite(PIN_STATUS_LED, LOW);
@@ -1510,6 +1635,8 @@ void updateWifiReconnect() {
 }
 
 void httpApiRegisterRoutes() {
+  loadOrCreatePairingKey();
+
   // Collect auth, CORS, CSRF, and signed OTA headers explicitly for ESP32 WebServer
   const char* headerKeys[] = {
       "X-OrbitScan-Token",
@@ -1527,6 +1654,7 @@ void httpApiRegisterRoutes() {
 
   // Core Rig REST API
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/screens", HTTP_GET, handleScreens);
   server.on("/move", HTTP_POST, handleMove);
   server.on("/step", HTTP_POST, handleStep);
   server.on("/sweep", HTTP_POST, handleSweep);
@@ -1536,6 +1664,7 @@ void httpApiRegisterRoutes() {
   server.on("/leds", HTTP_POST, handleLeds);
   server.on("/leds/sequence", HTTP_POST, handleLedsSequence);
   server.on("/display", HTTP_POST, handleDisplay);
+  server.on("/pairing-code", HTTP_POST, handlePairingCode);
   server.on("/button/ack", HTTP_POST, handleButtonAck);
   server.on("/config", HTTP_POST, handleConfig);
   server.on("/ota", HTTP_POST, handleOtaFinish, handleOtaUpload);

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "http_api.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 
 static Servo armServo;
@@ -36,6 +37,7 @@ static bool          g_servoAttached = false;
 static long          g_moveStartSteps = 0;
 static unsigned long g_lastStepUs = 0;
 static unsigned long g_ttNextStepIntervalUs = 1500UL;
+static bool          g_followsKnob = false;  // The motion that goes on, or the last one
 static bool          g_ttCoilHoldPending = false;
 static unsigned long g_ttCoilReleaseAtMs = 0;
 
@@ -59,8 +61,6 @@ static unsigned long g_homeSwLastChangeMs = 0;
 
 static bool          g_buttonRawLast = true;
 static unsigned long g_buttonLastDebounceMs = 0;
-static unsigned long g_buttonPressStartMs = 0;
-static bool          g_buttonLongPressFired = false;
 
 static int           g_blinkTogglesRemaining = 0;
 static unsigned long g_blinkIntervalMs = 120UL;
@@ -147,6 +147,8 @@ bool isMotionActive() {
   return !orbitscan::isMotorIdle(g_interlock) || (g_sweep.phase != orbitscan::SWEEP_IDLE);
 }
 
+bool motorFollowsKnob() { return g_followsKnob; }
+
 bool isSweepActive() {
   return g_sweep.phase != orbitscan::SWEEP_IDLE;
 }
@@ -198,6 +200,33 @@ static void sendSweepBeaconPacket(bool active) {
   g_sweep.lastBeaconMs = nowMs;
 }
 
+// The table is where it should be. A NEMA 17 holds it for a moment, until it has settled.
+static void turntableArrived() {
+  g_interlock.stepperMoving = false;
+  if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+    g_sweep.currentVelDegS = 0.0f;
+    sendSweepBeaconPacket(false);
+    g_sweep.phase = orbitscan::SWEEP_IDLE;
+  }
+  if (g_motorType == 1) {
+    g_ttCoilHoldPending = true;
+    g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
+  } else {
+    releaseStepperCoils();
+  }
+}
+
+// Before every motion, because the screen cannot change while a motor moves
+static void prepareForMotion(const char* line1, const char* line2, bool followsKnob = false) {
+  if (g_followsKnob && isMotionActive()) {
+    // Studio takes over. What the knob has started ends here, so that the screen can show "Stop" before the motors go on.
+    if (g_interlock.stepperMoving) turntableArrived();
+    g_interlock.armMoving = false;
+  }
+  g_followsKnob = followsKnob;
+  lcdPrepareForMotion(line1, line2);
+}
+
 static void beginSweepTurntableMotion() {
   long tgt = lroundf((g_sweep.plan.targetTtDeg / 360.0f) * stepsPerRev());
   long totalSteps = labs(tgt - g_currSteps);
@@ -239,6 +268,7 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
   if (!check.allowed) {
     return check;
   }
+  prepareForMotion("Turntable Move", "Continuous");
 
   g_sweep = orbitscan::SweepRuntimeState{};
   g_sweep.plan = plan;
@@ -353,6 +383,7 @@ void configureMotorPins() {
   digitalWrite(PIN_TMC_EN, HIGH);
   g_interlock.tmcEnHigh = true;
 
+  lcdStopScreen();  // The ULN2003 needs two of its pins
   if (g_motorType == 0) {
     pinMode(PIN_IN1, OUTPUT);
     pinMode(PIN_IN2, OUTPUT);
@@ -364,6 +395,7 @@ void configureMotorPins() {
     digitalWrite(PIN_STEP, LOW);
     digitalWrite(PIN_DIR, LOW);
   }
+  lcdStartScreen(g_motorType == 1);
   releaseStepperCoils();
 }
 
@@ -395,6 +427,18 @@ void configureElevationPins() {
     g_elevCurrSteps = 0;
     g_elevTargetSteps = 0;
   }
+}
+
+void changeElevationDrive(int elevMode, float gearRatio, bool dirInvert) {
+  // Safety interlock: immediately stop arm, disable outputs (servo detach + ELEV_EN HIGH), and require explicit re-home!
+  g_interlock.elevMode = elevMode;
+  g_interlock.elevationGearRatio = gearRatio;
+  g_interlock.elevDirInvert = dirInvert;
+  g_interlock.armHomed = false;
+  g_elevFirstHomePending = true;
+  g_armDeg = ARM_PARK_DEG;
+  g_armTargetDeg = ARM_PARK_DEG;
+  configureElevationPins();
 }
 
 void releaseStepperCoils() {
@@ -449,10 +493,8 @@ void startElevationHoming() {
     startArmMove(ARM_PARK_DEG);
     return;
   }
+  prepareForMotion("Homing Arm...", "Seeking 15 deg");
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
-  if (!isMotionActive() && !lcdIsOverrideActive()) {
-    lcdShowImmediate("Homing Arm...", "Seeking 15 deg");
-  }
   g_interlock.elevProbeActive = false;
   g_elevProbeStepsRemaining = 0;
   g_interlock.elevNetProbeSteps = 0;
@@ -482,6 +524,14 @@ void startElevationHoming() {
   }
 }
 
+void goToStart() {
+  float rem = fmodf(currentTurntableDeg(), 360.0f);
+  if (rem > 180.0f) rem -= 360.0f;
+  if (rem < -180.0f) rem += 360.0f;
+  startTurntableMove(currentTurntableDeg() - rem);
+  startElevationHoming();
+}
+
 bool startArmProbe(float deltaDeg) {
   if (!orbitscan::checkArmProbeAllowed(g_interlock, deltaDeg).allowed) return false;
   deltaDeg = constrain(deltaDeg, -ELEV_PROBE_SINGLE_MAX_DEG, ELEV_PROBE_SINGLE_MAX_DEG);
@@ -493,11 +543,9 @@ bool startArmProbe(float deltaDeg) {
     g_interlock.armMoving = false;
     return true;
   }
-  if (!isMotionActive() && !lcdIsOverrideActive()) {
-    char probeBuf[17];
-    snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
-    lcdShowImmediate("Arm Dir Probe", probeBuf);
-  }
+  char probeBuf[17];
+  snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
+  prepareForMotion("Arm Dir Probe", probeBuf);
   bool movingUp = (deltaDeg > 0.0f);
   g_elevProbeDir = movingUp ? 1 : -1;
   g_elevProbeStepsRemaining = steps;
@@ -512,9 +560,11 @@ bool startArmProbe(float deltaDeg) {
   return true;
 }
 
-bool startArmMove(float targetDeg, float degPerSec) {
+bool startArmMove(float targetDeg, float degPerSec, bool followsKnob) {
   if (!isfinite(targetDeg)) return false;
   targetDeg = constrain(targetDeg, ARM_MIN_DEG, ARM_MAX_DEG);
+  char armBuf[17];
+  snprintf(armBuf, sizeof(armBuf), "Arm %.1f deg", targetDeg);
 
   if (g_interlock.elevMode == 1) {
     // SAFETY INTERLOCK: Refuse unhomed stepper arm moves so a 3+ N·m planetary never crashes a hard stop!
@@ -530,12 +580,7 @@ bool startArmMove(float targetDeg, float degPerSec) {
       g_interlock.armMoving = false;
       return true;
     }
-    if (!isMotionActive() && !lcdIsOverrideActive() &&
-        static_cast<unsigned long>(millis() - lcdLastWriteMs()) >= LCD_MIN_UPDATE_MS) {
-      char armBuf[17];
-      snprintf(armBuf, sizeof(armBuf), "Arm %.1f deg", targetDeg);
-      lcdShowImmediate("Elevation Move", armBuf);
-    }
+    prepareForMotion("Elevation Move", armBuf, followsKnob);
     g_elevMoveStartSteps = g_elevCurrSteps;
     g_elevTargetSteps = tgtSteps;
     g_armStartDeg = g_armDeg;
@@ -550,12 +595,13 @@ bool startArmMove(float targetDeg, float degPerSec) {
     return true;
   }
 
-  ensureServoAttached();
   float delta = fabsf(targetDeg - g_armDeg);
-  if (delta < 0.2f) {
+  if (delta < 0.2f && g_servoAttached) {
     g_interlock.armMoving = false;
     return true;
   }
+  prepareForMotion("Elevation Move", armBuf, followsKnob);
+  ensureServoAttached();  // Which already moves it, if someone has tilted the arm by hand
   g_armStartDeg = g_armDeg;
   g_armTargetDeg = targetDeg;
   g_armMoveStartMs = millis();
@@ -591,7 +637,7 @@ static unsigned long computeTurntableStepIntervalUs(long done, long rem, long to
   return constrain(intervalUs, limits.minStepIntervalUs, 6000UL);
 }
 
-void startTurntableMove(float targetDeg) {
+void startTurntableMove(float targetDeg, bool followsKnob) {
   if (!isfinite(targetDeg)) return;
   float clamped = constrain(targetDeg, TURNTABLE_MIN_DEG, TURNTABLE_MAX_DEG);
   long tgt = lroundf((clamped / 360.0f) * stepsPerRev());
@@ -599,12 +645,9 @@ void startTurntableMove(float targetDeg) {
     g_interlock.stepperMoving = false;
     return;
   }
-  if (!isMotionActive() && !lcdIsOverrideActive() &&
-      static_cast<unsigned long>(millis() - lcdLastWriteMs()) >= LCD_MIN_UPDATE_MS) {
-    char ttBuf[17];
-    snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
-    lcdShowImmediate("Turntable Move", ttBuf);
-  }
+  char ttBuf[17];
+  snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
+  prepareForMotion("Turntable Move", ttBuf, followsKnob);
   long totalSteps = labs(tgt - g_currSteps);
   g_ttCoilHoldPending = false;
   g_moveStartSteps = g_currSteps;
@@ -628,6 +671,7 @@ void emergencyStopImmediate() {
     g_sweep.phase = orbitscan::SWEEP_IDLE;
   }
   stopLedSequenceAndLedsOff();
+  knobForget();  // Clicks that still wait for the motor must not start it again
 
   // Uses shared safety_interlocks state machine: releases turntable coils, holds ELEV_EN in XL mode!
   orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
@@ -640,38 +684,6 @@ void emergencyStopImmediate() {
   }
   if (act.holdElevationEnable) {
     digitalWrite(PIN_ELEV_EN, LOW);
-  }
-}
-
-void emergencyStopAndHomeServo() {
-  bool wasSweep = (g_sweep.phase != orbitscan::SWEEP_IDLE);
-  g_sweep.currentVelDegS = 0.0f;
-  if (wasSweep) {
-    sendSweepBeaconPacket(false);
-    g_sweep.phase = orbitscan::SWEEP_IDLE;
-  }
-  stopLedSequenceAndLedsOff();
-
-  orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
-  g_elevProbeStepsRemaining = 0;
-  g_targetSteps = g_currSteps;
-  if (act.releaseTurntableCoils) {
-    releaseStepperCoils();
-  }
-  if (g_interlock.elevMode == 1) {
-    // Keep ELEV_EN enabled (holding torque) so the XL arm never drops!
-    if (act.holdElevationEnable) {
-      digitalWrite(PIN_ELEV_EN, LOW);
-    }
-    if (g_interlock.armHomed) {
-      startArmMove(ARM_PARK_DEG, 28.0f);
-    } else {
-      g_interlock.armMoving = false;
-      g_elevTargetSteps = g_elevCurrSteps;
-      g_armTargetDeg = g_armDeg;
-    }
-  } else {
-    startArmMove(ARM_PARK_DEG, 28.0f);
   }
 }
 
@@ -873,18 +885,7 @@ void updateMotion() {
     long rem = labs(g_targetSteps - g_currSteps);
 
     if (rem == 0) {
-      g_interlock.stepperMoving = false;
-      if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
-        g_sweep.currentVelDegS = 0.0f;
-        sendSweepBeaconPacket(false);
-        g_sweep.phase = orbitscan::SWEEP_IDLE;
-      }
-      if (g_motorType == 1) {
-        g_ttCoilHoldPending = true;
-        g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
-      } else {
-        releaseStepperCoils();
-      }
+      turntableArrived();
       return;
     }
 
@@ -905,18 +906,7 @@ void updateMotion() {
         digitalWrite(PIN_STEP, LOW);
       }
       if (g_currSteps == g_targetSteps) {
-        g_interlock.stepperMoving = false;
-        if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
-          g_sweep.currentVelDegS = 0.0f;
-          sendSweepBeaconPacket(false);
-          g_sweep.phase = orbitscan::SWEEP_IDLE;
-        }
-        if (g_motorType == 1) {
-          g_ttCoilHoldPending = true;
-          g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
-        } else {
-          releaseStepperCoils();
-        }
+        turntableArrived();
       } else if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
         float spd = stepsPerRev() / 360.0f;
         orbitscan::SweepStepProfile prof = orbitscan::computeSweepStepProfile(
@@ -975,7 +965,8 @@ static void buttonCallbackTask(void* arg) {
   vTaskDelete(nullptr);
 }
 
-static void dispatchButtonAction(const char* action, uint32_t pressMs) {
+// Tells OrbitScan Studio what was chosen at the rig. Studio also asks the rig, in case this message does not arrive.
+static uint32_t tellStudio(const char* action, uint32_t pressMs) {
   uint32_t seq = g_buttonTriggerSeq.fetch_add(1) + 1;
 
   char cbUrl[sizeof(g_shared.studioCallbackUrl)];
@@ -990,20 +981,12 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
   Serial.printf("[Button] Trigger #%lu: action=%s press_ms=%lu\n",
                 static_cast<unsigned long>(seq), action, static_cast<unsigned long>(pressMs));
 
-  if (strcmp(action, "abort_scan") == 0) {
-    emergencyStopAndHomeServo();
-    triggerStatusBlink(4, 70UL);
-    lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
-  } else {
-    triggerStatusBlink(2, 110UL);
-    lcdTriggerBanner("Button Pressed", "Starting Scan...", 3000UL, !lcdOverrideHasExpiry());
-  }
-
   if (cbUrl[0] != '\0' && !httpApiIsApMode() && WiFi.status() == WL_CONNECTED) {
     JsonDocument doc;
     doc["action"] = action;
     doc["seq"] = seq;
     doc["press_ms"] = pressMs;
+    if (g_menuSettings.photos > 0) doc["photos"] = g_menuSettings.photos;
     doc["hostname"] = httpApiFullHostname();
     doc["rig_name"] = httpApiRigName();
     doc["ip"] = httpApiCurrentIpString();
@@ -1025,6 +1008,35 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
       }
     }
   }
+  return seq;
+}
+
+void startScanAtRig(uint32_t pressMs) {
+  triggerStatusBlink(2, 110UL);
+  lcdTriggerBanner("Button Pressed", "Starting Scan...", 3000UL, !lcdOverrideHasExpiry());
+  tellStudio("start_scan", pressMs);
+}
+
+void stopAtRig(uint32_t pressMs) {
+  emergencyStopImmediate();
+  triggerStatusBlink(4, 70UL);
+  lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
+  tellStudio("abort_scan", pressMs);
+}
+
+uint32_t askForPairingCode() { return tellStudio("pair_phone", 0U); }
+
+void withdrawRequest(uint32_t number) {
+  lockState();
+  if (number == g_buttonTriggerSeq.load()) g_shared.pendingAction[0] = '\0';
+  unlockState();
+}
+
+bool studioIsKnown() {
+  lockState();
+  const bool known = g_shared.studioCallbackUrl[0] != '\0';
+  unlockState();
+  return known;
 }
 
 void updateButton() {
@@ -1037,26 +1049,8 @@ void updateButton() {
   }
 
   if (static_cast<unsigned long>(now - g_buttonLastDebounceMs) >= BTN_DEBOUNCE_MS) {
-    if (raw != g_buttonStableState) {
-      g_buttonStableState = raw;
-      if (!g_buttonStableState) {
-        g_buttonPressStartMs = now;
-        g_buttonLongPressFired = false;
-      } else {
-        unsigned long heldMs = static_cast<unsigned long>(now - g_buttonPressStartMs);
-        if (!g_buttonLongPressFired && heldMs < BTN_SHORT_MAX_MS) {
-          dispatchButtonAction("start_scan", static_cast<uint32_t>(heldMs));
-        }
-      }
-    }
+    g_buttonStableState = raw;
   }
 
-  // Fire long-press abort immediately once held >= 1.5 s (no need to wait for release)
-  if (!g_buttonStableState && !g_buttonLongPressFired) {
-    unsigned long heldMs = static_cast<unsigned long>(now - g_buttonPressStartMs);
-    if (heldMs >= BTN_LONG_PRESS_MS) {
-      g_buttonLongPressFired = true;
-      dispatchButtonAction("abort_scan", static_cast<uint32_t>(heldMs));
-    }
-  }
+  knobButton(!g_buttonStableState);
 }
