@@ -7954,13 +7954,32 @@ async def calibrate_rig_vibration(payload: Optional[Dict[str, Any]] = Body(defau
         if not is_sim:
             await hub.set_phone_imu_stream(True, rate_hz=100, run_id=run_id)
             if not await _wait_for_imu_stream(2.5):
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "No live IMU samples received from the iPhone. Open the Capture page on your iPhone, "
-                        "tap 'Tilt: Tap to Enable' to grant Motion access, and retry."
-                    ),
-                )
+                p_entry = hub.find_calibration_phone_ws()
+                if p_entry is None:
+                    imu_err = (
+                        "No iPhone connected. Connect your iPhone on the Capture page, "
+                        "allow Motion access, and retry."
+                    )
+                else:
+                    p_meta = p_entry[2]
+                    dev_name_low = str(p_meta.get("device_name") or "").lower()
+                    is_native_app = bool(
+                        p_meta.get("supports_live_view")
+                        or "native" in dev_name_low
+                        or p_meta.get("sensor_mode") == "rear48MP"
+                    )
+                    if is_native_app:
+                        imu_err = (
+                            "Connected via Native iOS app, which does not stream 100 Hz IMU yet. "
+                            "Either update the iOS app to Build 7 (CMMotionManager IMU), or open the Safari "
+                            "Capture link on your iPhone and tap 'Tilt: Tap to Enable' to run the 20 s vibration test now."
+                        )
+                    else:
+                        imu_err = (
+                            "No live IMU samples received from Safari. Tap 'Tilt: Tap to Enable' "
+                            "on your iPhone Capture page to grant Motion access, then retry."
+                        )
+                raise HTTPException(status_code=400, detail=imu_err)
 
         # Save baseline quiet noise floor
         await _set_progress("baseline", 12, "Measuring quiet baseline noise...")

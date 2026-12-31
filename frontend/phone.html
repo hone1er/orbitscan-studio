@@ -1111,22 +1111,12 @@
     }
 
     function enableTiltHUD() {
-      if (orientationAttached) return;
       const attachMotionStream = () => {
         if (motionListenerAttached) return;
         motionListenerAttached = true;
         imuAvailable = true;
         window.addEventListener("devicemotion", handleDeviceMotion);
         sendDeviceStatus(Boolean(stream));
-      };
-      const maybeEnableMotion = () => {
-        if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-          DeviceMotionEvent.requestPermission().then((res) => {
-            if (res === "granted") attachMotionStream();
-          }).catch(() => {});
-        } else if (typeof DeviceMotionEvent !== "undefined") {
-          attachMotionStream();
-        }
       };
       const handleOrientation = (ev) => {
         if (ev.beta == null) return;
@@ -1168,26 +1158,47 @@
         }
       };
 
-      const attach = () => {
+      const attachOrientation = () => {
+        if (orientationAttached) return;
         orientationAttached = true;
-        setTiltHudInteractive(false);
         window.addEventListener("deviceorientation", handleOrientation);
-        maybeEnableMotion();
       };
-      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
-        DeviceOrientationEvent.requestPermission().then(res => {
-          if (res === "granted") {
-            attach();
-          } else {
+      const needsOriPerm = typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function";
+      const needsMotPerm = typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function";
+      if (needsOriPerm || needsMotPerm) {
+        // Call BOTH permission prompts synchronously inside the click gesture so iOS Safari
+        // never drops the user-activation token before DeviceMotionEvent.requestPermission().
+        const oriPromise = (!orientationAttached && needsOriPerm)
+          ? DeviceOrientationEvent.requestPermission()
+          : null;
+        const motPromise = (!motionListenerAttached && needsMotPerm)
+          ? DeviceMotionEvent.requestPermission()
+          : null;
+        Promise.allSettled([oriPromise, motPromise]).then(([oriRes, motRes]) => {
+          if (oriRes && oriRes.status === "fulfilled" && oriRes.value === "granted") {
+            attachOrientation();
+          } else if (!needsOriPerm) {
+            attachOrientation();
+          }
+          if (motRes && motRes.status === "fulfilled" && motRes.value === "granted") {
+            attachMotionStream();
+          } else if (!needsMotPerm && typeof DeviceMotionEvent !== "undefined") {
+            attachMotionStream();
+          }
+          if (orientationAttached && motionListenerAttached) {
+            setTiltHudInteractive(false);
+          } else if (oriRes && oriRes.status === "fulfilled" && oriRes.value === "denied") {
             tiltHud.textContent = "Tilt: Denied";
             setTiltHudInteractive(false);
+          } else {
+            tiltHud.textContent = "Tap for Motion IMU";
+            setTiltHudInteractive(true);
           }
-        }).catch(() => {
-          tiltHud.textContent = "Tilt: Tap to Enable";
-          setTiltHudInteractive(true);
         });
       } else {
-        attach();
+        attachOrientation();
+        if (typeof DeviceMotionEvent !== "undefined") attachMotionStream();
+        setTiltHudInteractive(false);
       }
     }
 
@@ -1205,7 +1216,7 @@
     }
 
     tiltHud.addEventListener("click", () => {
-      if (!orientationAttached) enableTiltHUD();
+      if (!orientationAttached || !motionListenerAttached) enableTiltHUD();
     });
 
     roleBadge.textContent = "📱 iPhone Camera";
@@ -1763,6 +1774,10 @@
     function startImuStream(runId) {
       stopImuStream();
       if (!motionListenerAttached) {
+        tiltHud.textContent = "Tap for Motion IMU";
+        tiltHud.className = "hud-chip cyan";
+        setTiltHudInteractive(true);
+        showToast("Tap 'Tap for Motion IMU' above to enable IMU for Vibration Test", { tone: "info", durationMs: 5000 });
         sendDeviceStatus(Boolean(stream));
         return;
       }
