@@ -1238,6 +1238,18 @@ def resolve_slicer_profiles(
     }
 
 
+def _is_preconfigured_print_prep_3mf(path: Path) -> bool:
+    """Return True when a `.3mf` already embeds Print Prep's Bambu/Orca `project_settings.config`."""
+    if path.suffix.lower() != ".3mf" or not path.is_file() or path.is_symlink():
+        return False
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = set(zf.namelist())
+            return "Metadata/project_settings.config" in names and "Metadata/orbitscan_print_prep.json" in names
+    except (zipfile.BadZipFile, OSError):
+        return False
+
+
 def validate_sliced_artifact(path: Path) -> Tuple[bool, str]:
     """Validate that a sliced `.gcode.3mf` or `.gcode` file is non-empty and actually contains G-code."""
     if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
@@ -1288,48 +1300,60 @@ async def slice_model_for_printer(
     filament_preset_name: Optional[str] = None
     filament_match_source: Optional[str] = None
     if slicer_info["family"] == "bambu":
-        resolved = conn.get("_resolved_filament") if isinstance(conn.get("_resolved_filament"), dict) else None
-        if resolved is None:
-            resolved = resolve_filament_selection(conn, material=eff_material)
-        prof_material = eff_material
-        prof_fid: Optional[str] = None
-        prof_fname: Optional[str] = None
-        if resolved.get("matched") and str(conn.get("material_override") or "match_project") == "match_project":
-            if resolved.get("material"):
-                prof_material = str(resolved["material"])
-            prof_fid = str(resolved.get("filament_id") or "") or None
-            prof_fname = str(resolved.get("filament_name") or "") or None
-        profiles = resolve_slicer_profiles(
-            slicer_info,
-            profile_id=str(conn.get("profile_id") or "bambu_h2d_h2c"),
-            material=prof_material,
-            layer_height_mm=str(conn.get("layer_height_mm") or "0.20"),
-            filament_id=prof_fid,
-            filament_name=prof_fname,
-        )
-        if profiles is None:
-            return {
-                "sliced": False,
-                "slicer_used": slicer_info["name"],
-                "output_path": None,
-                "fallback_reason": (
-                    f"No matching built-in system preset found in {slicer_info['name']} "
-                    f"for {conn.get('profile_id')} / {prof_material} / {conn.get('layer_height_mm')}mm."
-                ),
-            }
-        filament_preset_name = Path(profiles["filament"]).name
-        filament_match_source = str(profiles.get("filament_match_source") or "generic_material")
         out_path = out_dir / f"{stem}.gcode.3mf"
-        argv = [
-            str(slicer_info["path"]),
-            "--arrange", "1",
-            "--ensure-on-bed",
-            "--load-settings", f"{profiles['machine']};{profiles['process']}",
-            "--load-filaments", profiles["filament"],
-            "--slice", "0",
-            "--export-3mf", str(out_path),
-            str(model_path),
-        ]
+        if _is_preconfigured_print_prep_3mf(model_path):
+            # Preserve all Print Prep embedded nozzle, filament, support, wall, infill, and brim settings.
+            filament_preset_name = "embedded_print_prep_3mf"
+            filament_match_source = "embedded_print_prep_3mf"
+            argv = [
+                str(slicer_info["path"]),
+                "--ensure-on-bed",
+                "--slice", "0",
+                "--export-3mf", str(out_path),
+                str(model_path),
+            ]
+        else:
+            resolved = conn.get("_resolved_filament") if isinstance(conn.get("_resolved_filament"), dict) else None
+            if resolved is None:
+                resolved = resolve_filament_selection(conn, material=eff_material)
+            prof_material = eff_material
+            prof_fid: Optional[str] = None
+            prof_fname: Optional[str] = None
+            if resolved.get("matched") and str(conn.get("material_override") or "match_project") == "match_project":
+                if resolved.get("material"):
+                    prof_material = str(resolved["material"])
+                prof_fid = str(resolved.get("filament_id") or "") or None
+                prof_fname = str(resolved.get("filament_name") or "") or None
+            profiles = resolve_slicer_profiles(
+                slicer_info,
+                profile_id=str(conn.get("profile_id") or "bambu_h2d_h2c"),
+                material=prof_material,
+                layer_height_mm=str(conn.get("layer_height_mm") or "0.20"),
+                filament_id=prof_fid,
+                filament_name=prof_fname,
+            )
+            if profiles is None:
+                return {
+                    "sliced": False,
+                    "slicer_used": slicer_info["name"],
+                    "output_path": None,
+                    "fallback_reason": (
+                        f"No matching built-in system preset found in {slicer_info['name']} "
+                        f"for {conn.get('profile_id')} / {prof_material} / {conn.get('layer_height_mm')}mm."
+                    ),
+                }
+            filament_preset_name = Path(profiles["filament"]).name
+            filament_match_source = str(profiles.get("filament_match_source") or "generic_material")
+            argv = [
+                str(slicer_info["path"]),
+                "--arrange", "1",
+                "--ensure-on-bed",
+                "--load-settings", f"{profiles['machine']};{profiles['process']}",
+                "--load-filaments", profiles["filament"],
+                "--slice", "0",
+                "--export-3mf", str(out_path),
+                str(model_path),
+            ]
     else:
         out_path = out_dir / f"{stem}.gcode"
         argv = [

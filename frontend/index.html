@@ -319,11 +319,8 @@
     }
     details.drawer > summary::-webkit-details-marker { display: none; }
     details.drawer > summary .chev {
-      color: var(--muted); transition: transform 160ms ease; font-size: 11px;
-      margin-left: 8px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-      width: 18px; height: 18px;
+      margin-left: 8px;
     }
-    details.drawer[open] > summary .chev { transform: rotate(90deg); }
     details.drawer[open] > summary { border-bottom: 1px solid var(--border); }
     .drawer-body { padding: 18px; display: flex; flex-direction: column; gap: 14px; }
 
@@ -1649,7 +1646,6 @@
       cursor: pointer; display: flex; align-items: center; justify-content: space-between; list-style: none;
     }
     .diag-other-details > summary::-webkit-details-marker { display: none; }
-    .diag-other-details[open] > summary .chev { transform: rotate(90deg); }
     .diag-other-body {
       display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px;
     }
@@ -2386,19 +2382,54 @@
       font-weight: 700; text-align: left; cursor: pointer;
     }
     .studio-card-toggle:hover { color: var(--text); }
-    .studio-card-chev {
-      display: inline-block; width: 12px; font-size: 11px; line-height: 1;
-      color: var(--muted); transition: transform 140ms ease; flex-shrink: 0;
+    .studio-card-chev,
+    details.drawer > summary .chev,
+    .diag-other-details > summary .chev,
+    .s1-more-options > summary .chev {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+      background: rgba(148, 163, 184, 0.14);
+      border: 1px solid rgba(148, 163, 184, 0.34);
+      color: #cbd5e1; font-size: 0; line-height: 0;
+      transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    .studio-collapsible-card.is-collapsed .studio-card-chev { transform: rotate(0deg); }
-    .studio-collapsible-card:not(.is-collapsed) .studio-card-chev { transform: rotate(90deg); }
+    .studio-card-chev::before,
+    details.drawer > summary .chev::before,
+    .diag-other-details > summary .chev::before,
+    .s1-more-options > summary .chev::before {
+      content: ""; display: block; width: 7px; height: 7px;
+      border-right: 2.2px solid currentColor;
+      border-bottom: 2.2px solid currentColor;
+      transform: translateX(-1.5px) rotate(-45deg);
+      transition: transform 160ms ease;
+    }
+    .studio-collapsible-card:not(.is-collapsed) .studio-card-chev,
+    details.drawer[open] > summary .chev,
+    .diag-other-details[open] > summary .chev,
+    .s1-more-options[open] > summary .chev {
+      background: rgba(34, 211, 238, 0.14);
+      border-color: rgba(34, 211, 238, 0.42);
+      color: #67e8f9;
+    }
+    .studio-collapsible-card:not(.is-collapsed) .studio-card-chev::before,
+    details.drawer[open] > summary .chev::before,
+    .diag-other-details[open] > summary .chev::before,
+    .s1-more-options[open] > summary .chev::before {
+      transform: translateY(-1.5px) rotate(45deg);
+    }
+    .studio-card-toggle:hover .studio-card-chev,
+    details.drawer > summary:hover .chev,
+    .diag-other-details > summary:hover .chev,
+    .s1-more-options > summary:hover .chev {
+      border-color: rgba(34, 211, 238, 0.65);
+      color: #ecfeff;
+    }
+    .s1-more-options > summary .chev { width: 20px; height: 20px; }
     .studio-card-body { display: flex; flex-direction: column; gap: inherit; min-width: 0; flex: 1 1 auto; }
     .studio-collapsible-card.is-collapsed .studio-card-body { display: none !important; }
     .stage4-card.studio-collapsible-card.is-collapsed { min-height: 0; }
     .stage4-card .studio-card-body { justify-content: space-between; gap: 10px; }
     .panel.radar-wrap .studio-card-body { align-items: center; width: 100%; }
-    details.drawer > summary .chev { display: inline-block; transition: transform 140ms ease; }
-    details.drawer[open] > summary .chev { transform: rotate(90deg); }
     .studio-stage-resize-handle {
       height: 12px; width: 100%; cursor: ns-resize;
       display: flex; align-items: center; justify-content: center;
@@ -2974,8 +3005,33 @@
       background: transparent; border: 0; color: var(--text); font-size: 15px; font-weight: 800; letter-spacing: -0.01em;
     }
     .s1-setup-toggle:hover { color: #cffafe; }
-    .s1-setup-chev { display: inline-block; color: var(--cyan); font-size: 13px; transition: transform 160ms; }
-    .s1-setup-toggle[aria-expanded="true"] .s1-setup-chev { transform: rotate(90deg); }
+    .s1-setup-chev {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+      background: rgba(34, 211, 238, 0.16);
+      border: 1px solid rgba(34, 211, 238, 0.46);
+      color: #67e8f9; font-size: 0; line-height: 0;
+      transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+    }
+    .s1-setup-chev::before {
+      content: ""; display: block; width: 8px; height: 8px;
+      border-right: 2.4px solid currentColor;
+      border-bottom: 2.4px solid currentColor;
+      transform: translateX(-1.5px) rotate(-45deg);
+      transition: transform 160ms ease;
+    }
+    .s1-setup-toggle[aria-expanded="true"] .s1-setup-chev {
+      background: rgba(34, 211, 238, 0.22);
+      border-color: rgba(34, 211, 238, 0.58);
+    }
+    .s1-setup-toggle[aria-expanded="true"] .s1-setup-chev::before {
+      transform: translateY(-1.5px) rotate(45deg);
+    }
+    .s1-setup-toggle:hover .s1-setup-chev {
+      background: rgba(34, 211, 238, 0.28);
+      border-color: rgba(34, 211, 238, 0.78);
+      color: #ecfeff;
+    }
     .s1-setup-chips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 200px; min-width: 0; }
     .s1-setup-chip {
       max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -3000,7 +3056,12 @@
     .s1-ap-title { font-size: 15px; font-weight: 800; color: var(--text); }
     .s1-ap-label { font-size: 12.5px; font-weight: 700; color: var(--text); }
     .s1-readiness-host:not(:has(> :not([hidden]))) { display: none; }
-    .s1-more-options summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #94a3b8; }
+    .s1-more-options > summary {
+      list-style: none; cursor: pointer; font-size: 12px; font-weight: 600; color: #94a3b8;
+      display: inline-flex; align-items: center; gap: 8px; user-select: none;
+    }
+    .s1-more-options > summary::-webkit-details-marker { display: none; }
+    .s1-more-options > summary:hover { color: var(--text); }
     .s1-more-body { display: flex; flex-direction: column; gap: 8px; padding-top: 9px; }
     .s1-more-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 
@@ -3656,7 +3717,7 @@
             </div>
 
             <details id="s1MoreOptions" class="s1-more-options">
-              <summary>More run options</summary>
+              <summary><span class="chev" aria-hidden="true">▸</span><span>More run options</span></summary>
               <div id="s1MoreOptionsBody" class="s1-more-body">
                 <div id="s1InfillViewsRow" class="s1-more-row"><span>AI infill photos per pass</span></div>
               </div>

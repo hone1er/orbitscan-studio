@@ -791,3 +791,66 @@ def test_dispatch_extension_run_inherits_global_part_filament_and_preserves_over
     asyncio.run(extensions.dispatch_extension_run("cost-estimator", {"session_id": sid, "fields": {"material": "6061-T6 Aluminum (CNC)", "filament_slot": "ext:254"}}))
     assert captured[-1]["fields"]["material"] == "6061-T6 Aluminum (CNC)"
     assert captured[-1]["fields"]["filament_slot"] == "ext:254"
+
+
+def test_advisor_proxy_stages_workspace_files_and_validates_filenames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from backend import cad_agent, extensions_advisor
+
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "1")
+    monkeypatch.setattr(
+        cad_agent,
+        "_load_raw_config",
+        lambda: {"ai_provider": "claude_code", "model": "sonnet"},
+    )
+    monkeypatch.setattr(cad_agent, "_find_claude_bin", lambda: "/usr/local/bin/claude")
+
+    seen_cmd: list[str] = []
+    seen_files: list[str] = []
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b'{"nozzle_mm":0.6,"walls":5}', b""
+
+    async def _fake_create_proc(cmd, cwd=None, **kw):
+        del kw
+        seen_cmd.extend(cmd)
+        if cwd:
+            seen_files.extend(sorted(p.name for p in Path(cwd).iterdir()))
+        return _FakeProc()
+
+    monkeypatch.setattr(extensions_advisor, "create_async_proc", _fake_create_proc)
+
+    grant = extensions_advisor.mint_advisor_token(ext_id="print-prep", agent_mode="inherit_studio")
+    assert grant is not None
+    consumed = extensions_advisor.consume_advisor_token(grant["token"])
+
+    stl_b64 = _box_b64()
+    skill_b64 = base64.b64encode(b"# FDM Print Prep Skill").decode("ascii")
+    res = asyncio.run(
+        extensions_advisor.run_extension_advisor_prompt(
+            consumed,
+            {
+                "prompt": "Prep part",
+                "workspace_files": [
+                    {"name": "SKILL.md", "base64": skill_b64},
+                    {"name": "input_part.stl", "base64": stl_b64},
+                ],
+            },
+        )
+    )
+    assert res["used"] is True
+    assert set(res["staged_files"]) == {"SKILL.md", "input_part.stl"}
+    assert "SKILL.md" in seen_files and "input_part.stl" in seen_files
+    assert "--tools" in seen_cmd and "Read,Glob,Grep" in seen_cmd and "--add-dir" in seen_cmd
+
+    # Traversal and disallowed extensions are rejected 400
+    for bad in ({"name": "../evil.md", "base64": skill_b64}, {"name": "run.sh", "base64": skill_b64}):
+        with pytest.raises(HTTPException) as exc_info:
+            extensions_advisor._stage_advisor_workspace_files([bad], Path("/tmp"))
+        assert exc_info.value.status_code == 400

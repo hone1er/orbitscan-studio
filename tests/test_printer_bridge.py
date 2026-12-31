@@ -577,3 +577,31 @@ def test_sync_filaments_api_auth_redaction_and_slot_dispatch(
     assert d3["ok"] is True and d3["filament_slot"] == "ams:0:0"
     assert d4["ok"] is True and d4["filament_slot"] == "ext:254"
     assert seen_uploads[-2:] == [(True, 0), (False, 254)]
+
+
+def test_slice_model_preserves_preconfigured_print_prep_3mf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    monkeypatch.setenv("ORBITSCAN_SKIP_SLICER_LAUNCH", "1")
+    monkeypatch.setattr(
+        printer_bridge,
+        "_pick_slicer_cli",
+        lambda slicer_id, proto: {"id": "bambu_studio", "name": "Bambu Studio", "family": "bambu", "path": "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"},
+    )
+    pre_3mf = tmp_path / "oriented_part.3mf"
+    with zipfile.ZipFile(pre_3mf, "w") as zf:
+        zf.writestr("3D/3dmodel.model", "<model/>")
+        zf.writestr("Metadata/project_settings.config", json.dumps({"nozzle_diameter": ["0.6"], "wall_loops": "5"}))
+        zf.writestr("Metadata/orbitscan_print_prep.json", json.dumps({"readiness_verdict": "PASS"}))
+
+    res = asyncio.run(
+        printer_bridge.slice_model_for_printer(
+            pre_3mf,
+            tmp_path / "sliced",
+            {"slicer_id": "auto", "protocol": "bambu_lan", "profile_id": "bambu_h2d_h2c"},
+        )
+    )
+    argv = res.get("argv_preview") or []
+    assert "--load-settings" not in argv
+    assert "--load-filaments" not in argv
+    assert "--slice" in argv and str(pre_3mf) in argv

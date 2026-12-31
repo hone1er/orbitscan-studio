@@ -14,6 +14,7 @@ import base64
 import hmac
 import json
 import os
+import re
 import secrets
 import tempfile
 import threading
@@ -35,11 +36,17 @@ ADVISOR_TOKEN_TTL_S = 180.0
 ADVISOR_TOKEN_MAX_CALLS = 3
 MAX_ACTIVE_ADVISOR_TOKENS = 128
 
-MAX_PROMPT_CHARS = 12_000
-MAX_SYSTEM_PROMPT_CHARS = 3_000
-MAX_ADVISOR_IMAGES = 2
+MAX_PROMPT_CHARS = 24_000
+MAX_SYSTEM_PROMPT_CHARS = 16_000
+MAX_ADVISOR_IMAGES = 4
 MAX_ADVISOR_IMAGE_BYTES = 2 * 1024 * 1024
-DEFAULT_ADVISOR_TIMEOUT_S = 45.0
+MAX_ADVISOR_WORKSPACE_FILES = 8
+MAX_ADVISOR_WORKSPACE_BYTES = 25 * 1024 * 1024
+DEFAULT_ADVISOR_TIMEOUT_S = 90.0
+MIN_ADVISOR_TIMEOUT_S = 10.0
+MAX_ADVISOR_TIMEOUT_S = 180.0
+_ALLOWED_WORKSPACE_EXTS = frozenset({".stl", ".3mf", ".obj", ".md", ".json", ".txt", ".png", ".jpg", ".jpeg"})
+_SAFE_WORKSPACE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
 
 VALID_AGENT_MODES = frozenset({"inherit_studio", "custom_override", "deterministic_only"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -351,12 +358,73 @@ def _extract_harness_stdout_text(raw_stdout: str) -> str:
     return txt
 
 
+def _stage_advisor_workspace_files(raw_files: Any, tmp_dir: Path) -> List[Path]:
+    """Validate and stage safe extension workspace files (STL/SKILL.md/JSON/PNG) inside `tmp_dir`."""
+    if not raw_files:
+        return []
+    if not isinstance(raw_files, list):
+        raise HTTPException(status_code=400, detail="workspace_files must be a list of file objects.")
+    if len(raw_files) > MAX_ADVISOR_WORKSPACE_FILES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"workspace_files exceeds maximum count ({MAX_ADVISOR_WORKSPACE_FILES}).",
+        )
+    resolved_base = tmp_dir.resolve()
+    staged: List[Path] = []
+    seen_names: set[str] = set()
+    total_bytes = 0
+    for item in raw_files:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Each workspace_files entry must be an object.")
+        raw_name = str(item.get("name") or "").strip()
+        if (
+            not raw_name
+            or "/" in raw_name
+            or "\\" in raw_name
+            or ".." in raw_name
+            or raw_name.startswith(".")
+            or "\x00" in raw_name
+            or not _SAFE_WORKSPACE_NAME_RE.match(raw_name)
+        ):
+            raise HTTPException(status_code=400, detail=f"Invalid workspace filename '{raw_name[:40]}'.")
+        ext = Path(raw_name).suffix.lower()
+        if ext not in _ALLOWED_WORKSPACE_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported workspace file extension '{ext or '(none)'}'.",
+            )
+        if raw_name in seen_names:
+            continue
+        raw_b64 = item.get("base64")
+        if not isinstance(raw_b64, str) or not raw_b64.strip():
+            raise HTTPException(status_code=400, detail=f"Missing base64 content for '{raw_name}'.")
+        try:
+            blob = base64.b64decode(raw_b64.strip(), validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 content for '{raw_name}'.") from exc
+        total_bytes += len(blob)
+        if total_bytes > MAX_ADVISOR_WORKSPACE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"workspace_files exceeds {MAX_ADVISOR_WORKSPACE_BYTES // (1024 * 1024)} MiB total limit.",
+            )
+        out_path = (resolved_base / raw_name).resolve()
+        if not out_path.is_relative_to(resolved_base) or out_path.is_symlink():
+            raise HTTPException(status_code=400, detail=f"Unsafe workspace destination for '{raw_name}'.")
+        out_path.write_bytes(blob)
+        seen_names.add(raw_name)
+        staged.append(out_path)
+    return staged
+
+
 async def _call_harness_single_shot(
     provider_id: str,
     model: str,
     system_prompt: str,
     user_prompt: str,
     timeout_s: float = DEFAULT_ADVISOR_TIMEOUT_S,
+    workspace_dir: Optional[Path] = None,
+    staged_files: Optional[List[Path]] = None,
 ) -> Tuple[bool, str, str]:
     """Run a single-shot local CLI harness advisor call (strictly gated on local exec consent)."""
     if not is_cad_code_exec_enabled():
@@ -367,14 +435,24 @@ async def _call_harness_single_shot(
             "or pick a direct API / Ollama override.",
         )
 
-    combined_prompt = f"{system_prompt}\n\n{user_prompt}".strip() if system_prompt else user_prompt
-    with tempfile.TemporaryDirectory(prefix="orbitscan_ext_advise_") as tmp_dir:
+    files_list = list(staged_files or [])
+    manifest_prefix = ""
+    if files_list:
+        names = ", ".join(p.name for p in files_list)
+        manifest_prefix = f"Staged workspace files in your current directory: {names}\n\n"
+    combined_prompt = f"{manifest_prefix}{system_prompt}\n\n{user_prompt}".strip() if system_prompt else f"{manifest_prefix}{user_prompt}".strip()
+
+    async def _run_in_dir(tmp_dir: str) -> Tuple[bool, str, str]:
         env: Optional[Dict[str, str]] = None
         if provider_id == "claude_code":
             cli_bin = cad_agent._find_claude_bin()
             if not cli_bin:
                 return False, "", "Claude Code CLI ('claude') not found on this host."
-            cmd = [cli_bin, "-p", "--output-format", "text", "--tools", ""]
+            cmd = [cli_bin, "-p", "--output-format", "text"]
+            if files_list:
+                cmd.extend(["--tools", "Read,Glob,Grep", "--add-dir", tmp_dir])
+            else:
+                cmd.extend(["--tools", ""])
             m_arg = cad_agent._claude_cli_model_arg(model)
             if m_arg:
                 cmd.extend(["--model", m_arg])
@@ -429,6 +507,11 @@ async def _call_harness_single_shot(
             return False, "", f"{provider_id} advisor returned empty output."
         return True, text, ""
 
+    if workspace_dir is not None:
+        return await _run_in_dir(str(workspace_dir))
+    with tempfile.TemporaryDirectory(prefix="orbitscan_ext_advise_") as tmp_dir:
+        return await _run_in_dir(tmp_dir)
+
 
 async def run_extension_advisor_prompt(
     grant: Dict[str, Any],
@@ -474,8 +557,16 @@ async def run_extension_advisor_prompt(
             "reason": f"Configured provider '{eff_provider or 'none'}' is not recognized by Studio.",
         }
 
+    raw_timeout = payload.get("timeout_s")
+    eff_timeout_s = DEFAULT_ADVISOR_TIMEOUT_S
+    if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool):
+        eff_timeout_s = max(MIN_ADVISOR_TIMEOUT_S, min(MAX_ADVISOR_TIMEOUT_S, float(raw_timeout)))
+
     with tempfile.TemporaryDirectory(prefix="orbitscan_ext_imgs_") as img_tmp:
-        image_paths = _decode_advisor_images(payload.get("images"), Path(img_tmp))
+        ws_dir = Path(img_tmp)
+        image_paths = _decode_advisor_images(payload.get("images"), ws_dir)
+        staged_files = _stage_advisor_workspace_files(payload.get("workspace_files"), ws_dir)
+        staged_names = [p.name for p in staged_files]
         try:
             if spec.kind in ("cloud", "local"):
                 api_key, base_url = cad_agent._resolve_provider_saved_credential(cfg, eff_provider)
@@ -486,6 +577,7 @@ async def run_extension_advisor_prompt(
                         "provider": eff_provider,
                         "model": eff_model,
                         "text": "",
+                        "staged_files": staged_names,
                         "reason": f"No saved API key for '{eff_provider}' in Studio Settings.",
                     }
                 if not base_url:
@@ -495,6 +587,7 @@ async def run_extension_advisor_prompt(
                         "provider": eff_provider,
                         "model": eff_model,
                         "text": "",
+                        "staged_files": staged_names,
                         "reason": f"No valid base URL configured for '{eff_provider}' in Studio Settings.",
                     }
                 text = await asyncio.wait_for(
@@ -509,7 +602,7 @@ async def run_extension_advisor_prompt(
                         brief_thinking=True,
                         json_answer=True,
                     ),
-                    timeout=DEFAULT_ADVISOR_TIMEOUT_S,
+                    timeout=eff_timeout_s,
                 )
                 clean_text = str(text or "").strip()
                 return {
@@ -518,6 +611,7 @@ async def run_extension_advisor_prompt(
                     "provider": eff_provider,
                     "model": eff_model,
                     "text": clean_text,
+                    "staged_files": staged_names,
                     "reason": "" if clean_text else "Provider returned empty response.",
                 }
 
@@ -527,7 +621,9 @@ async def run_extension_advisor_prompt(
                     eff_model,
                     system_prompt,
                     prompt,
-                    timeout_s=DEFAULT_ADVISOR_TIMEOUT_S,
+                    timeout_s=eff_timeout_s,
+                    workspace_dir=ws_dir,
+                    staged_files=[*staged_files, *image_paths],
                 )
                 return {
                     "ok": True,
@@ -535,6 +631,7 @@ async def run_extension_advisor_prompt(
                     "provider": eff_provider,
                     "model": eff_model,
                     "text": text,
+                    "staged_files": staged_names,
                     "reason": err,
                 }
 
@@ -544,6 +641,7 @@ async def run_extension_advisor_prompt(
                 "provider": eff_provider,
                 "model": eff_model,
                 "text": "",
+                "staged_files": staged_names,
                 "reason": (
                     f"Provider '{eff_provider}' is an external MCP agent; synchronous extension advisor "
                     "calls require a direct cloud/local provider or enabled CLI harness override."
@@ -556,7 +654,8 @@ async def run_extension_advisor_prompt(
                 "provider": eff_provider,
                 "model": eff_model,
                 "text": "",
-                "reason": f"Advisor request timed out after {int(DEFAULT_ADVISOR_TIMEOUT_S)}s.",
+                "staged_files": staged_names,
+                "reason": f"Advisor request timed out after {int(eff_timeout_s)}s.",
             }
         except Exception as exc:
             err_msg = cad_agent._redact_secrets(str(exc)[:240] or type(exc).__name__)
