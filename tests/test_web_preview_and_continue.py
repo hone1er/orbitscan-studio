@@ -491,14 +491,13 @@ for (const id of [
   "btnCadClearAndFresh", "cadContinuationSummary", "cadNotesLabel", "cadContinueError",
   "cadGoalGroup", "cadGoalHint", "cadContextDrawer", "cadContextBadge", "cadPurpose",
   "cadFeatureFlagsGroup", "btnAddCadMeasurement", "cadMeasurementsList", "cadMeasurementsError",
-  "btnResetCadContext", "cadMaxAttempts", "cadIncludeScanPhotos", "cadScanPhotoCount",
+  "btnResetCadContext", "cadMaxAttempts",
   "cadMeasurementMm", "cadConfirmScale1to1", "cadPartName", "cadMaterial", "cadNotes",
   "cadAiProvider", "cadAiModel", "cadRequireReview", "btnRunCadAgent",
 ]) {
   reg(id, id.startsWith("btn") ? "button" : "div");
 }
 els.cadMaxAttempts.value = "8";
-els.cadScanPhotoCount.value = "8";
 els.cadMaterial.value = "PETG";
 els.cadAiProvider.value = "claude_code";
 els.cadRequireReview.checked = true;
@@ -673,8 +672,6 @@ const projectFetch = async (url, init) => {
 
   // 8. Continue mode with instructions sends POST /api/cad-agent/jobs/{id}/request-changes
   els.cadNotes.value = "Add the AC prong cutouts on top";
-  els.cadIncludeScanPhotos.checked = true;
-  els.cadScanPhotoCount.value = "12";
   els.cadMaxAttempts.value = "12";
   await els.btnRunCadAgent.dispatch("click");
   assert.strictEqual(sentRequests.length, 1);
@@ -682,7 +679,7 @@ const projectFetch = async (url, init) => {
   assert.deepStrictEqual(sentRequests[0][1], {
     instructions: "Add the AC prong cutouts on top",
     include_scan_photos: true,
-    scan_photo_count: 12,
+    scan_photo_count: 8,
     max_attempts: 12,
   });
 

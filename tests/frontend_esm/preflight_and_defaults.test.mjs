@@ -130,7 +130,7 @@ describe("normalizeStudioDefaults", () => {
     assert.equal(norm.default_material, "PETG");
     assert.equal(norm.default_cad_goal, "exact_replica");
     assert.deepEqual(norm.default_cad_feature_flags, []);
-    assert.equal(norm.default_cad_include_scan_photos, false);
+    assert.equal(norm.default_cad_include_scan_photos, true);
     assert.equal(norm.default_cad_scan_photo_count, 8);
     assert.equal(norm.require_independent_review, true);
     assert.equal(norm.default_surface_mode, "standard");
@@ -194,7 +194,7 @@ describe("differsFromStudioDefaults", () => {
       matPreset: "standard",
       material: "PETG",
       goal: "exact_replica",
-      includeScanPhotos: false,
+      includeScanPhotos: true,
       scanPhotoCount: 8,
       requireReview: true,
       surfaceMode: "standard",
@@ -206,7 +206,7 @@ describe("differsFromStudioDefaults", () => {
     assert.equal(differsFromStudioDefaults({ ...matching, matPreset: "xl_450" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, material: "ASA" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, goal: "fit_dummy" }, defs), true);
-    assert.equal(differsFromStudioDefaults({ ...matching, includeScanPhotos: true }, defs), true);
+    assert.equal(differsFromStudioDefaults({ ...matching, includeScanPhotos: false }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, scanPhotoCount: 12 }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, requireReview: false }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, surfaceMode: "smooth_plastic" }, defs), true);
@@ -247,13 +247,13 @@ describe("computeAutopilotReadiness", () => {
     assert.equal(byKey.get("material")?.label, "PETG-CF");
     assert.equal(byKey.get("printer")?.label, "Bambu H2C");
     assert.equal(byKey.get("provider_adapter")?.label, "Claude Code / SolidCraft");
-    assert.equal(byKey.get("photos")?.label, "Photos: 12");
+    assert.equal(byKey.get("photos"), undefined);
     assert.equal(byKey.get("reviewer")?.label, "Reviewer: On");
     assert.equal(byKey.get("brief")?.label, "Brief ✓");
     assert.equal(byKey.get("brief")?.cls, "b-pass");
   });
 
-  it("emits all 5 readiness warnings including blocking provider_unconfigured", () => {
+  it("emits all 4 readiness warnings including blocking provider_unconfigured", () => {
     const res = computeAutopilotReadiness({
       goal: "exact_replica",
       material: "PETG",
@@ -276,12 +276,11 @@ describe("computeAutopilotReadiness", () => {
     });
 
     assert.equal(res.blockingCount, 1);
-    assert.equal(res.warningCount, 5);
+    assert.equal(res.warningCount, 4);
     const keys = res.warnings.map((w) => w.key);
     assert.deepEqual(keys, [
       "uncalibrated_scale",
       "local_exec_off",
-      "smooth_plastic_photos_off",
       "rig_unarmed",
       "provider_unconfigured",
     ]);
@@ -289,7 +288,6 @@ describe("computeAutopilotReadiness", () => {
     const warnByKey = new Map(res.warnings.map((w) => [w.key, w]));
     assert.equal(warnByKey.get("uncalibrated_scale")?.cls, "b-warn");
     assert.equal(warnByKey.get("local_exec_off")?.cls, "b-warn");
-    assert.equal(warnByKey.get("smooth_plastic_photos_off")?.cls, "b-warn");
     assert.equal(warnByKey.get("rig_unarmed")?.cls, "b-warn");
     assert.equal(warnByKey.get("provider_unconfigured")?.cls, "b-fail");
     assert.equal(warnByKey.get("provider_unconfigured")?.blocking, true);
@@ -313,7 +311,7 @@ describe("shouldOpenPreflightModal", () => {
     warningCount: 1,
   };
   const softWarn = {
-    warnings: [{ key: "smooth_plastic_photos_off", blocking: false }],
+    warnings: [{ key: "uncalibrated_scale", blocking: false }],
     blockingCount: 0,
     warningCount: 1,
   };
@@ -487,19 +485,14 @@ describe("createPreflightModalController", () => {
     assert.equal(flagChips[0].getAttribute("aria-pressed"), "true");
     assert.equal(flagChips[0].textContent.startsWith("✓ "), true);
 
-    // Switching surface mode to smooth_plastic reveals the 1-click Enable photos suggestion chip
+    // Scan-photo approval toggles are removed from the modal; photos stay available via MCP.
+    assert.equal(modalEl.byId("pfIncludePhotos"), null);
+    assert.equal(modalEl.byId("pfPhotoCount"), null);
+    assert.equal(modalEl.byId("pfEnablePhotosSuggest"), null);
+    assert.ok(modalEl.byId("pfRequireReview"));
     const surfSel = modalEl.byId("pfSurfaceMode");
-    const suggestChip = modalEl.byId("pfEnablePhotosSuggest");
-    assert.equal(suggestChip.hidden, true);
     surfSel.value = "smooth_plastic";
     surfSel.dispatch("change");
-    assert.equal(suggestChip.hidden, false);
-
-    // Clicking Enable turns on scan photos, enables count select, and hides suggestion chip
-    suggestChip.click();
-    assert.equal(modalEl.byId("pfIncludePhotos").checked, true);
-    assert.equal(modalEl.byId("pfPhotoCount").disabled, false);
-    assert.equal(suggestChip.hidden, true);
 
     // Changing printer triggers onPrinterChange
     const printerSel = modalEl.byId("pfPrinterSelect");

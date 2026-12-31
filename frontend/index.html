@@ -3325,6 +3325,27 @@
     </div>
   </div>
 
+  <!-- Live Agent Part-Flip Request Banner (shown whenever the agent calls request_part_flip) -->
+  <div id="aiFlipRequestBanner" class="ai-rig-banner tone-warn" data-testid="ai-flip-request-banner" role="alert" aria-live="assertive" hidden>
+    <div style="display:flex;align-items:flex-start;gap:11px;flex:1;min-width:240px;">
+      <span style="font-size:20px;line-height:1.1;" aria-hidden="true">🔄</span>
+      <div style="flex:1;min-width:0;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-weight:900;font-size:12.5px;letter-spacing:0.03em;color:#fff;">AGENT REQUESTS PART FLIP</span>
+          <span class="badge b-warn">Action Needed</span>
+        </div>
+        <div id="aiFlipRequestReason" style="font-size:12.5px;color:#fef3c7;margin-top:2px;"></div>
+        <div id="aiFlipRequestOrientation" style="font-size:11.5px;color:#fde68a;margin-top:2px;"></div>
+        <div id="aiFlipRequestFeatures" class="ai-rig-chips" style="margin-top:5px;"></div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button type="button" id="btnAckPartFlipped" class="sm emerald" data-testid="ai-flip-ack-btn">✓ I Flipped the Part</button>
+      <button type="button" id="btnFlipStartPass2" class="sm primary" data-testid="ai-flip-start-pass2-btn">🔄 Scan Flipped Side (Pass 2)</button>
+      <button type="button" id="btnDismissPartFlip" class="sm ghost" data-testid="ai-flip-dismiss-btn">Dismiss</button>
+    </div>
+  </div>
+
   <!-- =================================================================== -->
   <!-- UNIFIED STUDIO WORKSPACE SHELL + PERSISTENT 3D STAGE + AGENT CHAT   -->
   <!-- =================================================================== -->
@@ -3514,6 +3535,7 @@
               <button type="button" data-ap-step="cad" class="on" aria-pressed="true">4 AI CAD</button>
             </div>
             <div id="s1ReadinessHost" class="s1-readiness-host"></div>
+            <div id="s1AutoPrintArmHost" data-testid="s1-auto-print-arm-host" hidden></div>
 
             <div class="s1-ap-row" data-testid="s1-shot-budget">
               <div>
@@ -4645,6 +4667,7 @@
             <div style="display:flex;flex-direction:column;gap:10px;">
               <div id="s4PrintMeta" style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">Ready for slicing &amp; export.</div>
               <button type="button" id="btnS4OpenSlicer" class="emerald" data-testid="s4-open-slicer-btn" style="width:100%;">🖨 Open in Bambu Studio / Slicer</button>
+              <div id="s4PrinterDispatchHost" data-testid="s4-printer-dispatch-host"></div>
               <div class="s4-export-row">
                 <a id="s4ExportStep" class="link-btn sm" download>STEP</a>
                 <a id="s4Export3mf" class="link-btn sm" download>3MF</a>
@@ -4809,7 +4832,7 @@
                 <span>Allow automatic fallback on rate / usage limit</span>
               </label>
               <div class="wip-notice">
-                <b>Privacy &amp; Cost Notice:</b> Automatic fallback is <b>OFF by default</b>. If enabled, a rate-limited job may automatically send your scan renders (and scan photos, if enabled) to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.
+                <b>Privacy &amp; Cost Notice:</b> Automatic fallback is <b>OFF by default</b>. If enabled, a rate-limited job may automatically send your scan renders and photos to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.
               </div>
               <div class="field" style="gap:4px;">
                 <label for="cadFallbackMaxUsd">Maximum auto-fallback spend cap (USD)</label>
@@ -4994,22 +5017,6 @@
               <input type="file" id="fileInputRefPhotos" multiple accept="image/*,.heic,.heif" style="display:none;" />
             </div>
             <div id="cadRefPhotosStatus" style="font-size:11.5px;color:var(--muted);"></div>
-          </div>
-
-          <div class="field" style="gap:6px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <label class="check-pill" style="padding:8px 11px;font-size:12px;flex:1 1 220px;">
-                <input type="checkbox" id="cadIncludeScanPhotos" aria-describedby="cadIncludeScanPhotosHelp" />
-                <span><b>Include Scan Photos (4–16 angles)</b></span>
-              </label>
-              <select id="cadScanPhotoCount" aria-label="Max scan photos to send" style="width:76px;" disabled>
-                <option value="4">4</option>
-                <option value="8" selected>8</option>
-                <option value="12">12</option>
-                <option value="16">16</option>
-              </select>
-            </div>
-            <div id="cadIncludeScanPhotosHelp" style="font-size:11.5px;color:var(--muted);">Optional — sends 4–16 representative photos (front, sides, back across heights) as one contact sheet instead of every photo. The AI can usually do a better job on fine details with photos; leave off to keep workshop photos off cloud AI.</div>
           </div>
 
           <label class="check-pill" style="padding:8px 11px;font-size:12px;">
@@ -5590,7 +5597,9 @@
         <div id="rigDrawerPhoneCol" class="rig-drawer-col"></div>
         <div id="rigDrawerRigCol" class="rig-drawer-col"></div>
       </div>
-      <div id="rigDrawerPrintersHost" class="rig-drawer-host" data-testid="rig-drawer-printers-host" hidden></div>
+      <div id="rigDrawerPrintersHost" class="rig-drawer-host" data-testid="rig-drawer-printers-host" hidden>
+        <div id="rigDrawerPrinterConnHost" data-testid="rig-drawer-printer-conn-host"></div>
+      </div>
       <div id="studioRigDrawerBody" class="studio-drawer-rows"></div>
     </div>
   </aside>

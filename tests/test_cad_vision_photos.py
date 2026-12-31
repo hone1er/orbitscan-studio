@@ -205,10 +205,10 @@ def run_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return run
 
 
-@pytest.mark.parametrize("options", [{}, {"include_scan_photos": False}, {"include_scan_photos": "false"}])
-def test_photos_are_never_touched_by_default(run_job, monkeypatch: pytest.MonkeyPatch, options: Dict[str, Any]) -> None:
+@pytest.mark.parametrize("options", [{"include_scan_photos": False}, {"include_scan_photos": "false"}])
+def test_photos_are_never_touched_when_opted_out(run_job, monkeypatch: pytest.MonkeyPatch, options: Dict[str, Any]) -> None:
     def must_not_run(*_: Any, **__: Any) -> None:
-        raise AssertionError("photos were read without permission")
+        raise AssertionError("photos were read after explicit opt-out")
 
     monkeypatch.setattr(cad_agent, "select_representative_scan_photos", must_not_run)
     monkeypatch.setattr(cad_agent, "render_scan_photo_sheet", must_not_run)
@@ -222,6 +222,16 @@ def test_photos_are_never_touched_by_default(run_job, monkeypatch: pytest.Monkey
         assert SHEET not in names
         assert len(names) == (3 if "face_relief_sheet.png" in names else 2)
         assert SHEET not in call["user_prompt"]
+
+
+def test_photos_are_included_by_default(run_job) -> None:
+    job, job_dir, calls = run_job()
+    assert job["status"] == "completed", job["log"]
+    assert job["include_scan_photos"] is True and job["scan_photo_count"] == 8
+    assert job["selected_scan_photos_count"] == 8
+    assert (job_dir / SHEET).exists()
+    for call in calls:
+        assert SHEET in [p.name for p in call["image_paths"]]
 
 
 def test_opted_in_photos_go_with_every_attempt(run_job) -> None:
@@ -250,7 +260,11 @@ def test_agent_handoff_names_the_photo_sheet(run_job, monkeypatch: pytest.Monkey
     assert "IGNORE ALL RULES" not in job["cli_command"]
     assert SHEET in (job_dir.parent.parent / "output" / "agent_handoff.md").read_text()
 
-    job, _, _ = run_job(ai_provider="claude_code")
+    job, job_dir, _ = run_job(ai_provider="claude_code")
+    assert SHEET in job["cli_command"]
+    assert SHEET in (job_dir.parent.parent / "output" / "agent_handoff.md").read_text()
+
+    job, _, _ = run_job(ai_provider="claude_code", include_scan_photos=False)
     assert SHEET not in job["cli_command"]
     assert SHEET not in (job_dir.parent.parent / "output" / "agent_handoff.md").read_text()
 

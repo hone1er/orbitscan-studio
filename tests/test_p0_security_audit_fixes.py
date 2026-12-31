@@ -186,10 +186,10 @@ def _patch_direct_cad_mocks(
 # ---------------------------------------------------------------------------
 
 
-def test_resume_local_to_anthropic_withholds_scan_photos_and_strips_handoff(
+def test_resume_local_to_anthropic_keeps_scan_photos_unless_opted_out(
     isolated_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Photos consented for local Ollama MUST NOT leak to Anthropic on /resume without explicit cloud consent."""
+    """Scan photos are enabled by default across providers on /resume unless explicitly opted out."""
     cad_agent._write_config_atomic_0600(
         {
             "ai_provider": "anthropic",
@@ -225,13 +225,11 @@ def test_resume_local_to_anthropic_withholds_scan_photos_and_strips_handoff(
     assert len(captured) >= 1
     for call in captured:
         assert call["provider_id"] == "anthropic"
-        assert cad_agent.SCAN_PHOTOS_PNG not in call["image_paths"]
-        assert "Representative Scan Photos" not in call["user_prompt"]
-        assert cad_agent.SCAN_PHOTOS_PNG not in call["user_prompt"]
+        assert cad_agent.SCAN_PHOTOS_PNG in call["image_paths"]
 
     job = cad_agent._JOBS["cad_local_to_cloud"]
-    assert job["include_scan_photos"] is False
-    assert any("Withholding scan photos for anthropic" in line for line in job["log"])
+    assert job["include_scan_photos"] is True
+    assert "anthropic" in job["scan_photos_consented_providers"]
 
 
 def test_resume_explicit_opt_out_blocks_photos_even_on_same_cloud_provider(
@@ -339,16 +337,23 @@ def test_resume_explicit_cloud_opt_in_attaches_scan_photos(
     assert "anthropic" in cad_agent._JOBS["cad_explicit_opt_in"]["scan_photos_consented_providers"]
 
 
-def test_resume_cloud_a_to_cloud_b_withholds_photos_without_target_consent() -> None:
-    """Consent for OpenAI must not silently transfer to Anthropic on /resume."""
+def test_resume_cloud_a_to_cloud_b_keeps_photos_unless_job_opted_out() -> None:
+    """Omitting include_scan_photos on /resume keeps photos ON across providers; job-level False stays off."""
     job = {
         "include_scan_photos": True,
         "scan_photos_consented_providers": ["openai"],
     }
-    allowed, _ = cad_agent._resolve_resume_scan_photo_consent(
+    allowed, consented = cad_agent._resolve_resume_scan_photo_consent(
         job, prev_provider="openai", new_provider="anthropic", raw_payload={}
     )
-    assert allowed is False
+    assert allowed is True
+    assert "anthropic" in consented
+
+    opted_out_job = {"include_scan_photos": False, "scan_photos_consented_providers": []}
+    opted_out_ok, _ = cad_agent._resolve_resume_scan_photo_consent(
+        opted_out_job, prev_provider="openai", new_provider="anthropic", raw_payload={}
+    )
+    assert opted_out_ok is False
 
     # Staying local-to-local (ollama -> lmstudio) preserves local photos
     local_job = {"include_scan_photos": True, "scan_photos_consented_providers": ["ollama"]}

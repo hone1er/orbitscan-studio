@@ -3934,6 +3934,56 @@ def execute_nbv_infill(
     )
 
 
+_FLIP_VALID_NEXT_ACTIONS = frozenset({"closeup_photos", "pass2_scan", "either"})
+
+
+def _clean_flip_str(raw: Any, name: str, *, max_len: int, required: bool = False) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{name} must be a string")
+    cleaned = "".join(ch for ch in raw if ord(ch) >= 32 and ord(ch) != 127).strip()[:max_len]
+    if required and not cleaned:
+        raise ValueError(f"{name} must be a non-empty string")
+    return cleaned
+
+
+def request_part_flip(
+    session_id: str,
+    reason: str,
+    target_orientation: str = "Flip the part upside down (180°) so the occluded underside faces upward",
+    missing_features: Optional[List[str]] = None,
+    next_action: str = "either",
+) -> Dict[str, Any]:
+    """Request that the user physically flip the part over and send an immediate notification."""
+    sid = _validate_active_vision_session_id(session_id)
+    clean_reason = _clean_flip_str(reason, "reason", max_len=500, required=True)
+    clean_orient = _clean_flip_str(target_orientation, "target_orientation", max_len=200) or (
+        "Flip the part upside down (180°) so the occluded underside faces upward"
+    )
+    clean_features: List[str] = []
+    if missing_features is not None:
+        if not isinstance(missing_features, list) or len(missing_features) > 12:
+            raise ValueError("missing_features must be a list of at most 12 strings")
+        for idx, item in enumerate(missing_features):
+            c_item = _clean_flip_str(item, f"missing_features[{idx}]", max_len=120)
+            if c_item:
+                clean_features.append(c_item)
+    clean_next = str(next_action or "either").strip().lower()
+    if clean_next not in _FLIP_VALID_NEXT_ACTIONS:
+        raise ValueError("next_action must be one of: closeup_photos, pass2_scan, either")
+
+    payload: Dict[str, Any] = {
+        "reason": clean_reason,
+        "target_orientation": clean_orient,
+        "missing_features": clean_features,
+        "next_action": clean_next,
+    }
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/active-vision/request-flip",
+        payload=payload,
+    )
+
+
 def overlay_cad_on_closeup(
     cad_mesh_path: str,
     photo_path: str,
@@ -4087,6 +4137,444 @@ def triangulate_photo_feature(
 
 
 # ---------------------------------------------------------------------------
+# 10. On-Demand Scan & Reference Photo Fetch Tools (Always-Available MCP)
+# ---------------------------------------------------------------------------
+_SCAN_PHOTO_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"})
+_SCAN_PHOTO_SOURCES = frozenset({"scan_frames", "reference_photos", "active_closeups"})
+_SCAN_PHOTO_MAX_JSON_BYTES = 16 * 1024 * 1024
+_SCAN_PHOTO_MAX_IMAGE_BYTES = 80 * 1024 * 1024
+
+
+def _reject_symlink_chain_within(base_dir: Path, target: Path, label: str) -> Path:
+    """Resolve `target` strictly inside `base_dir` while rejecting symlinks on target and non-root ancestors."""
+    if base_dir.is_symlink():
+        raise ValueError(f"Refusing symlinked directory for {label}")
+    resolved_base = base_dir.resolve()
+    raw_path = target.expanduser()
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing symlinked {label}: {raw_path.name}")
+    # Check relative parts inside base_dir when target is already under raw base_dir
+    for anc in (raw_path, *raw_path.parents):
+        if anc == base_dir or anc == resolved_base:
+            break
+        if anc.is_absolute() and len(anc.parts) <= 2:
+            break
+        if anc.is_symlink():
+            raise ValueError(f"Refusing symlinked path segment for {label}: {anc.name}")
+    resolved = raw_path.resolve()
+    if not resolved.is_relative_to(resolved_base):
+        raise ValueError(f"Refusing path outside allowed session directory for {label}")
+    return resolved
+
+
+def _resolve_photo_session_dir(session_id: str) -> Tuple[str, Path]:
+    sid = _validate_active_vision_session_id(session_id)
+    scans_dir = _mcp_scans_dir()
+    if scans_dir.is_symlink():
+        raise ValueError("Refusing symlinked scans directory")
+    sdir_raw = scans_dir / sid
+    if sdir_raw.is_symlink():
+        raise ValueError(f"Refusing symlinked session directory: {sid}")
+    sdir = _reject_symlink_chain_within(scans_dir, sdir_raw, "session")
+    if not sdir.is_dir():
+        raise FileNotFoundError(f"Scan session not found: {sid}")
+    return sid, sdir
+
+
+def _load_session_meta_for_photos(sdir: Path) -> Dict[str, Any]:
+    meta_raw = sdir / "session.json"
+    if not meta_raw.exists():
+        return {}
+    meta_path = _reject_symlink_chain_within(sdir, meta_raw, "session.json")
+    if not meta_path.is_file():
+        return {}
+    if meta_path.stat().st_size > _SCAN_PHOTO_MAX_JSON_BYTES:
+        raise ValueError("session.json exceeds maximum allowed size (16 MiB)")
+    loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _angular_diff_deg(a: float, b: float) -> float:
+    return abs(((float(a) - float(b) + 180.0) % 360.0) - 180.0)
+
+
+def _collect_session_photo_catalog(sdir: Path, meta: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """Enumerate scan frames (in capture order), reference photos, and Active Vision close-ups safely."""
+    frames_dir = sdir / "frames"
+    scan_frames: List[Dict[str, Any]] = []
+    meta_frames = meta.get("frames")
+    if isinstance(meta_frames, list) and meta_frames:
+        for idx, rec in enumerate(meta_frames):
+            if not isinstance(rec, dict):
+                continue
+            fname = str(rec.get("filename") or "").strip()
+            if not fname:
+                continue
+            clean_name = Path(fname).name
+            if clean_name != fname:
+                continue
+            fp = frames_dir / clean_name
+            exists = False
+            size_bytes = 0
+            if not frames_dir.is_symlink() and not fp.is_symlink():
+                try:
+                    safe_fp = _reject_symlink_chain_within(sdir, fp, "scan frame")
+                    if safe_fp.is_file():
+                        exists = True
+                        size_bytes = int(safe_fp.stat().st_size)
+                except ValueError:
+                    exists = False
+            rp = rec.get("rig_pose") if isinstance(rec.get("rig_pose"), dict) else {}
+            an = rec.get("analysis") if isinstance(rec.get("analysis"), dict) else {}
+            pose = an.get("pose") if isinstance(an.get("pose"), dict) else {}
+            qual = an.get("quality") if isinstance(an.get("quality"), dict) else {}
+            tt_deg = rp.get("turntable_deg")
+            arm_deg = rp.get("arm_deg")
+            az_deg = pose.get("azimuth_deg") if pose.get("azimuth_deg") is not None else tt_deg
+            el_deg = pose.get("elevation_deg") if pose.get("elevation_deg") is not None else arm_deg
+            scan_frames.append({
+                "source": "scan_frames",
+                "photo_number": len(scan_frames) + 1,
+                "frame_index": idx,
+                "frame_id": str(rec.get("id") or f"f_{idx + 1}"),
+                "filename": clean_name,
+                "scan_pass": 2 if int(rec.get("scan_pass") or 1) == 2 else 1,
+                "ring": rp.get("ring"),
+                "turntable_deg": round(float(tt_deg), 2) if isinstance(tt_deg, (int, float)) else None,
+                "arm_deg": round(float(arm_deg), 2) if isinstance(arm_deg, (int, float)) else None,
+                "azimuth_deg": round(float(az_deg), 2) if isinstance(az_deg, (int, float)) else None,
+                "elevation_deg": round(float(el_deg), 2) if isinstance(el_deg, (int, float)) else None,
+                "verdict": str(an.get("verdict") or "unknown"),
+                "sharpness": round(float(qual["sharpness_global"]), 1) if isinstance(qual.get("sharpness_global"), (int, float)) else None,
+                "markers_locked": int(pose["detected_markers"]) if isinstance(pose.get("detected_markers"), (int, float)) else None,
+                "size_bytes": size_bytes,
+                "exists": exists,
+            })
+    elif frames_dir.is_dir() and not frames_dir.is_symlink():
+        for p in sorted(frames_dir.iterdir(), key=lambda x: x.name):
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in _SCAN_PHOTO_EXTS:
+                continue
+            scan_frames.append({
+                "source": "scan_frames",
+                "photo_number": len(scan_frames) + 1,
+                "frame_index": len(scan_frames),
+                "frame_id": p.stem,
+                "filename": p.name,
+                "scan_pass": 1,
+                "ring": None,
+                "turntable_deg": None,
+                "arm_deg": None,
+                "azimuth_deg": None,
+                "elevation_deg": None,
+                "verdict": "unknown",
+                "sharpness": None,
+                "markers_locked": None,
+                "size_bytes": int(p.stat().st_size),
+                "exists": True,
+            })
+
+    ref_dir = sdir / "reference_photos"
+    reference_photos: List[Dict[str, Any]] = []
+    if ref_dir.is_dir() and not ref_dir.is_symlink():
+        for p in sorted(ref_dir.iterdir(), key=lambda x: x.name):
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in _SCAN_PHOTO_EXTS:
+                continue
+            if p.name.startswith(".") or p.name.endswith("_sheet.png"):
+                continue
+            reference_photos.append({
+                "source": "reference_photos",
+                "photo_number": len(reference_photos) + 1,
+                "frame_index": len(reference_photos),
+                "frame_id": p.stem,
+                "filename": p.name,
+                "size_bytes": int(p.stat().st_size),
+                "exists": True,
+            })
+
+    cu_dir = sdir / "cad_job" / "active_closeups"
+    active_closeups: List[Dict[str, Any]] = []
+    if (sdir / "cad_job").is_dir() and not (sdir / "cad_job").is_symlink() and cu_dir.is_dir() and not cu_dir.is_symlink():
+        for p in sorted(cu_dir.iterdir(), key=lambda x: x.name):
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in _SCAN_PHOTO_EXTS:
+                continue
+            cu_meta: Dict[str, Any] = {}
+            sidecar = cu_dir / f"{p.stem}_meta.json"
+            if sidecar.is_file() and not sidecar.is_symlink() and sidecar.stat().st_size <= _SCAN_PHOTO_MAX_JSON_BYTES:
+                try:
+                    loaded_sc = json.loads(sidecar.read_text(encoding="utf-8"))
+                    if isinstance(loaded_sc, dict):
+                        cu_meta = loaded_sc
+                except Exception:
+                    cu_meta = {}
+            pose_sc = cu_meta.get("pose") if isinstance(cu_meta.get("pose"), dict) else {}
+            optics_sc = cu_meta.get("optics") if isinstance(cu_meta.get("optics"), dict) else {}
+            active_closeups.append({
+                "source": "active_closeups",
+                "photo_number": len(active_closeups) + 1,
+                "frame_index": len(active_closeups),
+                "frame_id": p.stem,
+                "filename": p.name,
+                "target_xyz_mm": cu_meta.get("target_xyz_mm"),
+                "purpose": cu_meta.get("purpose"),
+                "turntable_deg": pose_sc.get("turntable_deg", cu_meta.get("turntable_deg")),
+                "arm_deg": pose_sc.get("arm_deg", cu_meta.get("arm_deg")),
+                "zoom_factor": optics_sc.get("zoom_factor", cu_meta.get("zoom_factor")),
+                "torch": optics_sc.get("torch", cu_meta.get("torch")),
+                "size_bytes": int(p.stat().st_size),
+                "exists": True,
+            })
+
+    return {
+        "scan_frames": scan_frames,
+        "reference_photos": reference_photos,
+        "active_closeups": active_closeups,
+    }
+
+
+def list_scan_photos(
+    session_id: str,
+    source: str = "all",
+    scan_pass: Optional[int] = None,
+    min_elevation_deg: Optional[float] = None,
+    max_elevation_deg: Optional[float] = None,
+    target_azimuth_deg: Optional[float] = None,
+    azimuth_tolerance_deg: float = 30.0,
+    verdict: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """List captured scan photos, uploaded reference photos, and Active Vision close-ups for a session."""
+    sid, sdir = _resolve_photo_session_dir(session_id)
+    src = str(source or "all").strip().lower()
+    if src not in ("all", *_SCAN_PHOTO_SOURCES):
+        raise ValueError("source must be one of: all, scan_frames, reference_photos, active_closeups")
+    if scan_pass is not None and scan_pass not in (1, 2):
+        raise ValueError("scan_pass must be 1 or 2")
+    verdict_norm = str(verdict).strip().lower() if verdict is not None else None
+    if verdict_norm is not None and verdict_norm not in ("pass", "warn", "reject"):
+        raise ValueError("verdict must be one of: pass, warn, reject")
+    lim = max(1, min(500, int(limit)))
+    off = max(0, int(offset))
+    az_tol = max(0.0, min(180.0, float(azimuth_tolerance_deg)))
+
+    meta = _load_session_meta_for_photos(sdir)
+    catalog = _collect_session_photo_catalog(sdir, meta)
+
+    combined: List[Dict[str, Any]] = []
+    keys = list(_SCAN_PHOTO_SOURCES) if src == "all" else [src]
+    for k in keys:
+        for item in catalog[k]:
+            if k == "scan_frames":
+                if scan_pass is not None and item.get("scan_pass") != scan_pass:
+                    continue
+                if verdict_norm is not None and str(item.get("verdict") or "").lower() != verdict_norm:
+                    continue
+                el_val = item.get("elevation_deg")
+                if min_elevation_deg is not None and (el_val is None or float(el_val) < float(min_elevation_deg)):
+                    continue
+                if max_elevation_deg is not None and (el_val is None or float(el_val) > float(max_elevation_deg)):
+                    continue
+                if target_azimuth_deg is not None:
+                    az_val = item.get("azimuth_deg")
+                    if az_val is None or _angular_diff_deg(float(az_val), float(target_azimuth_deg)) > az_tol:
+                        continue
+            combined.append(item)
+
+    sliced = combined[off : off + lim]
+    return {
+        "session_id": sid,
+        "source": src,
+        "total_scan_frames": len(catalog["scan_frames"]),
+        "total_reference_photos": len(catalog["reference_photos"]),
+        "total_active_closeups": len(catalog["active_closeups"]),
+        "total_matched": len(combined),
+        "returned_count": len(sliced),
+        "offset": off,
+        "photos": sliced,
+    }
+
+
+def _open_scan_image_for_export(sdir: Path, source: str, filename: str) -> Tuple[Path, Image.Image]:
+    """Open a session photo safely (preferring converted JPEG/PNG in `recon_input/` for HEIC)."""
+    from PIL import ImageOps
+
+    subdir_map = {
+        "scan_frames": sdir / "frames",
+        "reference_photos": sdir / "reference_photos",
+        "active_closeups": sdir / "cad_job" / "active_closeups",
+    }
+    base_dir = subdir_map[source]
+    orig_path = _reject_symlink_chain_within(sdir, base_dir / filename, source)
+    if not orig_path.is_file():
+        raise FileNotFoundError(f"Photo file not found: {filename}")
+    if orig_path.stat().st_size > _SCAN_PHOTO_MAX_IMAGE_BYTES:
+        raise ValueError(f"Photo file exceeds size limit ({_SCAN_PHOTO_MAX_IMAGE_BYTES // (1024 * 1024)} MB)")
+
+    read_path = orig_path
+    if source == "scan_frames" and orig_path.suffix.lower() in (".heic", ".heif"):
+        recon_in = sdir / "recon_input"
+        if recon_in.is_dir() and not recon_in.is_symlink():
+            stem = orig_path.stem
+            for ext in (".jpg", ".jpeg", ".png"):
+                cand = recon_in / f"{stem}{ext}"
+                if cand.is_file() and not cand.is_symlink():
+                    try:
+                        read_path = _reject_symlink_chain_within(sdir, cand, "recon_input photo")
+                        break
+                    except ValueError:
+                        continue
+        if read_path.suffix.lower() in (".heic", ".heif"):
+            try:
+                import pillow_heif
+
+                pillow_heif.register_heif_opener()
+            except Exception as exc:
+                raise RuntimeError(f"HEIC decoder unavailable for {filename}: {exc}") from exc
+
+    with Image.open(read_path) as im:
+        upright = ImageOps.exif_transpose(im)
+        rgb = upright.convert("RGB")
+        rgb.load()
+    return orig_path, rgb
+
+
+def fetch_scan_photo(
+    session_id: str,
+    source: str = "scan_frames",
+    photo_number: Optional[int] = None,
+    frame_index: Optional[int] = None,
+    frame_id: Optional[str] = None,
+    filename: Optional[str] = None,
+    target_azimuth_deg: Optional[float] = None,
+    target_elevation_deg: Optional[float] = None,
+    scan_pass: Optional[int] = None,
+    max_dim: int = 1600,
+    out_path: Optional[str] = None,
+    include_image_data: bool = True,
+) -> Dict[str, Any]:
+    """Fetch any scan frame, reference photo, or Active Vision close-up as a resized upright JPEG."""
+    import base64 as _b64
+    import io as _io
+    import time as _time
+
+    sid, sdir = _resolve_photo_session_dir(session_id)
+    src = str(source or "scan_frames").strip().lower()
+    if src not in _SCAN_PHOTO_SOURCES:
+        raise ValueError("source must be one of: scan_frames, reference_photos, active_closeups")
+    if scan_pass is not None and scan_pass not in (1, 2):
+        raise ValueError("scan_pass must be 1 or 2")
+    eff_max_dim = max(256, min(3200, int(max_dim)))
+
+    meta = _load_session_meta_for_photos(sdir)
+    catalog = _collect_session_photo_catalog(sdir, meta)
+    items = catalog[src]
+    if not items:
+        raise FileNotFoundError(f"No photos found in '{src}' for session {sid}")
+
+    chosen: Optional[Dict[str, Any]] = None
+    if filename is not None and str(filename).strip():
+        want_name = Path(str(filename).strip()).name
+        if want_name != str(filename).strip():
+            raise ValueError("filename must be a basename without directory separators")
+        chosen = next((it for it in items if it["filename"] == want_name), None)
+        if chosen is None:
+            raise FileNotFoundError(f"Photo filename '{want_name}' not found in '{src}'")
+    elif frame_id is not None and str(frame_id).strip():
+        want_id = str(frame_id).strip()
+        chosen = next((it for it in items if str(it.get("frame_id") or "") == want_id), None)
+        if chosen is None:
+            raise FileNotFoundError(f"Photo frame_id '{want_id}' not found in '{src}'")
+    elif photo_number is not None:
+        num = int(photo_number)
+        if num == -1:
+            chosen = items[-1]
+        elif 1 <= num <= len(items):
+            chosen = items[num - 1]
+        else:
+            raise ValueError(f"photo_number {num} out of range (1..{len(items)}, or -1 for last)")
+    elif frame_index is not None:
+        idx = int(frame_index)
+        if idx == -1:
+            chosen = items[-1]
+        elif 0 <= idx < len(items):
+            chosen = items[idx]
+        else:
+            raise ValueError(f"frame_index {idx} out of range (0..{len(items) - 1}, or -1 for last)")
+    elif target_azimuth_deg is not None or target_elevation_deg is not None:
+        pool = [
+            it for it in items
+            if (scan_pass is None or it.get("scan_pass", 1) == scan_pass) and it.get("exists", True)
+        ]
+        if not pool:
+            raise FileNotFoundError(f"No matching photos available for requested pass in '{src}'")
+
+        def _pose_dist(it: Dict[str, Any]) -> float:
+            d = 0.0
+            if target_azimuth_deg is not None:
+                az = it.get("azimuth_deg")
+                d += _angular_diff_deg(float(az), float(target_azimuth_deg)) if az is not None else 180.0
+            if target_elevation_deg is not None:
+                el = it.get("elevation_deg")
+                d += abs(float(el) - float(target_elevation_deg)) * 1.5 if el is not None else 90.0
+            return d
+
+        chosen = min(pool, key=_pose_dist)
+    else:
+        raise ValueError("Specify photo_number, frame_index, frame_id, filename, or target_azimuth_deg/target_elevation_deg")
+
+    orig_path, rgb = _open_scan_image_for_export(sdir, src, str(chosen["filename"]))
+    orig_w, orig_h = rgb.size
+    if max(orig_w, orig_h) > eff_max_dim:
+        rgb.thumbnail((eff_max_dim, eff_max_dim), Image.Resampling.LANCZOS)
+    out_w, out_h = rgb.size
+
+    buf = _io.BytesIO()
+    # Save upright RGB JPEG without EXIF/GPS metadata
+    rgb.save(buf, format="JPEG", quality=90, optimize=True)
+    jpeg_bytes = buf.getvalue()
+
+    if out_path is not None and str(out_path).strip():
+        dest_raw = Path(str(out_path).strip())
+        if not dest_raw.is_absolute():
+            dest_raw = sdir / dest_raw
+        dest = _reject_symlink_chain_within(sdir, dest_raw, "out_path")
+    else:
+        fetch_dir_raw = sdir / "cad_job" / "fetched_photos"
+        fetch_dir = _reject_symlink_chain_within(sdir, fetch_dir_raw, "fetched_photos")
+        fetch_dir.mkdir(parents=True, exist_ok=True)
+        safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(str(chosen["filename"])).stem).strip("._") or "photo"
+        dest_name = f"{src}_{int(chosen['photo_number']):03d}_{safe_stem}.jpg"
+        dest = _reject_symlink_chain_within(fetch_dir, fetch_dir / dest_name, "fetched photo")
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_name(f".{dest.name}.{os.getpid()}.{_time.monotonic_ns()}.tmp")
+    if tmp_path.is_symlink():
+        raise ValueError("Refusing symlinked temp output path")
+    tmp_path.write_bytes(jpeg_bytes)
+    os.replace(tmp_path, dest)
+
+    result: Dict[str, Any] = {
+        "session_id": sid,
+        "source": src,
+        "photo": {k: v for k, v in chosen.items() if k != "exists"},
+        "orig_filename": orig_path.name,
+        "saved_path": str(dest),
+        "mime_type": "image/jpeg",
+        "width": out_w,
+        "height": out_h,
+        "orig_width": orig_w,
+        "orig_height": orig_h,
+        "size_bytes": len(jpeg_bytes),
+    }
+    if include_image_data:
+        result["_mcp_image_content"] = {
+            "data": _b64.b64encode(jpeg_bytes).decode("ascii"),
+            "mimeType": "image/jpeg",
+        }
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Tool Registry & Multi-Provider Schemas
 # ---------------------------------------------------------------------------
 TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
@@ -4107,9 +4595,12 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "capture_active_closeup": capture_active_closeup,
     "execute_nbv_infill": execute_nbv_infill,
     "overlay_cad_on_closeup": overlay_cad_on_closeup,
+    "request_part_flip": request_part_flip,
     "scan_part_frame": scan_part_frame,
     "project_3d_grid": project_3d_grid,
     "triangulate_photo_feature": triangulate_photo_feature,
+    "list_scan_photos": list_scan_photos,
+    "fetch_scan_photo": fetch_scan_photo,
 }
 
 MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
@@ -4429,6 +4920,40 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "request_part_flip",
+        "description": (
+            "Directly request that the user physically flip the part over on the platter, sending an immediate "
+            "notification (macOS alert, phone push, and Studio banner). Prefer calling this over guessing any "
+            "occluded underside, hollow interior, wall thickness, internal rib/boss/clip, recessed mount, or "
+            "false-floor scan artifact. Check active_vision_status for part_flip_request.status == 'flipped' afterward."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "reason": {"type": "string", "description": "Why the part needs to be flipped (max 500 chars)."},
+                "target_orientation": {
+                    "type": "string",
+                    "default": "Flip the part upside down (180°) so the occluded underside faces upward",
+                    "description": "How the user should reorient the part on the platter.",
+                },
+                "missing_features": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 12,
+                    "description": "Specific occluded features or faces that need to be seen.",
+                },
+                "next_action": {
+                    "type": "string",
+                    "enum": ["closeup_photos", "pass2_scan", "either"],
+                    "default": "either",
+                    "description": "What you intend to do once the user flips the part.",
+                },
+            },
+            "required": ["session_id", "reason"],
+        },
+    },
+    {
         "name": "scan_part_frame",
         "description": "Recover canonical CAD part frame (+Z upright, X=0 bilateral symmetry plane) with optional scan_confidence.json masking.",
         "inputSchema": {
@@ -4478,6 +5003,48 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "canonical_transform_4x4": {"description": "Optional 4x4 matrix or transform dict to map triangulated point into canonical CAD frame."},
             },
             "required": ["observations"],
+        },
+    },
+    {
+        "name": "list_scan_photos",
+        "description": "List all captured scan frames (with 1-based photo_number, pose, pass, verdict), uploaded reference photos, and Active Vision close-ups for a session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan session ID."},
+                "source": {"type": "string", "enum": ["all", "scan_frames", "reference_photos", "active_closeups"], "default": "all"},
+                "scan_pass": {"type": "integer", "enum": [1, 2], "description": "Optional filter by scan pass (1 or 2)."},
+                "min_elevation_deg": {"type": "number"},
+                "max_elevation_deg": {"type": "number"},
+                "target_azimuth_deg": {"type": "number"},
+                "azimuth_tolerance_deg": {"type": "number", "default": 30.0},
+                "verdict": {"type": "string", "enum": ["pass", "warn", "reject"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "fetch_scan_photo",
+        "description": "Fetch any scan frame, reference photo, or Active Vision close-up by 1-based photo_number (1=first, -1=last), frame_index, frame_id, filename, or nearest azimuth/elevation; writes an upright EXIF-stripped JPEG inside the session folder and returns it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan session ID."},
+                "source": {"type": "string", "enum": ["scan_frames", "reference_photos", "active_closeups"], "default": "scan_frames"},
+                "photo_number": {"type": "integer", "description": "1-based photo index (1 = first photo, -1 = last photo)."},
+                "frame_index": {"type": "integer", "description": "0-based frame index alias."},
+                "frame_id": {"type": "string", "description": "Exact frame/photo ID from list_scan_photos."},
+                "filename": {"type": "string", "description": "Exact photo filename (basename only)."},
+                "target_azimuth_deg": {"type": "number", "description": "Pick nearest scan frame to this azimuth angle (deg)."},
+                "target_elevation_deg": {"type": "number", "description": "Pick nearest scan frame to this elevation angle (deg)."},
+                "scan_pass": {"type": "integer", "enum": [1, 2]},
+                "max_dim": {"type": "integer", "minimum": 256, "maximum": 3200, "default": 1600},
+                "out_path": {"type": "string", "description": "Optional output JPEG path strictly inside the session folder."},
+                "include_image_data": {"type": "boolean", "default": True},
+            },
+            "required": ["session_id"],
         },
     },
 ]
@@ -4566,8 +5133,18 @@ def _handle_jsonrpc_message(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             t_args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             try:
                 out = dispatch_tool(t_name, t_args)
+                img_block = out.pop("_mcp_image_content", None) if isinstance(out, dict) else None
+                content_blocks: List[Dict[str, Any]] = [
+                    {"type": "text", "text": json.dumps(out, indent=2)}
+                ]
+                if isinstance(img_block, dict) and img_block.get("data"):
+                    content_blocks.append({
+                        "type": "image",
+                        "data": str(img_block["data"]),
+                        "mimeType": str(img_block.get("mimeType") or "image/jpeg"),
+                    })
                 result = {
-                    "content": [{"type": "text", "text": json.dumps(out, indent=2)}],
+                    "content": content_blocks,
                     "structuredContent": out,
                     "isError": False,
                 }
@@ -4679,6 +5256,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not isinstance(args_dict, dict):
                 raise ValueError("--args must be a JSON object")
             res = dispatch_tool(ns.cli, args_dict)
+            if isinstance(res, dict):
+                res.pop("_mcp_image_content", None)
             print(json.dumps(res, indent=2))
             return 0
         except Exception as exc:

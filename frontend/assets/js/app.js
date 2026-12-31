@@ -97,6 +97,8 @@ import {
   createResumeSwitcher,
 } from "./cad_cards.js";
 
+import { createPrinterConnectController } from "./printer_connect.js";
+
 import {
   CAD_GOAL_HINTS,
   CAD_FEATURE_FLAG_LABELS,
@@ -220,6 +222,7 @@ import {
     let lastRigSnapshot = null;
     let lastRigCalibration = null;
     let rigCalWizardRef = null;
+    let printerConnectRef = null;
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
     let lastLiveMeshSid = null; // sequence numbers start again in every project
@@ -2669,6 +2672,9 @@ import {
       currentSession = s;
       pinManagerRef?.setSession(s.id);
       agentChatRef?.setSession(s.id);
+      if (switchedSession) {
+        void printerConnectRef?.refreshDispatchStatus?.();
+      }
       if (s.id !== lastLiveMeshSid) { lastLiveMeshSid = s.id; lastLiveMeshSeq = 0; }
 
       document.getElementById("activeSessionTitle").textContent = s.name;
@@ -2981,15 +2987,13 @@ import {
 
     function getCurrentBriefSnapshot() {
       const matEl = document.getElementById("cadMaterial");
-      const incEl = document.getElementById("cadIncludeScanPhotos");
-      const cntEl = document.getElementById("cadScanPhotoCount");
       const revEl = document.getElementById("cadRequireReview");
       const flags = Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f));
       return {
         material: matEl?.value || studioDefaults.default_material,
         goal: cadContextGoal || studioDefaults.default_cad_goal,
-        includeScanPhotos: Boolean(incEl?.checked),
-        scanPhotoCount: Number(cntEl?.value || studioDefaults.default_cad_scan_photo_count || 8),
+        includeScanPhotos: true,
+        scanPhotoCount: Number(studioDefaults.default_cad_scan_photo_count || 8),
         requireReview: revEl ? Boolean(revEl.checked) : studioDefaults.require_independent_review,
         surfaceMode: activeSurfaceMode || studioDefaults.default_surface_mode,
         captureProfile: activeCaptureProfile || studioDefaults.default_capture_profile,
@@ -3009,11 +3013,6 @@ import {
       if (matEl) matEl.value = defs.default_material;
       const revEl = document.getElementById("cadRequireReview");
       if (revEl) revEl.checked = Boolean(defs.require_independent_review);
-      const incEl = document.getElementById("cadIncludeScanPhotos");
-      if (incEl) incEl.checked = Boolean(defs.default_cad_include_scan_photos);
-      const cntEl = document.getElementById("cadScanPhotoCount");
-      if (cntEl) cntEl.value = String(defs.default_cad_scan_photo_count);
-      if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
 
       activeSurfaceMode = defs.default_surface_mode;
       activeCaptureProfile = defs.default_capture_profile;
@@ -3063,20 +3062,6 @@ import {
         if (typeof setCadRebuildGoal === "function") {
           setCadRebuildGoal(goalVal, { markDirty: false });
         }
-
-        const incPhotos = typeof ap.cad_include_scan_photos === "boolean"
-          ? ap.cad_include_scan_photos
-          : defs.default_cad_include_scan_photos;
-        const incEl = document.getElementById("cadIncludeScanPhotos");
-        if (incEl) incEl.checked = incPhotos;
-
-        const rawCount = Number(ap.cad_scan_photo_count);
-        const countVal = Number.isFinite(rawCount)
-          ? Math.max(4, Math.min(16, Math.round(rawCount)))
-          : defs.default_cad_scan_photo_count;
-        const cntEl = document.getElementById("cadScanPhotoCount");
-        if (cntEl) cntEl.value = String(countVal);
-        if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
 
         const reqRev = typeof ap.cad_require_review === "boolean"
           ? ap.cad_require_review
@@ -3178,15 +3163,6 @@ import {
           });
         }
       }
-      const incEl = document.getElementById("cadIncludeScanPhotos");
-      if (incEl && typeof brief.includeScanPhotos === "boolean") {
-        incEl.checked = brief.includeScanPhotos;
-      }
-      const cntEl = document.getElementById("cadScanPhotoCount");
-      if (cntEl && Number.isFinite(Number(brief.scanPhotoCount))) {
-        cntEl.value = String(Math.max(4, Math.min(16, Math.round(Number(brief.scanPhotoCount)))));
-      }
-      if (typeof syncScanPhotoCount === "function") syncScanPhotoCount();
       const revEl = document.getElementById("cadRequireReview");
       if (revEl && typeof brief.requireReview === "boolean") {
         revEl.checked = brief.requireReview;
@@ -3253,8 +3229,8 @@ import {
         purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
         notes: projectNotesValue().trim(),
         featureFlags: Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f)),
-        includeScanPhotos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
-        scanPhotoCount: Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8),
+        includeScanPhotos: true,
+        scanPhotoCount: Number(studioDefaults.default_cad_scan_photo_count || 8),
         requireReview: Boolean(document.getElementById("cadRequireReview")?.checked ?? studioDefaults.require_independent_review),
         provider: providerId,
         model: modelId,
@@ -3551,7 +3527,7 @@ import {
       const patch = extraPatch && typeof extraPatch === "object" ? extraPatch : {};
       const ctxRes = typeof collectCadContext === "function" ? collectCadContext() : { ok: true, cadContext: undefined };
       const existingAp = currentSession.auto_pipeline || {};
-      const scanPhotoCountRaw = Number(document.getElementById("cadScanPhotoCount")?.value || studioDefaults.default_cad_scan_photo_count || 8);
+      const scanPhotoCountRaw = Number(existingAp.cad_scan_photo_count || studioDefaults.default_cad_scan_photo_count || 8);
       const scanPhotoCount = Math.max(4, Math.min(16, Math.round(Number.isFinite(scanPhotoCountRaw) ? scanPhotoCountRaw : 8)));
       const cadContextVal = patch.cad_context !== undefined
         ? patch.cad_context
@@ -3580,7 +3556,7 @@ import {
           cad_goal: patch.cad_goal || cadContextGoal || studioDefaults.default_cad_goal,
           cad_include_scan_photos: patch.cad_include_scan_photos !== undefined
             ? Boolean(patch.cad_include_scan_photos)
-            : Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
+            : true,
           cad_scan_photo_count: patch.cad_scan_photo_count !== undefined
             ? Math.max(4, Math.min(16, Math.round(Number(patch.cad_scan_photo_count) || 8)))
             : scanPhotoCount,
@@ -3651,11 +3627,37 @@ import {
 
     let dismissedFlipRecKey = null;
 
+    function renderAiFlipRequestBanner(req) {
+      const banner = document.getElementById("aiFlipRequestBanner");
+      if (!banner) return;
+      const show = Boolean(req && typeof req === "object" && req.status === "pending");
+      banner.hidden = !show;
+      if (!show) return;
+      const reasonEl = document.getElementById("aiFlipRequestReason");
+      const orientEl = document.getElementById("aiFlipRequestOrientation");
+      const featsEl = document.getElementById("aiFlipRequestFeatures");
+      if (reasonEl) reasonEl.textContent = String(req.reason || "Please flip the part over so the agent can verify occluded features.");
+      if (orientEl) orientEl.textContent = req.target_orientation ? `Suggested orientation: ${String(req.target_orientation)}` : "";
+      if (featsEl) {
+        const chips = (Array.isArray(req.missing_features) ? req.missing_features : [])
+          .filter((f) => typeof f === "string" && f.trim())
+          .slice(0, 12)
+          .map((label) => {
+            const sp = document.createElement("span");
+            sp.className = "ai-rig-chip";
+            sp.textContent = label;
+            return sp;
+          });
+        featsEl.replaceChildren(...chips);
+      }
+    }
+
     function renderFlipWorkflowUI(s) {
       const recBanner = document.getElementById("flipRecommendBanner");
       const activeBanner = document.getElementById("flipPassActiveBanner");
       const metFlipBtn = document.getElementById("btnMetrologyFlipScan");
       const stepFlipBtn = document.getElementById("btnSameProjectFlipScan");
+      renderAiFlipRequestBanner(s?.part_flip_request || null);
       if (!s) {
         if (recBanner) recBanner.hidden = true;
         if (activeBanner) activeBanner.hidden = true;
@@ -4973,8 +4975,11 @@ import {
               })
               .catch(() => {});
           }
+        } else if (msg.type === "printer_dispatch_updated") {
+          printerConnectRef?.handleDispatchEvent?.(msg.dispatch);
         } else if (msg.type === "session_updated") {
           await refreshProject();
+          void printerConnectRef?.refreshDispatchStatus?.();
         } else if (msg.type === "project_opened") {
           // Opened on the phone or in another Studio window: every screen shows the same project
           if (openingHere) return;
@@ -5055,6 +5060,24 @@ import {
           if (currentSession?.id === avSid) {
             fetchActiveVisionStatus(avSid);
             renderAutopilotUI(currentSession);
+          }
+        } else if (msg.type === "part_flip_requested" && msg.flip_request) {
+          const flipSid = msg.session_id || sid;
+          if (currentSession?.id === flipSid) {
+            currentSession.part_flip_request = msg.flip_request;
+            renderAiFlipRequestBanner(msg.flip_request);
+          }
+          showToast(
+            "Agent requested part flip",
+            String(msg.flip_request.reason || "Please flip the part over on the platter."),
+            "warn",
+            10000
+          );
+        } else if (msg.type === "part_flip_updated" && msg.flip_request) {
+          const flipSid = msg.session_id || sid;
+          if (currentSession?.id === flipSid) {
+            currentSession.part_flip_request = msg.flip_request;
+            renderAiFlipRequestBanner(msg.flip_request);
           }
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
@@ -5151,8 +5174,7 @@ import {
       ["cadPartName", "cadNotes", "cadMeasurementMm"].forEach(id => { document.getElementById(id).value = ""; });
       if (typeof setProjectNotes === "function") setProjectNotes("");
       document.getElementById("cadConfirmScale1to1").checked = false;
-      document.getElementById("cadIncludeScanPhotos").checked = false; // photos are agreed to per project
-      syncScanPhotoCount();
+      renderAiFlipRequestBanner(null);
       if (!preserveCadContext && typeof resetCadContextForm === "function") {
         resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
       }
@@ -6627,6 +6649,52 @@ import {
         "ok",
       );
     }
+
+    async function acknowledgePartFlip(status, userNote = "") {
+      if (!currentSession?.id) return false;
+      const sid = currentSession.id;
+      try {
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/flip-ack`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status, user_note: userNote }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          showToast("Flip confirmation failed", err.detail || res.statusText, "error");
+          return false;
+        }
+        const out = await res.json();
+        if (currentSession?.id === sid && out.flip_request) {
+          currentSession.part_flip_request = out.flip_request;
+          renderAiFlipRequestBanner(out.flip_request);
+        }
+        return true;
+      } catch (err) {
+        showToast("Flip confirmation failed", String(err?.message || err), "error");
+        return false;
+      }
+    }
+
+    document.getElementById("btnAckPartFlipped")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Confirming…", async () => {
+        if (await acknowledgePartFlip("flipped")) {
+          showToast("Flip confirmed", "Marked part as flipped — agent can now inspect the other side.", "ok");
+        }
+      })
+    );
+    document.getElementById("btnDismissPartFlip")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Dismissing…", async () => {
+        await acknowledgePartFlip("dismissed");
+      })
+    );
+    document.getElementById("btnFlipStartPass2")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Starting Side 2…", async () => {
+        await acknowledgePartFlip("flipped");
+        studioShellRef?.setStage?.(1);
+        await startSameProjectFlipPass({ resetPass2: false });
+      })
+    );
 
     document.getElementById("btnStartFlipFromBanner")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Starting Side 2…", () => startSameProjectFlipPass({ resetPass2: false }))
@@ -14341,15 +14409,6 @@ import {
       updateCadContextBadge();
     })();
 
-    function syncScanPhotoCount() {
-      document.getElementById("cadScanPhotoCount").disabled = !document.getElementById("cadIncludeScanPhotos").checked;
-    }
-    document.getElementById("cadIncludeScanPhotos").addEventListener("change", () => {
-      syncScanPhotoCount();
-      if (typeof onCadBriefFormChanged === "function") onCadBriefFormChanged();
-    });
-    syncScanPhotoCount();
-
     const CAD_DEFAULT_NOTES_LABEL = "Brief Notes (Optional)";
     const CAD_DEFAULT_NOTES_PLACEHOLDER = "Optional — leave blank and AI decides cleanly without over-asking (e.g. M5 mounting holes, reinforce broken tab)…";
     const CAD_CONTINUE_NOTES_LABEL = "Follow-Up Refinement Instructions";
@@ -14545,8 +14604,8 @@ import {
         const continuePayload = {
           instructions,
           cad_context: ctxResult.cadContext,
-          include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
-          scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
+          include_scan_photos: true,
+          scan_photo_count: Number(typeof studioDefaults !== "undefined" ? (studioDefaults?.default_cad_scan_photo_count || 8) : 8),
           max_attempts: maxAttempts,
           ...(outScaleFactor && Math.abs(outScaleFactor - 1.0) > 1e-4 ? { output_scale: outScaleFactor } : {}),
         };
@@ -14593,8 +14652,8 @@ import {
         ai_provider: document.getElementById("cadAiProvider").value,
         model: document.getElementById("cadAiModel").value.trim() || undefined,
         require_review: Boolean(document.getElementById("cadRequireReview")?.checked ?? true),
-        include_scan_photos: Boolean(document.getElementById("cadIncludeScanPhotos")?.checked),
-        scan_photo_count: Number(document.getElementById("cadScanPhotoCount")?.value || 8),
+        include_scan_photos: true,
+        scan_photo_count: Number(typeof studioDefaults !== "undefined" ? (studioDefaults?.default_cad_scan_photo_count || 8) : 8),
         max_attempts: maxAttempts,
         cad_context: ctxResult.cadContext,
       };
@@ -15201,7 +15260,7 @@ import {
       saveWorkflowPreferences({ require_independent_review: val });
       onCadBriefFormChanged();
     });
-    ["cadMaterial", "cadScanPhotoCount", "cadConfirmScale1to1"].forEach((id) => {
+    ["cadMaterial", "cadConfirmScale1to1"].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", () => onCadBriefFormChanged());
     });
     document.getElementById("cadNotes")?.addEventListener("input", () => onCadBriefFormChanged());
@@ -15284,6 +15343,7 @@ import {
 
       await openCurrentOrLatestProject();
       await Promise.all([fetchPrinters(), fetchReconPresets(), fetchCadAgentStatus(), fetchExtensions().then(() => fetchPipelines()), fetchNotificationsConfig(), fetchRigStatusOnce()]);
+      void printerConnectRef?.refreshConnections?.().then(() => printerConnectRef?.refreshDispatchStatus?.());
       connectRigEventsSSE();
 
       syncBrowserNotificationControls();
@@ -16687,6 +16747,16 @@ import {
       },
     });
     studioShellRef.init();
+    printerConnectRef = createPrinterConnectController({
+      drawerHostEl: document.getElementById("rigDrawerPrinterConnHost"),
+      stage3HostEl: document.getElementById("s4PrinterDispatchHost"),
+      stage1ArmHostEl: document.getElementById("s1AutoPrintArmHost"),
+      apiFetch: (url, opts) => fetch(url, opts),
+      showToastFn: showToast,
+      getCurrentSessionId: () => currentSession?.id || "",
+      getActivePrinterProfileId: () => activePrinterId || defaultPrinterId || "bambu_h2d_h2c",
+      onOpenPrintersDrawer: () => studioShellRef?.setRigDrawerOpen?.(true, "printers"),
+    });
     // Expose safe non-PII diagnostic handle for browser verification tests
     window.__orbitscanStudio = {
       shell: studioShellRef,
@@ -16695,6 +16765,7 @@ import {
       scanViewport,
       cadViewport,
       rigCalWizard: rigCalWizardRef,
+      printerConnect: printerConnectRef,
       syncState: (patch) => studioShellRef.updateState(patch),
     };
 

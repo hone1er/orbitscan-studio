@@ -760,16 +760,28 @@ async def test_handle_usage_limit_or_auto_fallback_end_to_end_consent_and_cap1(
     assert resumed_calls[0]["ai_provider"] == "openai"
     assert resumed_calls[0]["model"] == "gpt-4o"
     assert resumed_calls[0]["api_key"] == "dummy-oai-key-02"
-    # Fresh per-target scan photo consent denied unconsented openai
-    assert resumed_calls[0]["include_scan_photos"] is False
-    assert job["include_scan_photos"] is False
+    # Scan photos stay enabled across allowlisted fallback providers when job had them on
+    assert resumed_calls[0]["include_scan_photos"] is True
+    assert job["include_scan_photos"] is True
+    assert "openai" in job["scan_photos_consented_providers"]
 
-    # Scan photos section stripped from agent_handoff.md
+    # Scan photos section remains intact in agent_handoff.md
     updated_md = handoff_md.read_text(encoding="utf-8")
-    assert "Representative Scan Photos (Opt-In)" not in updated_md
-    assert "scan_photos_sheet.png" not in updated_md
+    assert "Representative Scan Photos (Opt-In)" in updated_md
     assert "## Part Spec" in updated_md
     assert "## Next Steps" in updated_md
+
+    # An explicitly opted-out job stays False across fallback
+    opted_out_target, opted_out_reason = providers.select_auto_fallback_target(
+        {**job, "auto_fallback_attempts": 0, "include_scan_photos": False},
+        cfg,
+        source_provider="anthropic",
+        source_model="claude-sonnet-5-6",
+        cad_adapter="openscad",
+        cad_settings={},
+    )
+    assert opted_out_reason == "ok" and opted_out_target is not None
+    assert opted_out_target["include_scan_photos"] is False
 
     # History recorded & secret-free; second usage limit paused cleanly in usage_limit_paused
     assert job["auto_fallback_attempts"] == 1

@@ -35,12 +35,13 @@ EXPECTED_EXISTING_12_TOOLS = (
     "submit_cad_result",
 )
 
-EXPECTED_ACTIVE_VISION_5_TOOLS = (
+EXPECTED_ACTIVE_VISION_6_TOOLS = (
     "active_vision_status",
     "plan_nbv_views",
     "capture_active_closeup",
     "execute_nbv_infill",
     "overlay_cad_on_closeup",
+    "request_part_flip",
 )
 
 
@@ -48,6 +49,11 @@ EXPECTED_IW4_3_TOOLS = (
     "scan_part_frame",
     "project_3d_grid",
     "triangulate_photo_feature",
+)
+
+EXPECTED_PHOTO_2_TOOLS = (
+    "list_scan_photos",
+    "fetch_scan_photo",
 )
 
 
@@ -76,27 +82,32 @@ def _make_dummy_stl(path: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_tool_functions_and_mcp_spec_exact_parity_17_tools() -> None:
-    expected_all = list(EXPECTED_EXISTING_12_TOOLS) + list(EXPECTED_ACTIVE_VISION_5_TOOLS) + list(EXPECTED_IW4_3_TOOLS)
+def test_tool_functions_and_mcp_spec_exact_parity_23_tools() -> None:
+    expected_all = (
+        list(EXPECTED_EXISTING_12_TOOLS)
+        + list(EXPECTED_ACTIVE_VISION_6_TOOLS)
+        + list(EXPECTED_IW4_3_TOOLS)
+        + list(EXPECTED_PHOTO_2_TOOLS)
+    )
     fn_names = list(mcp_mesh_tools.TOOL_FUNCTIONS.keys())
     spec_names = [item["name"] for item in mcp_mesh_tools.MCP_TOOLS_SPEC]
 
-    assert len(fn_names) == 20
-    assert len(spec_names) == 20
+    assert len(fn_names) == 23
+    assert len(spec_names) == 23
     assert fn_names == expected_all
     assert spec_names == expected_all
 
-    # None of the 5 Active Vision tools may accept URLs or tokens as MCP arguments
+    # None of the 6 Active Vision tools may accept URLs or tokens as MCP arguments
     spec_by_name = {item["name"]: item for item in mcp_mesh_tools.MCP_TOOLS_SPEC}
     forbidden_arg_names = {"url", "base_url", "studio_url", "token", "api_token", "headers"}
-    for name in EXPECTED_ACTIVE_VISION_5_TOOLS:
+    for name in EXPECTED_ACTIVE_VISION_6_TOOLS:
         props = set((spec_by_name[name].get("inputSchema") or {}).get("properties", {}).keys())
         assert props.isdisjoint(forbidden_arg_names), f"{name} exposed forbidden arg(s): {props & forbidden_arg_names}"
 
     # Schema export stays valid for all 4 formats
     for fmt in ("mcp", "openai", "anthropic", "gemini"):
         exported = mcp_mesh_tools.export_tool_schemas(fmt)
-        assert len(exported) == 20
+        assert len(exported) == 23
 
 
 # ---------------------------------------------------------------------------
@@ -1031,5 +1042,112 @@ def test_request_changes_prompt_embeds_active_vision_when_armed(
     )
     unarmed_prompt = (job_dir / "change_request_2.md").read_text(encoding="utf-8")
     assert "ACTIVE VISION RIG CONTROL" not in unarmed_prompt
+    assert "PART FLIP REQUEST (PREFER FLIPPING OVER GUESSING)" in unarmed_prompt
     assert "IS allowed to use OrbitScan MCP" in unarmed_prompt
     assert "encouraged" in unarmed_prompt.lower()
+
+
+def test_request_part_flip_mcp_validation_and_http_notification_flow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from backend import active_vision_routes, notifier, server
+
+    # 1. MCP validation rejects bad inputs before network call
+    with pytest.raises(ValueError):
+        mcp_mesh_tools.request_part_flip("../escape", reason="Need flip")
+    with pytest.raises(ValueError):
+        mcp_mesh_tools.request_part_flip("scan_flip_1", reason="   ")
+    with pytest.raises(ValueError):
+        mcp_mesh_tools.request_part_flip("scan_flip_1", reason="Need flip", next_action="bogus")
+
+    captured_req: Dict[str, Any] = {}
+
+    def _fake_http(method: str, path: str, payload: Dict[str, Any] | None = None, **_kw: Any) -> Dict[str, Any]:
+        captured_req.update({"method": method, "path": path, "payload": payload})
+        return {"ok": True}
+
+    monkeypatch.setattr(mcp_mesh_tools, "_active_vision_http_request", _fake_http)
+    res_mcp = mcp_mesh_tools.request_part_flip(
+        "scan_flip_1",
+        reason="Need underside view\x00",
+        target_orientation="Flip 180 deg",
+        missing_features=["internal ribs", "wall thickness"],
+        next_action="pass2_scan",
+    )
+    assert res_mcp == {"ok": True}
+    assert captured_req == {
+        "method": "POST",
+        "path": "/api/sessions/scan_flip_1/active-vision/request-flip",
+        "payload": {
+            "reason": "Need underside view",
+            "target_orientation": "Flip 180 deg",
+            "missing_features": ["internal ribs", "wall thickness"],
+            "next_action": "pass2_scan",
+        },
+    }
+
+    # 2. Backend endpoints persist flip request, notify user even when rig unarmed, and ack flipped/dismissed
+    scans_dir = tmp_path / "scans"
+    sid = "scan_flip_api"
+    sdir = scans_dir / sid
+    sdir.mkdir(parents=True)
+    (sdir / "session.json").write_text(
+        json.dumps({"id": sid, "name": "Housing Cover", "frames": [], "active_vision_armed": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.delenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", raising=False)
+
+    notified: List[Dict[str, Any]] = []
+
+    async def _fake_notify(event_type: str, session_id: str, title: str, body: str, **kwargs: Any) -> Dict[str, Any]:
+        notified.append({"event_type": event_type, "session_id": session_id, "title": title, "body": body, **kwargs})
+        return {"ok": True, "channels": ["macos"]}
+
+    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+    assert notifier.EVENT_TOGGLE_KEY["part_flip_requested"] == "notify_need_help"
+    assert active_vision_routes.router is not None
+
+    with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+        r_bad = client.post(f"/api/sessions/{sid}/active-vision/request-flip", json={"reason": "   "})
+        assert r_bad.status_code == 400
+
+        r_ok = client.post(
+            f"/api/sessions/{sid}/active-vision/request-flip",
+            json={
+                "reason": "Underside cavities are hidden on platter",
+                "missing_features": ["bottom bosses", "rib thickness"],
+                "next_action": "closeup_photos",
+            },
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        body = r_ok.json()
+        assert body["ok"] is True
+        assert body["flip_request"]["status"] == "pending"
+        assert body["flip_request"]["missing_features"] == ["bottom bosses", "rib thickness"]
+        assert len(notified) == 1
+        assert notified[0]["event_type"] == "part_flip_requested"
+        assert "Housing Cover" in notified[0]["title"]
+
+        st = client.get(f"/api/sessions/{sid}/active-vision/status")
+        assert st.status_code == 200
+        assert st.json()["part_flip_request"]["status"] == "pending"
+
+        r_ack = client.post(
+            f"/api/sessions/{sid}/active-vision/flip-ack",
+            json={"status": "flipped", "user_note": "Turned upside down"},
+        )
+        assert r_ack.status_code == 200, r_ack.text
+        assert r_ack.json()["flip_request"]["status"] == "flipped"
+        assert r_ack.json()["flip_request"]["user_note"] == "Turned upside down"
+
+        st2 = client.get(f"/api/sessions/{sid}/active-vision/status")
+        assert st2.json()["part_flip_request"]["status"] == "flipped"
+
+        r_dis = client.post(f"/api/sessions/{sid}/active-vision/flip-ack", json={"status": "dismissed"})
+        assert r_dis.status_code == 200
+        assert r_dis.json()["flip_request"]["status"] == "dismissed"

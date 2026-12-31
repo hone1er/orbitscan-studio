@@ -20,7 +20,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_material: "PETG",
   default_cad_goal: "exact_replica",
   default_cad_feature_flags: Object.freeze([]),
-  default_cad_include_scan_photos: false,
+  default_cad_include_scan_photos: true,
   default_cad_scan_photo_count: 8,
   default_surface_mode: "standard",
   default_capture_profile: "standard_rear_1x",
@@ -142,7 +142,10 @@ export function normalizeStudioDefaults(raw) {
       ? goal
       : DEFAULT_STUDIO_PREFS.default_cad_goal,
     default_cad_feature_flags: normalizeFlagList(src.default_cad_feature_flags),
-    default_cad_include_scan_photos: Boolean(src.default_cad_include_scan_photos),
+    default_cad_include_scan_photos:
+      src.default_cad_include_scan_photos === undefined
+        ? DEFAULT_STUDIO_PREFS.default_cad_include_scan_photos
+        : Boolean(src.default_cad_include_scan_photos),
     default_cad_scan_photo_count: clampPhotoCount(src.default_cad_scan_photo_count),
     default_surface_mode: VALID_SURFACE_MODES.has(surfaceMode)
       ? surfaceMode
@@ -260,8 +263,6 @@ export function computeAutopilotReadiness(ctx = {}) {
   const providerLabel = compactProviderName(providerId, c.providerLabel);
   const adapterLabel = compactAdapterName(adapterId, c.adapterLabel);
   const aiDisplayLabel = modelId ? `${providerLabel} (${formatModelLabel(modelId)})` : providerLabel;
-  const includeScanPhotos = Boolean(c.includeScanPhotos);
-  const photoCount = clampPhotoCount(c.scanPhotoCount);
   const requireReview = c.requireReview === undefined ? true : Boolean(c.requireReview);
   const purpose = String(c.purpose || "").trim();
   const notes = String(c.notes || "").trim();
@@ -317,14 +318,6 @@ export function computeAutopilotReadiness(ctx = {}) {
       focusField: "model",
     },
     {
-      key: "photos",
-      label: includeScanPhotos ? `Photos: ${photoCount}` : "Photos: Off",
-      cls: includeScanPhotos
-        ? "b-a"
-        : (surfaceMode === "smooth_plastic" ? "b-warn" : "b-muted"),
-      focusField: "photos",
-    },
-    {
       key: "reviewer",
       label: requireReview ? "Reviewer: On" : "Reviewer: Off",
       cls: requireReview ? "b-pass" : "b-muted",
@@ -357,16 +350,6 @@ export function computeAutopilotReadiness(ctx = {}) {
       cls: "b-warn",
       blocking: false,
       focusField: "settings",
-    });
-  }
-
-  if (surfaceMode === "smooth_plastic" && !includeScanPhotos) {
-    warnings.push({
-      key: "smooth_plastic_photos_off",
-      text: "⚠ Scan photos OFF on Smooth Plastic",
-      cls: "b-warn",
-      blocking: false,
-      focusField: "photos",
     });
   }
 
@@ -631,9 +614,7 @@ export function createPreflightModalController({
     const captureProfile = useDefsDirectly
       ? defs.default_capture_profile
       : (VALID_CAPTURE_PROFILES.has(String(live.captureProfile || "")) ? String(live.captureProfile) : defs.default_capture_profile);
-    const includeScanPhotos = useDefsDirectly
-      ? defs.default_cad_include_scan_photos
-      : Boolean(live.includeScanPhotos);
+    const includeScanPhotos = true;
     const scanPhotoCount = useDefsDirectly
       ? defs.default_cad_scan_photo_count
       : clampPhotoCount(live.scanPhotoCount);
@@ -894,19 +875,7 @@ export function createPreflightModalController({
       });
     }
 
-    // Photos toggle & smooth-plastic 1-click Enable chip
-    if (refs.includePhotos) {
-      refs.includePhotos.checked = Boolean(draft.includeScanPhotos);
-    }
-    if (refs.photoCount) {
-      refs.photoCount.disabled = !draft.includeScanPhotos;
-      refs.photoCount.value = String(clampPhotoCount(draft.scanPhotoCount));
-    }
-    if (refs.enablePhotosSuggest) {
-      refs.enablePhotosSuggest.hidden = !(
-        draft.surfaceMode === "smooth_plastic" && !draft.includeScanPhotos
-      );
-    }
+    // Photos are always available to agents via MCP; no approval toggle needed.
 
     // Section 4 AI Model & Execution summary
     const effProvider = String(draft.aiProvider || live.provider || "").trim();
@@ -1420,48 +1389,8 @@ export function createPreflightModalController({
     flagsField.appendChild(flagsGrid);
     sec3.appendChild(flagsField);
 
-    // Compact toggle row: Include Scan Photos + Count + Smooth-plastic Enable chip + Independent Reviewer
+    // Compact toggle row: Independent Reviewer (scan photos are always available via MCP)
     const toggleRow = makeNode(d, "div", "preflight-toggle-row");
-
-    const photoPill = makeNode(d, "label", "check-pill preflight-check-pill");
-    const chkPhotos = makeNode(d, "input");
-    chkPhotos.type = "checkbox";
-    chkPhotos.id = "pfIncludePhotos";
-    chkPhotos.checked = Boolean(draft.includeScanPhotos);
-    chkPhotos.addEventListener("change", () => {
-      draft.includeScanPhotos = Boolean(chkPhotos.checked);
-      syncDynamicSections();
-    });
-    refs.includePhotos = chkPhotos;
-    photoPill.appendChild(chkPhotos);
-    photoPill.appendChild(makeNode(d, "span", "", "Include Scan Photos"));
-
-    const photoCountSel = makeNode(d, "select", "pf-photo-count");
-    photoCountSel.id = "pfPhotoCount";
-    photoCountSel.setAttribute("aria-label", "Scan photo count");
-    PHOTO_COUNT_CHOICES.forEach((cnt) => {
-      const opt = makeNode(d, "option", "", `${cnt} photos`);
-      opt.value = String(cnt);
-      photoCountSel.appendChild(opt);
-    });
-    photoCountSel.value = String(clampPhotoCount(draft.scanPhotoCount));
-    photoCountSel.addEventListener("change", () => {
-      draft.scanPhotoCount = clampPhotoCount(photoCountSel.value);
-      syncDynamicSections();
-    });
-    refs.photoCount = photoCountSel;
-
-    const enableSuggestBtn = makeNode(d, "button", "sm amber preflight-suggest-chip", "Enable");
-    enableSuggestBtn.type = "button";
-    enableSuggestBtn.id = "pfEnablePhotosSuggest";
-    enableSuggestBtn.dataset.testid = "pf-enable-photos-chip";
-    enableSuggestBtn.setAttribute("data-testid", "pf-enable-photos-chip");
-    enableSuggestBtn.title = "Recommended for Smooth / Single-Color Plastic";
-    enableSuggestBtn.addEventListener("click", () => {
-      draft.includeScanPhotos = true;
-      syncDynamicSections();
-    });
-    refs.enablePhotosSuggest = enableSuggestBtn;
 
     const reviewPill = makeNode(d, "label", "check-pill preflight-check-pill");
     const chkReview = makeNode(d, "input");
@@ -1476,9 +1405,6 @@ export function createPreflightModalController({
     reviewPill.appendChild(chkReview);
     reviewPill.appendChild(makeNode(d, "span", "", "Independent Reviewer"));
 
-    toggleRow.appendChild(photoPill);
-    toggleRow.appendChild(photoCountSel);
-    toggleRow.appendChild(enableSuggestBtn);
     toggleRow.appendChild(reviewPill);
     sec3.appendChild(toggleRow);
     body.appendChild(sec3);

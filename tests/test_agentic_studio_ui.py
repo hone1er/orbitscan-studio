@@ -29,6 +29,7 @@ AGENT_CHAT_JS = JS_DIR / "agent_chat_panel.js"
 STUDIO_SHELL_JS = JS_DIR / "studio_shell.js"
 STAGE_VIEW_JS = JS_DIR / "stage_view.js"
 SETUP_PANEL_JS = JS_DIR / "setup_panel.js"
+PRINTER_CONNECT_JS = JS_DIR / "printer_connect.js"
 VIEWPORT3D_JS = JS_DIR / "viewport3d.js"
 
 
@@ -47,7 +48,7 @@ def _run_node_esm(js: str) -> None:
 
 
 def test_new_frontend_modules_spdx_and_zero_innerhtml() -> None:
-    for mod in (PIN_MANAGER_JS, AGENT_CHAT_JS, STUDIO_SHELL_JS, STAGE_VIEW_JS, SETUP_PANEL_JS):
+    for mod in (PIN_MANAGER_JS, AGENT_CHAT_JS, STUDIO_SHELL_JS, STAGE_VIEW_JS, SETUP_PANEL_JS, PRINTER_CONNECT_JS):
         src = mod.read_text(encoding="utf-8")
         assert src.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later"), mod.name
         assert "innerHTML" not in src, f"Forbidden innerHTML in {mod.name}"
@@ -1718,5 +1719,111 @@ def test_discard_current_scan_clears_scan_viewport_and_recovery_card(live_studio
             timeout=10000,
         )
         assert not page.locator('[data-testid="stopped-scan-recovery-card"]').is_visible()
+
+
+def test_printer_connect_drawer_and_stage3_dispatch_confirm_flow(
+    live_studio_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save/mask a LAN printer in Rig & Defaults -> Printers and confirm Stage 3 dispatch & bed-clear prompt."""
+    import backend.printer_bridge as printer_bridge
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(printer_bridge, "SCANS_DIR", scans_dir)
+    sid = _seed_scanned_project(live_studio_url, "Printer Flow Part", with_cad=True)
+
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page, cad=True)
+
+        # Open Rig & Defaults -> Printers & .3mf tab
+        page.click('[data-testid="open-rig-defaults-btn"]')
+        page.click('[data-testid="rig-drawer-tab-printers"]')
+        page.locator('[data-testid="printer-conn-name"]').wait_for(state="visible", timeout=5000)
+
+        page.fill('[data-testid="printer-conn-name"]', "Workshop Moonraker")
+        page.select_option('[data-testid="printer-conn-protocol"]', "moonraker")
+        page.fill('[data-testid="printer-conn-host"]', "192.168.1.50")
+        page.fill('[data-testid="printer-conn-api-key"]', "test-secret-api-key-123")
+        page.click('[data-testid="printer-conn-save-btn"]')
+
+        # Saved row appears and write-only API key is cleared/masked (never echoed into the input value)
+        page.locator('[data-testid="printer-conn-row-workshop-moonraker"], [data-testid^="printer-conn-row-"]').first.wait_for(
+            state="visible", timeout=5000
+        )
+        assert page.locator('[data-testid="printer-conn-api-key"]').input_value() == ""
+        assert "Saved — leave blank to keep" in (
+            page.locator('[data-testid="printer-conn-api-key"]').get_attribute("placeholder") or ""
+        )
+        assert "test-secret-api-key-123" not in page.locator('[data-testid="rig-drawer-printer-conn-host"]').inner_text()
+
+        # Close drawer, open Stage 3 Review & Print, verify printer controls & bed-clear confirm row
+        page.click("#btnCloseStudioRigDrawer")
+        page.click('[data-testid="stage-tab-3"]')
+        host = page.locator('[data-testid="s4-printer-dispatch-host"]')
+        host.wait_for(state="visible", timeout=5000)
+        assert "Workshop Moonraker" in host.inner_text()
+        assert page.locator('[data-testid="s4-bed-clear-arm-chk"]').is_visible()
+        assert page.locator('[data-testid="s4-send-printer-btn"]').is_visible()
+
+        # Toggle per-run Bed Clear arm checkbox -> persists to session dispatch-status
+        page.click('[data-testid="s4-bed-clear-arm-chk"]')
+        page.wait_for_function(
+            "() => Boolean(document.querySelector('[data-testid=\"s4-bed-clear-arm-chk\"]')?.checked)",
+            timeout=5000,
+        )
+        status = _api(live_studio_url, f"/api/sessions/{sid}/printer/dispatch-status")
+        assert status["auto_print_arm"]["armed"] is True
+
+        # Clicking Slice & Print shows inline bed-clear confirmation row before heating
+        page.click('[data-testid="s4-print-printer-btn"]')
+        confirm_row = page.locator('[data-testid="s4-print-confirm-row"]')
+        confirm_row.wait_for(state="visible", timeout=5000)
+        assert "Confirm bed is clear before heating" in confirm_row.inner_text()
+        assert page.locator('[data-testid="s4-confirm-print-btn"]').is_visible()
+
+
+def test_ai_flip_request_banner_and_photo_approval_ui_removed(
+    live_studio_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Photo approval toggles are removed (keeping new-photo budget), and agent flip requests show a live ack banner."""
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    sid = _seed_scanned_project(live_studio_url, "Flip Request Part", with_cad=True)
+
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page, cad=True)
+
+        # Photo-approval UI controls are removed; Active Vision new-photo budget stays
+        for removed_sel in ("#cadIncludeScanPhotos", "#cadScanPhotoCount", "#pfIncludePhotos", "#pfPhotoCount"):
+            assert page.locator(removed_sel).count() == 0, f"{removed_sel} should be removed"
+        assert page.locator("#avShotBudgetInput").count() == 1
+
+        # Trigger part flip request directly via backend endpoint (works even when rig is unarmed)
+        _api(
+            live_studio_url,
+            f"/api/sessions/{sid}/active-vision/request-flip",
+            {
+                "reason": "Underside rib pattern is occluded by the platter.",
+                "target_orientation": "Rotate 180 degrees upside down",
+                "missing_features": ["underside ribs", "recessed boss"],
+                "next_action": "closeup_photos",
+            },
+        )
+        banner = page.locator('[data-testid="ai-flip-request-banner"]')
+        banner.wait_for(state="visible", timeout=5000)
+        txt = banner.inner_text()
+        assert "Underside rib pattern is occluded by the platter." in txt
+        assert "underside ribs" in txt
+        assert "recessed boss" in txt
+
+        # Acknowledge flip -> banner hides and status endpoint reflects flipped
+        page.click('[data-testid="ai-flip-ack-btn"]')
+        banner.wait_for(state="hidden", timeout=5000)
+        st = _api(live_studio_url, f"/api/sessions/{sid}/active-vision/status")
+        assert st["part_flip_request"]["status"] == "flipped"
+
+
 
 

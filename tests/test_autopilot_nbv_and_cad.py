@@ -56,7 +56,7 @@ def test_normalize_auto_pipeline_defaults_and_clamping() -> None:
     assert d["nbv_min_views_threshold"] == 2
     assert d["clean_mesh"] is True
     assert d["auto_cad"] is False
-    assert d["cad_include_scan_photos"] is False
+    assert d["cad_include_scan_photos"] is True
     assert d["cad_require_review"] is True
     assert d["quiet_until_final"] is False
     assert d["scan_recipe"] == "high"
@@ -471,7 +471,7 @@ def test_get_session_normalizes_legacy_auto_pipeline_without_mutating_disk(
     assert ap["nbv_min_views_threshold"] == 2
     assert ap["clean_mesh"] is True
     assert ap["auto_cad"] is False
-    assert ap["cad_include_scan_photos"] is False
+    assert ap["cad_include_scan_photos"] is True
     assert ap["cad_require_review"] is True
     assert ap["quiet_until_final"] is False
     assert ap["scan_recipe"] == "high"

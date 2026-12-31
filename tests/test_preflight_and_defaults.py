@@ -26,7 +26,7 @@ EXPECTED_DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_material": "PETG",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
-    "default_cad_include_scan_photos": False,
+    "default_cad_include_scan_photos": True,
     "default_cad_scan_photo_count": 8,
     "default_surface_mode": "standard",
     "default_capture_profile": "standard_rear_1x",
@@ -67,7 +67,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
                 "flat_base_for_printing",
                 "keep_vents_louvers",
             ],
-            "default_cad_include_scan_photos": True,
+            "default_cad_include_scan_photos": False,
             "default_cad_scan_photo_count": 12,
             "default_surface_mode": "smooth_plastic",
             "default_capture_profile": "two_pass_lidar_macro",
@@ -86,7 +86,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
         assert saved["default_material"] == "PETG-CF"
         assert saved["default_cad_goal"] == "functional_replacement"
         assert saved["default_cad_feature_flags"] == ["keep_vents_louvers", "flat_base_for_printing"]
-        assert saved["default_cad_include_scan_photos"] is True
+        assert saved["default_cad_include_scan_photos"] is False
         assert saved["default_cad_scan_photo_count"] == 12
         assert saved["default_surface_mode"] == "smooth_plastic"
         assert saved["default_capture_profile"] == "two_pass_lidar_macro"
@@ -251,7 +251,7 @@ def test_create_session_inherits_studio_defaults_and_respects_overrides(
                 "default_material": "ASA",
                 "default_cad_goal": "functional_replacement",
                 "default_cad_feature_flags": ["symmetric_lr", "flat_base_for_printing"],
-                "default_cad_include_scan_photos": True,
+                "default_cad_include_scan_photos": False,
                 "default_cad_scan_photo_count": 14,
                 "require_independent_review": False,
                 "default_surface_mode": "smooth_plastic",
@@ -275,7 +275,7 @@ def test_create_session_inherits_studio_defaults_and_respects_overrides(
         assert ap1["ai_nbv_infill"] is True
         assert ap1["material"] == "ASA"
         assert ap1["cad_goal"] == "functional_replacement"
-        assert ap1["cad_include_scan_photos"] is True
+        assert ap1["cad_include_scan_photos"] is False
         assert ap1["cad_scan_photo_count"] == 14
         assert ap1["cad_require_review"] is False
         assert ap1["preflight_confirmed_at"] is None

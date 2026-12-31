@@ -121,6 +121,7 @@ from backend.cad_agent.prompts import (
     _format_active_vision_handoff_section,
     _format_cad_context_note_lines,
     _format_output_scale_section,
+    _format_part_flip_handoff_section,
     _render_handoff_markdown,
     _sanitize_untrusted_prompt_text,
     _strip_scan_photos_handoff_section,
@@ -2713,7 +2714,34 @@ async def _finalize_rebuilt_cad_job(
                 job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
         except Exception:
             pass
+        try:
+            from backend import printer_bridge as _printer_bridge
+
+            dispatch_res = await _printer_bridge.maybe_auto_dispatch_to_printer(
+                scan_id=scan_id,
+                job=job,
+                sdir=sdir,
+                out_dir=out_dir,
+            )
+            if isinstance(dispatch_res, dict):
+                job["printer_dispatch"] = dispatch_res
+                job["log"].append(
+                    f"Printer auto-dispatch ({dispatch_res.get('status')}): {dispatch_res.get('message', '')}"
+                )
+        except Exception as exc:
+            job["log"].append(f"Printer auto-dispatch error: {str(exc)[:160]}")
     else:
+        try:
+            from backend import printer_bridge as _printer_bridge
+
+            await _printer_bridge.maybe_auto_dispatch_to_printer(
+                scan_id=scan_id,
+                job=job,
+                sdir=sdir,
+                out_dir=out_dir,
+            )
+        except Exception:
+            pass
         fail_reason = (
             openscad_verify_msg
             if (cad_adapter == "openscad" and not openscad_verified and openscad_verify_msg)
@@ -3071,7 +3099,7 @@ async def _run_direct_model_revision_job(
     markup_png_path: Optional[Path] = None,
     stashed_stl: Optional[Path] = None,
     cad_context: Optional[Dict[str, Any]] = None,
-    include_scan_photos: bool = False,
+    include_scan_photos: bool = True,
     scan_photo_count: int = 8,
     max_attempts: int = DEFAULT_CAD_REVISION_MAX_ATTEMPTS,
     edit_zones: Optional[list[Dict[str, Any]]] = None,
@@ -3824,7 +3852,7 @@ async def _run_cad_agent_job(
     cad_settings: Dict[str, Any],
     require_review: bool = True,
     scale_confirmed: bool = False,
-    include_scan_photos: bool = False,
+    include_scan_photos: bool = True,
     scan_photo_count: int = 8,
     cad_context: Optional[Dict[str, Any]] = None,
     max_attempts: Optional[int] = None,
@@ -4081,12 +4109,14 @@ async def _run_cad_agent_job(
                 f"launch a fresh independent reviewer subagent (never the builder) given '{job_dir / 'run' / 'review.md'}' and '{job_dir / 'run' / 'review.json'}'. "
                 f"Explicitly state in the reviewer prompt that it IS allowed to use OrbitScan MCP for verification: "
                 f"read-only metrology/QA via './bin/orbitscan-mcp' (MCP 'orbitscan-mesh': inspect_scan_mesh, slice_cross_sections, "
-                f"detect_primitive_features, raycast_surface_profile, compare_cad_to_scan, qa_printability, render_comparison_views) "
+                f"detect_primitive_features, raycast_surface_profile, compare_cad_to_scan, qa_printability, render_comparison_views, "
+                f"list_scan_photos, fetch_scan_photo, request_part_flip) "
                 f"and './bin/meshkit' (MCP 'orbitscan-meshkit': qa_preflight, qa_fit, deviation_audit, photo_reproject, render_sheet, "
                 f"render_compare, scan_primitives, scan_confidence, gcode_audit), plus when Active Vision is armed "
                 f"(check active_vision_status first) active_vision_status, capture_active_closeup (\"purpose\": \"cad_inspect\" ONLY), "
                 f"and overlay_cad_on_closeup (save overlays strictly under work/review_*.png; never call execute_nbv_infill, "
-                f"submit_cad_result, or claim_cad_job; never edit deliverables or spec.json).{review_av_encourage} "
+                f"submit_cad_result, or claim_cad_job; never edit deliverables or spec.json). "
+                f"If occluded underside/interior features look guessed rather than verified, flag them and note that request_part_flip is available to ask the user to flip the part over.{review_av_encourage} "
                 f"Grade design-intent match against calibrated photos (silhouette fit, flat vs curved panels, sharp creases, "
                 f"open bridges vs solid plates, excluding fixture/putty blobs) alongside QA hashes and record "
                 f"'./bin/meshkit review_record {job_dir / 'run' / 'review.json'} --reviewer <name> --verdict pass --findings-json \\'[]\\'' "
@@ -4218,6 +4248,7 @@ async def _run_cad_agent_job(
                 else f"Finish once all deliverables ('{job_dir / 'rebuilt_cad_mm.stl'}', '{job_dir / 'rebuilt_cad_mm.step'}', "
                 f"'{job_dir / 'rebuilt_cad_mm.3mf'}', '{job_dir / 'preview.stl'}') are exported and QA-verified, then print a concise summary.\n"
             )
+            flip_section = _format_part_flip_handoff_section(scan_id)
             av_section = _format_active_vision_handoff_section(
                 scan_id,
                 job_dir,
@@ -4253,6 +4284,7 @@ async def _run_cad_agent_job(
                 f"- Use `Glob`, `Read`, `Edit`, `Write`, `Grep`, or `.venv/bin/python` helper scripts inside '{job_dir / 'work'}' instead of `ls`/`cd`/pipes.\n"
                 f"- {HEAVY_SCRIPT_RULES}\n\n"
                 f"{crib_section}"
+                f"{flip_section}"
                 f"{av_section}"
                 f"Trust Hierarchy (MANDATORY):\n"
                 f"- Photos are primary truth for surface class (flat vs. curved), crease sharpness, topology, and small features (ribs, twin-bar bridges, bosses, recesses).\n"
@@ -4270,6 +4302,7 @@ async def _run_cad_agent_job(
                 f"1. Triage, Primitives, Confidence & Key Views: Read 'scans/{scan_id}/output/agent_handoff.md', 'scans/{scan_id}/output/mesh_analysis.json', '{job_dir / 'mcp.json'}', "
                 f"'{job_dir / 'work' / 'primitive_decomposition.json'}' (when present), '{job_dir / 'work' / 'scan_confidence.json'}' (when present), "
                 f"and the full-res key photos in '{job_dir / 'work' / 'key_photos'}' (when present). "
+                f"To inspect ANY other scan frame (e.g. `photo_number: 1` for the first scan photo, `-1` for the last, Pass 1/2 underside shots, or nearest azimuth/elevation), reference photo, or Active Vision close-up, call `./bin/orbitscan-mcp --cli list_scan_photos --args '{json.dumps({'session_id': scan_id})}'` and `fetch_scan_photo`. "
                 f"{spec_ledger_step} "
                 f"Use targeted `slice_cross_sections` only for specific profiles, hole centers, or step heights — do not blindly slice planar/prismatic zones. "
                 f"{av_step1_note}\n"
@@ -4288,6 +4321,7 @@ async def _run_cad_agent_job(
                 f"Never run `pip install` or system package installers (all runtime dependencies are already installed in `.venv`).\n"
                 f"{finish_rule}"
                 f"You may ask ONE optional upfront caliper-measurement request only when a critical mating dimension is unreadable from the scan; otherwise pick sound engineering defaults without interrupting. "
+                f"Whenever the underside, interior cavity, wall thickness, or recessed mounts are occluded, prefer calling `request_part_flip` on `./bin/orbitscan-mcp` so the user gets notified to flip the part over instead of guessing. "
                 f"In your final summary, explicitly disclose any inferred occluded interior geometry and any failed, waived, or overridden QA gates."
             )
 
@@ -5152,7 +5186,7 @@ async def _run_resumed_cad_agent_job(
     prev_provider: str,
     prev_model: str,
     resume_notes: str = "",
-    include_scan_photos: bool = False,
+    include_scan_photos: bool = True,
 ) -> None:
     """Seamlessly continue a paused/interrupted CAD job in the same `job_dir` using a newly selected model."""
     job = _JOBS[job_id]

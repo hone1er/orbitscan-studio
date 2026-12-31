@@ -3289,6 +3289,173 @@ async def set_default_printer(payload: Dict) -> Dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/printers/connections")
+async def get_printer_connections() -> Dict:
+    """List saved LAN 3D printer connections (secrets redacted) and detected local slicer CLIs."""
+    from backend import printer_bridge
+
+    return await asyncio.to_thread(printer_bridge.list_connections_payload)
+
+
+@app.post("/api/printers/connections")
+async def save_printer_connection(payload: Dict = Body(...)) -> Dict:
+    """Create or update a LAN 3D printer connection with 0600 credential storage and SSRF validation."""
+    from backend import printer_bridge
+
+    try:
+        return await printer_bridge.upsert_connection(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/printers/connections/{conn_id}")
+async def remove_printer_connection(conn_id: str) -> Dict:
+    """Remove a saved LAN 3D printer connection."""
+    from backend import printer_bridge
+
+    try:
+        return await asyncio.to_thread(printer_bridge.delete_connection, conn_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/printers/connections/{conn_id}/test")
+async def test_printer_connection(conn_id: str) -> Dict:
+    """Probe live LAN status (online/idle/temps/progress) for a saved 3D printer connection."""
+    from backend import printer_bridge
+
+    conn = printer_bridge.get_connection_raw(conn_id)
+    if conn is None:
+        raise HTTPException(status_code=404, detail=f"Printer connection '{conn_id}' not found")
+    status = await printer_bridge.probe_printer_status(conn)
+    return {
+        "ok": bool(status.get("connected")),
+        "connection": printer_bridge.sanitize_connection_public(conn),
+        "status": status,
+    }
+
+
+@app.get("/api/sessions/{session_id}/printer/dispatch-status")
+async def get_session_printer_dispatch_status(session_id: str) -> Dict:
+    """Return active printer summary, per-run auto-print arm state, live gate checklist, and last dispatch."""
+    from backend import cad_agent, printer_bridge
+
+    sdir = _session_dir(session_id)
+    data = _load_session(session_id)
+    conn = printer_bridge.get_active_connection_raw()
+    latest_job: Optional[Dict[str, Any]] = None
+    cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
+    if cad_ref and cad_ref.get("job_id"):
+        latest_job = cad_agent._JOBS.get(str(cad_ref["job_id"]))
+    if latest_job is None:
+        matches = [
+            j for j in cad_agent._JOBS.values()
+            if isinstance(j, dict) and str(j.get("scan_id") or "") == session_id
+        ]
+        if matches:
+            latest_job = max(matches, key=lambda j: float(j.get("last_activity_epoch") or 0.0))
+    if latest_job is None and cad_ref:
+        latest_job = {
+            "status": "completed" if cad_ref.get("promoted") else "failed",
+            "promoted": bool(cad_ref.get("promoted")),
+            "review_passed": bool(cad_ref.get("review_passed", True)),
+            "verified_export": bool(cad_ref.get("promoted")),
+            "printability": {
+                "watertight": cad_ref.get("watertight"),
+                "printable": cad_ref.get("printable"),
+                "extents_mm": cad_ref.get("dimensions_mm"),
+                "fits_build_plate": True,
+            },
+            "deviation": cad_ref.get("deviation") or {"grade": cad_ref.get("grade")},
+        }
+    gate_eval = printer_bridge.evaluate_cad_print_gates(data, latest_job, conn, sdir=sdir)
+    return {
+        "session_id": session_id,
+        "connection": printer_bridge.sanitize_connection_public(conn) if conn else None,
+        "auto_print_arm": data.get("auto_print_arm") or {"armed": False},
+        "last_printer_dispatch": data.get("last_printer_dispatch"),
+        "gates": gate_eval["gates"],
+        "all_gates_passed": gate_eval["all_gates_passed"],
+        "auto_print_eligible": gate_eval["auto_print_eligible"],
+        "blocking": gate_eval["blocking"],
+        "base_blocking": gate_eval["base_blocking"],
+        "auto_print_blocking": gate_eval["auto_print_blocking"],
+        "detected_slicers": printer_bridge.detect_slicer_clis(),
+    }
+
+
+@app.post("/api/sessions/{session_id}/printer/arm")
+async def arm_session_auto_print(session_id: str, payload: Dict = Body(...)) -> Dict:
+    """Set or clear the per-run one-shot Bed Clear & Armed latch for automatic printing."""
+    from backend import printer_bridge
+
+    _session_dir(session_id)
+    armed = _parse_strict_bool(payload, "armed", False)
+    conn_id = str(payload.get("connection_id") or "").strip()
+    mode = str(payload.get("mode") or "upload_and_print").strip().lower()
+    if mode not in ("upload_only", "upload_and_print"):
+        raise HTTPException(status_code=400, detail="mode must be 'upload_only' or 'upload_and_print'")
+    conn = printer_bridge.get_active_connection_raw(conn_id or None)
+    if armed and conn is None:
+        raise HTTPException(status_code=400, detail="Connect a 3D printer before arming auto-print.")
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        if armed and conn is not None:
+            arm_state = {
+                "armed": True,
+                "session_id": session_id,
+                "connection_id": str(conn["id"]),
+                "connection_name": str(conn["name"]),
+                "mode": mode,
+                "armed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+        else:
+            arm_state = {"armed": False, "disarmed_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        data["auto_print_arm"] = arm_state
+        _save_session(session_id, data)
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"ok": True, "auto_print_arm": arm_state}
+
+
+@app.post("/api/sessions/{session_id}/printer/dispatch")
+async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Body(default={})) -> Dict:
+    """Manually slice (if available) and upload or print a session model to a connected LAN 3D printer."""
+    from backend import cad_agent, printer_bridge
+
+    sdir = _session_dir(session_id)
+    data = _load_session(session_id)
+    conn_id = str(payload.get("connection_id") or "").strip() or None
+    start_print = _parse_strict_bool(payload, "start_print", False)
+    confirm_bed_clear = _parse_strict_bool(payload, "confirm_bed_clear", False)
+    version = str(payload.get("version") or "best").strip().lower()
+    if version not in ("best", "cad", "scan"):
+        raise HTTPException(status_code=400, detail="version must be 'best', 'cad', or 'scan'")
+    if start_print and not confirm_bed_clear:
+        raise HTTPException(status_code=400, detail="confirm_bed_clear must be true before starting a print.")
+
+    latest_job: Optional[Dict[str, Any]] = None
+    cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
+    if cad_ref and cad_ref.get("job_id"):
+        latest_job = cad_agent._JOBS.get(str(cad_ref["job_id"]))
+
+    try:
+        res = await printer_bridge.dispatch_session_to_printer(
+            session_id,
+            sdir,
+            data,
+            conn_id=conn_id,
+            job=latest_job,
+            start_print=start_print,
+            auto_triggered=False,
+            confirm_bed_clear=confirm_bed_clear,
+            version=version,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await hub.broadcast(session_id, {"type": "printer_dispatch_updated", "dispatch": res})
+    return res
+
+
 @app.post("/api/printers/check-fit")
 async def check_printer_fit(payload: Dict) -> Dict:
     """Evaluate exact 3D flat (0°/90°) and rotated XY diagonal print-bed fit for a scanned part."""
@@ -4008,7 +4175,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "nbv_min_views_threshold": _clamp_int(raw.get("nbv_min_views_threshold"), 2, 1, 20),
         "clean_mesh": raw.get("clean_mesh") is not False,
         "auto_cad": raw.get("auto_cad") is True,
-        "cad_include_scan_photos": raw.get("cad_include_scan_photos") is True,
+        "cad_include_scan_photos": raw.get("cad_include_scan_photos") is not False,
         "cad_scan_photo_count": _clamp_int(raw.get("cad_scan_photo_count"), 8, 4, 16),
         "cad_require_review": raw.get("cad_require_review") is not False,
         "cad_goal": cad_goal,
@@ -5460,7 +5627,7 @@ DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_material": "PETG",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
-    "default_cad_include_scan_photos": False,
+    "default_cad_include_scan_photos": True,
     "default_cad_scan_photo_count": 8,
     "default_surface_mode": "standard",
     "default_capture_profile": "standard_rear_1x",

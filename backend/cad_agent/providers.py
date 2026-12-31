@@ -754,20 +754,16 @@ def _resolve_resume_scan_photo_consent(
     new_provider: str,
     raw_payload: Dict[str, Any],
 ) -> Tuple[bool, list[str]]:
-    """Fail-closed scan-photo consent resolution for `/resume`.
+    """Resolve scan-photo access for `/resume` (default ON across providers; explicit `false` opts out).
 
     - Explicit `include_scan_photos: false` (or any non-True value when supplied) opts out unconditionally.
-    - Explicit `include_scan_photos: true` grants consent for `new_provider`.
-    - When omitted on `/resume`, photos stay enabled ONLY if `job["include_scan_photos"] is True` AND either:
-      (a) `new_provider` is a local-only model (`ollama` / `lmstudio` / `llamacpp_vllm`), OR
-      (b) `new_provider` already has explicit consent in `job["scan_photos_consented_providers"]`
-          (or for legacy persisted jobs lacking that field, `new_provider == prev_provider` and `prev_provider`
-          was already non-local).
+    - Explicit `include_scan_photos: true` keeps photos enabled and records `new_provider`.
+    - When omitted on `/resume`, photos stay enabled for any chosen provider unless the job itself
+      was explicitly opted out (`job["include_scan_photos"] is False`).
     """
-    prev_pid = str(prev_provider or "").strip().lower()
+    del prev_provider
     new_pid = str(new_provider or "").strip().lower()
     raw_consented = job.get("scan_photos_consented_providers")
-    has_consented_field = "scan_photos_consented_providers" in job and isinstance(raw_consented, list)
     consented: list[str] = []
     if isinstance(raw_consented, list):
         for p in raw_consented:
@@ -782,19 +778,12 @@ def _resolve_resume_scan_photo_consent(
             return True, consented
         return False, []
 
-    if job.get("include_scan_photos") is not True:
+    if job.get("include_scan_photos") is False:
         return False, []
 
-    if _provider_is_local_only(new_pid):
-        return True, consented
-
-    if has_consented_field:
-        return (new_pid in consented), consented
-
-    # Legacy job_state.json without `scan_photos_consented_providers`: never cross local->cloud or cloudA->cloudB
-    if not _provider_is_local_only(prev_pid) and new_pid == prev_pid:
-        return True, [new_pid]
-    return False, consented
+    if new_pid and new_pid not in consented:
+        consented.append(new_pid)
+    return True, consented
 
 
 def _public_config_view(raw: Dict[str, Any]) -> Dict[str, Any]:

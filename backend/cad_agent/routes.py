@@ -118,6 +118,7 @@ from backend.cad_agent.prompts import (
     _format_active_vision_handoff_section,
     _format_cad_context_note_lines,
     _format_output_scale_section,
+    _format_part_flip_handoff_section,
     _normalize_cad_context,
     _parse_strict_int_in_range,
     _sanitize_untrusted_prompt_text,
@@ -1257,8 +1258,12 @@ async def start_cad_agent_job_internal(
     real_measurement_mm = str(payload.get("real_measurement_mm") or "").strip()[:120]
     require_review = bool(payload.get("require_review", True))
     scale_confirmed = bool(payload.get("scale_confirmed", False) or real_measurement_mm)
-    # Photos can show the user's home, so only a real `true` turns them on, not any truthy value such as "false".
-    include_scan_photos = payload.get("include_scan_photos", False) is True
+    # Scan photos are available to the agent by default; only an explicit `false` (or non-bool value) withholds them.
+    include_scan_photos = (
+        True
+        if ("include_scan_photos" not in payload or payload.get("include_scan_photos") is None)
+        else (payload.get("include_scan_photos") is True)
+    )
     raw_photo_count = payload.get("scan_photo_count", 8)
     if not (isinstance(raw_photo_count, int) and not isinstance(raw_photo_count, bool)):
         raise HTTPException(status_code=400, detail="scan_photo_count must be a whole number from 4 to 16")
@@ -1485,7 +1490,11 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     if not instructions and not raw_b64:
         raise HTTPException(status_code=400, detail="Provide change instructions and/or an annotated image.")
 
-    include_scan_photos = payload.get("include_scan_photos", False) is True
+    include_scan_photos = (
+        (job.get("include_scan_photos") is not False)
+        if ("include_scan_photos" not in payload or payload.get("include_scan_photos") is None)
+        else (payload.get("include_scan_photos") is True)
+    )
     raw_photo_count = payload.get("scan_photo_count", job.get("scan_photo_count", 8))
     if not (isinstance(raw_photo_count, int) and not isinstance(raw_photo_count, bool)):
         raise HTTPException(status_code=400, detail="scan_photo_count must be a whole number from 4 to 16")
@@ -1653,6 +1662,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
     rev_scale_block = _format_output_scale_section(rev_output_scale)
     if rev_scale_block:
         prompt_parts.append(rev_scale_block)
+    rev_flip_section = _format_part_flip_handoff_section(scan_id)
     rev_av_section = _format_active_vision_handoff_section(
         scan_id,
         job_dir,
@@ -1676,6 +1686,15 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         *(
             [
                 "",
+                rev_flip_section.rstrip(),
+                "",
+            ]
+            if rev_flip_section
+            else []
+        ),
+        *(
+            [
+                "",
                 rev_av_section.rstrip(),
                 "Tip: if any detected callout above lists a 3D point/normal, pass it directly into `capture_active_closeup` (`target_xyz_mm` / `normal_xyz`, with optical zoom and `torch: true` as needed) to inspect the flagged area up close.",
                 "",
@@ -1687,7 +1706,7 @@ async def api_cad_agent_request_changes(job_id: str, payload: Dict[str, Any] = B
         f"re-export `{job_dir / 'rebuilt_cad_mm.stl'}`, `{job_dir / 'rebuilt_cad_mm.step'}`, and `{job_dir / 'rebuilt_cad_mm.3mf'}` (plus opposite-hand mirror if applicable), "
         f"re-run `./bin/meshkit qa_preflight`, `./bin/meshkit render_sheet --views corners`, `./bin/meshkit render_compare`, "
         f"and record a fresh independent review (`./bin/meshkit review_packet {job_dir / 'run'} {job_dir} --out-json {job_dir / 'run' / 'review.json'} --out-md {job_dir / 'run' / 'review.md'}` + fresh reviewer subagent + `review_record` + `verify_bundle`) "
-        f"covering the revised geometry before summarizing what was updated — explicitly tell the fresh reviewer it IS allowed to use OrbitScan MCP (and encouraged to capture armed Active Vision close-ups for tough-to-see shapes, holes, mounts, pockets, or revised details) (`./bin/orbitscan-mcp` & `./bin/meshkit`, including armed Active Vision close-ups via `active_vision_status`, `capture_active_closeup` with `purpose=\"cad_inspect\"`, and `overlay_cad_on_closeup` saving overlays under `work/review_*.png`, never `execute_nbv_infill`/`submit_cad_result`/`claim_cad_job`, never editing deliverables or `spec.json`).",
+        f"covering the revised geometry before summarizing what was updated — explicitly tell the fresh reviewer it IS allowed to use OrbitScan MCP (and encouraged to fetch any scan/reference photo via `list_scan_photos`/`fetch_scan_photo`, call `request_part_flip` instead of letting occluded underside/interior geometry be guessed, and capture armed Active Vision close-ups for tough-to-see shapes, holes, mounts, pockets, or revised details) (`./bin/orbitscan-mcp` & `./bin/meshkit`, including `list_scan_photos`, `fetch_scan_photo`, `request_part_flip`, and armed Active Vision close-ups via `active_vision_status`, `capture_active_closeup` with `purpose=\"cad_inspect\"`, and `overlay_cad_on_closeup` saving overlays under `work/review_*.png`, never `execute_nbv_infill`/`submit_cad_result`/`claim_cad_job`, never editing deliverables or `spec.json`).",
     ])
     change_prompt = "\n".join(prompt_parts)
 

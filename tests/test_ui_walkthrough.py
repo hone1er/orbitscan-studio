@@ -972,20 +972,17 @@ def test_phone_text_fields_do_not_make_safari_zoom_in() -> None:
         assert inline is None or float(inline.group(1)) >= 16, tag
 
 
-def test_scan_photos_are_opt_in_and_sent_with_the_cad_job() -> None:
+def test_scan_photo_approval_ui_removed_and_always_sent_with_cad_job() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     app_js = APP_JS.read_text(encoding="utf-8")
-    box = re.search(r'<input[^>]*id="cadIncludeScanPhotos"[^>]*>', html)
-    assert box and "checked" not in box.group(0)
-    assert "Include Scan Photos (4–16 angles)" in html
-    assert re.search(r'<select id="cadScanPhotoCount" aria-label="Max scan photos to send"[^>]*\bdisabled>', html)
-    options = re.findall(r"<option ([^>]*)>(\d+)</option>", _extract_select_block(html, "cadScanPhotoCount"))
-    assert options == [('value="4"', "4"), ('value="8" selected', "8"), ('value="12"', "12"), ('value="16"', "16")]
-    assert html.index('id="cadIncludeScanPhotos"') < html.index('id="cadRequireReview"')
-    # Agreed to for one project only
-    assert 'getElementById("cadIncludeScanPhotos").checked = false' in _extract_js_function(app_js, "clearProjectScreen")
+    assert 'id="cadIncludeScanPhotos"' not in html
+    assert 'id="cadScanPhotoCount"' not in html
+    assert 'id="avShotBudgetInput"' in html
+    assert 'id="aiFlipRequestBanner"' in html
+    assert 'data-testid="ai-flip-ack-btn"' in html
+    assert "syncScanPhotoCount" not in app_js
 
-    block = re.search(r'    function syncScanPhotoCount\(\) \{.*?btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
+    block = re.search(r'    const CAD_DEFAULT_NOTES_LABEL =.*?btnRunCadAgent"\)\.addEventListener\(.*?\n    \}\)\);\n', app_js, re.S)
     assert block
     _run_node_esm(f"""
 import {{ createRequire }} from "module";
@@ -1007,22 +1004,10 @@ const currentSession = { id: "scan_a" }, selectedCadAdapter = "freecad";
 const cadAgentStatus = { code_exec_enabled: false }, cadJobStlUrl = () => null;
 """ + block.group(0) + r"""
 (async () => {
-  const box = els.cadIncludeScanPhotos, count = els.cadScanPhotoCount;
-  const run = async () => { await els.btnRunCadAgent.on.click({}); return sent.at(-1); };
-  count.value = "8";
-  assert.strictEqual(count.disabled, true);
-  let [url, body] = await run();
+  await els.btnRunCadAgent.on.click({});
+  const [url, body] = sent.at(-1);
   assert.strictEqual(url, "/api/cad-agent/run");
-  assert.deepStrictEqual([body.include_scan_photos, body.scan_photo_count], [false, 8]);
-
-  box.checked = true; box.on.change();
-  assert.strictEqual(count.disabled, false);
-  count.value = "12";
-  [url, body] = await run();
-  assert.deepStrictEqual([body.include_scan_photos, body.scan_photo_count], [true, 12]);
-
-  box.checked = false; box.on.change();
-  assert.strictEqual(count.disabled, true);
+  assert.deepStrictEqual([body.include_scan_photos, body.scan_photo_count], [true, 8]);
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
 
@@ -1755,8 +1740,6 @@ reg("btnAddCadMeasurement", "button");
 reg("cadMeasurementsList");
 reg("cadMeasurementsError").hidden = true;
 reg("btnResetCadContext", "button");
-reg("cadIncludeScanPhotos", "input");
-reg("cadScanPhotoCount", "select").value = "8";
 reg("cadMeasurementMm", "input");
 reg("cadConfirmScale1to1", "input");
 reg("cadPartName", "input");

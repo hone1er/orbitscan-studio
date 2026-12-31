@@ -81,7 +81,7 @@ export const CAD_FAIL_FACE_LABELS = [
 ];
 
 export const AUTO_FALLBACK_PRIVACY_NOTICE =
-  "Automatic fallback is OFF by default. If enabled, a rate-limited job may automatically send your scan renders (and scan photos, if enabled) to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.";
+  "Automatic fallback is OFF by default. If enabled, a rate-limited job may automatically send your scan renders and photos to the next configured provider on your allowlist without asking first, and may incur API charges on that provider.";
 
 export function extStatusBadgeClass(status) {
   const s = String(status || "").toLowerCase();

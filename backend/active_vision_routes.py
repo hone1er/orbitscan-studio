@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from datetime import datetime
+from datetime import datetime, timezone
 import importlib
 import inspect
 import json
@@ -53,6 +53,7 @@ import uuid
 import numpy as np
 from fastapi import APIRouter, Body, HTTPException
 
+from backend import notifier
 from backend.cad_adapters import ai_rig_control_source as _cad_ai_rig_control_source
 from backend.part_models import pick_part_model
 from backend.process_launcher import run_cmd as _run_cmd
@@ -1624,6 +1625,7 @@ async def get_active_vision_status(session_id: str) -> Dict[str, Any]:
         "stop_requested": bool(getattr(hub.rig, "_stop_requested", False)),
         "phone_connected": phone is not None,
         "phone_capabilities": phone_caps,
+        "part_flip_request": data.get("part_flip_request"),
     }
 
 
@@ -2252,4 +2254,183 @@ async def execute_active_vision_nbv(
         "shots_used": latest_shots_used,
         "shots_remaining": max(0, shot_limit - latest_shots_used),
         **final_split_counts,
+    }
+
+
+_VALID_FLIP_NEXT_ACTIONS = frozenset({"closeup_photos", "pass2_scan", "either"})
+_VALID_FLIP_ACK_STATUSES = frozenset({"flipped", "dismissed"})
+_DEFAULT_FLIP_ORIENTATION = "Flip the part upside down (180°) so the occluded underside faces upward"
+
+
+def _strip_ctrl_chars(raw: Any, *, max_len: int) -> str:
+    txt = str(raw if raw is not None else "")
+    cleaned = "".join(ch for ch in txt if ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned.strip()[:max_len]
+
+
+@router.post("/api/sessions/{session_id}/active-vision/request-flip")
+async def request_active_vision_part_flip(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Request that the user physically flip the part over and send an immediate notification.
+
+    Does NOT actuate any hardware, so it works whether or not AI rig control is armed.
+    """
+    body = payload if isinstance(payload, dict) else {}
+    raw_reason = body.get("reason")
+    if not isinstance(raw_reason, str):
+        raise HTTPException(status_code=400, detail="reason (non-empty string) is required")
+    clean_reason = _strip_ctrl_chars(raw_reason, max_len=500)
+    if not clean_reason:
+        raise HTTPException(status_code=400, detail="reason (non-empty string) is required")
+
+    raw_orient = body.get("target_orientation")
+    if raw_orient is None:
+        clean_orient = _DEFAULT_FLIP_ORIENTATION
+    elif isinstance(raw_orient, str):
+        clean_orient = _strip_ctrl_chars(raw_orient, max_len=200) or _DEFAULT_FLIP_ORIENTATION
+    else:
+        raise HTTPException(status_code=400, detail="target_orientation must be a string")
+
+    raw_features = body.get("missing_features")
+    clean_features: List[str] = []
+    if raw_features is not None:
+        if not isinstance(raw_features, list) or len(raw_features) > 12 or not all(isinstance(x, str) for x in raw_features):
+            raise HTTPException(status_code=400, detail="missing_features must be a list of at most 12 strings")
+        for item in raw_features:
+            cleaned_item = _strip_ctrl_chars(item, max_len=120)
+            if cleaned_item:
+                clean_features.append(cleaned_item)
+
+    raw_next = body.get("next_action", "either")
+    if not isinstance(raw_next, str) or raw_next.strip().lower() not in _VALID_FLIP_NEXT_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="next_action must be one of: closeup_photos, pass2_scan, either",
+        )
+    next_action = raw_next.strip().lower()
+
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+    _require_ctx("session_dir")(session_id)
+
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        part_name = _strip_ctrl_chars(data.get("name") or session_id, max_len=100) or session_id
+        flip_req: Dict[str, Any] = {
+            "id": f"flip_{uuid.uuid4().hex[:8]}",
+            "status": "pending",
+            "reason": clean_reason,
+            "target_orientation": clean_orient,
+            "missing_features": clean_features,
+            "next_action": next_action,
+            "requested_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "acknowledged_at": None,
+            "user_note": "",
+        }
+        data["part_flip_request"] = flip_req
+        save_session(session_id, data)
+
+    feat_suffix = f" Missing: {', '.join(clean_features[:4])}." if clean_features else ""
+    notif_body = f"{clean_reason} — {clean_orient}.{feat_suffix}"
+    notif_res: Dict[str, Any] = {"ok": False, "skipped": "unavailable"}
+    try:
+        notif_res = await notifier.notify_event(
+            "part_flip_requested",
+            session_id,
+            title=f"Flip Part: {part_name}",
+            body=notif_body[:360],
+            dedupe_key=f"{session_id}:part_flip:{flip_req['id']}",
+        )
+    except Exception as exc:
+        logger.warning("part_flip_requested notification failed for session=%s: %s", session_id, exc)
+        notif_res = {"ok": False, "error": str(exc)[:160]}
+
+    try:
+        clients = getattr(hub, "clients", None)
+        targets = set(clients.keys()) if isinstance(clients, dict) else set()
+        targets.add(session_id)
+        for sid in targets:
+            await hub.broadcast(
+                sid,
+                {"type": "part_flip_requested", "session_id": session_id, "flip_request": flip_req},
+            )
+            await hub.broadcast(sid, {"type": "session_updated", "session": data})
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "flip_request": flip_req,
+        "notification": notif_res,
+        "next_step": (
+            "The user has been notified to flip the part. Pause/wait or check "
+            "active_vision_status for part_flip_request.status == 'flipped' before "
+            "capturing flipped close-ups or continuing."
+        ),
+    }
+
+
+@router.post("/api/sessions/{session_id}/active-vision/flip-ack")
+async def acknowledge_active_vision_part_flip(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Acknowledge or dismiss a pending agent part-flip request."""
+    body = payload if isinstance(payload, dict) else {}
+    raw_status = body.get("status")
+    if not isinstance(raw_status, str) or raw_status.strip().lower() not in _VALID_FLIP_ACK_STATUSES:
+        raise HTTPException(status_code=400, detail="status must be 'flipped' or 'dismissed'")
+    ack_status = raw_status.strip().lower()
+    raw_note = body.get("user_note", "")
+    if not isinstance(raw_note, str):
+        raise HTTPException(status_code=400, detail="user_note must be a string")
+    clean_note = _strip_ctrl_chars(raw_note, max_len=300)
+
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+    _require_ctx("session_dir")(session_id)
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        existing = data.get("part_flip_request")
+        if isinstance(existing, dict):
+            flip_req = dict(existing)
+        else:
+            flip_req = {
+                "id": f"flip_{uuid.uuid4().hex[:8]}",
+                "reason": "",
+                "target_orientation": _DEFAULT_FLIP_ORIENTATION,
+                "missing_features": [],
+                "next_action": "either",
+                "requested_at": now_iso,
+            }
+        flip_req["status"] = ack_status
+        flip_req["acknowledged_at"] = now_iso
+        flip_req["user_note"] = clean_note
+        data["part_flip_request"] = flip_req
+        save_session(session_id, data)
+
+    try:
+        clients = getattr(hub, "clients", None)
+        targets = set(clients.keys()) if isinstance(clients, dict) else set()
+        targets.add(session_id)
+        for sid in targets:
+            await hub.broadcast(
+                sid,
+                {"type": "part_flip_updated", "session_id": session_id, "flip_request": flip_req},
+            )
+            await hub.broadcast(sid, {"type": "session_updated", "session": data})
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "flip_request": flip_req,
     }
