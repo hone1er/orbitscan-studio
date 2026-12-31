@@ -69,6 +69,33 @@ static void test_holding_is_reported_while_the_knob_is_down() {
   TEST_ASSERT_TRUE(press({1300, 1000}, true) == Presses());                  // Neither short nor long
 }
 
+static void test_a_stop_forgets_the_presses_before_it() {
+  KnobReader knob(SHORT_MAX, HOLD, GAP);
+  knob.update(true, 0, true);
+  knob.update(false, 100, true);
+  knob.forget();  // It was waiting for a second press
+  TEST_ASSERT_EQUAL_INT(KNOB_NONE, knob.update(false, 600, true));
+  knob.update(true, 1000, true);
+  knob.forget();  // The knob is still down
+  TEST_ASSERT_EQUAL_INT(KNOB_NONE, knob.update(false, 1100, true));
+  TEST_ASSERT_EQUAL_INT(KNOB_NONE, knob.update(false, 1600, true));
+  knob.update(true, 2000, true);
+  knob.forget();
+  TEST_ASSERT_EQUAL_INT(KNOB_HOLD, knob.update(true, 3500, true));  // Something may move again by now
+  knob.update(false, 3600, true);
+  knob.update(true, 4000, false);
+  TEST_ASSERT_EQUAL_INT(KNOB_ONCE, knob.update(false, 4100, false));
+}
+
+static void test_the_second_press_stands_alone_when_two_mean_nothing_any_more() {
+  KnobReader knob(SHORT_MAX, HOLD, GAP);
+  knob.update(true, 0, true);
+  knob.update(false, 100, true);
+  knob.update(true, 200, false);  // The menu has opened meanwhile
+  TEST_ASSERT_EQUAL_INT(KNOB_ONCE, knob.update(false, 300, false));
+  TEST_ASSERT_EQUAL_INT(KNOB_NONE, knob.update(false, 900, false));
+}
+
 static void test_length_of_the_press() {
   KnobReader knob(SHORT_MAX, HOLD, GAP);
   knob.update(true, 1000, false);
@@ -107,6 +134,8 @@ int main() {
   RUN_TEST(test_one_press);
   RUN_TEST(test_two_quick_presses);
   RUN_TEST(test_holding_is_reported_while_the_knob_is_down);
+  RUN_TEST(test_a_stop_forgets_the_presses_before_it);
+  RUN_TEST(test_the_second_press_stands_alone_when_two_mean_nothing_any_more);
   RUN_TEST(test_length_of_the_press);
   RUN_TEST(test_one_click_is_four_changes);
   RUN_TEST(test_a_shaky_contact_does_not_click_back_and_forth);

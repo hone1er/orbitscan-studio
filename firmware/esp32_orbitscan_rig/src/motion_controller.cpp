@@ -654,6 +654,7 @@ void emergencyStopImmediate() {
     g_sweep.phase = orbitscan::SWEEP_IDLE;
   }
   stopLedSequenceAndLedsOff();
+  knobForget();  // Clicks that still wait for the motor must not start it again
 
   // Uses shared safety_interlocks state machine: releases turntable coils, holds ELEV_EN in XL mode!
   orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
@@ -666,38 +667,6 @@ void emergencyStopImmediate() {
   }
   if (act.holdElevationEnable) {
     digitalWrite(PIN_ELEV_EN, LOW);
-  }
-}
-
-void emergencyStopAndHomeServo() {
-  bool wasSweep = (g_sweep.phase != orbitscan::SWEEP_IDLE);
-  g_sweep.currentVelDegS = 0.0f;
-  if (wasSweep) {
-    sendSweepBeaconPacket(false);
-    g_sweep.phase = orbitscan::SWEEP_IDLE;
-  }
-  stopLedSequenceAndLedsOff();
-
-  orbitscan::StopAction act = orbitscan::applyEmergencyStop(g_interlock);
-  g_elevProbeStepsRemaining = 0;
-  g_targetSteps = g_currSteps;
-  if (act.releaseTurntableCoils) {
-    releaseStepperCoils();
-  }
-  if (g_interlock.elevMode == 1) {
-    // Keep ELEV_EN enabled (holding torque) so the XL arm never drops!
-    if (act.holdElevationEnable) {
-      digitalWrite(PIN_ELEV_EN, LOW);
-    }
-    if (g_interlock.armHomed) {
-      startArmMove(ARM_PARK_DEG, 28.0f);
-    } else {
-      g_interlock.armMoving = false;
-      g_elevTargetSteps = g_elevCurrSteps;
-      g_armTargetDeg = g_armDeg;
-    }
-  } else {
-    startArmMove(ARM_PARK_DEG, 28.0f);
   }
 }
 
@@ -1017,7 +986,7 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
                 static_cast<unsigned long>(seq), action, static_cast<unsigned long>(pressMs));
 
   if (strcmp(action, "abort_scan") == 0) {
-    emergencyStopAndHomeServo();
+    emergencyStopImmediate();
     triggerStatusBlink(4, 70UL);
     lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
   } else {

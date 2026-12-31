@@ -29,6 +29,7 @@ long knobCounts();  // Changes of the turning contacts so far, to check the wiri
 
 void knobButton(bool down);  // Debounced, in every round of loop(), so that holding stops the motors at any time
 void knobService();          // Turning, and saving what was set. Also while a motor moves, to know which turns to drop
+void knobForget();           // For every stop: closes the menu, and what the knob did before starts nothing any more
 
 bool menuIsOpen();
 void menuClose();

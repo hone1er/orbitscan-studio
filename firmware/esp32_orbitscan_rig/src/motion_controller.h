@@ -80,6 +80,5 @@ orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest&
 void stopLedSequenceAndLedsOff();
 void startScanAtRig(uint32_t pressMs);  // Asks OrbitScan Studio to start a scan
 void stopAtRig(uint32_t pressMs);       // Stops the motors at once, and tells OrbitScan Studio
-void emergencyStopAndHomeServo();
-void emergencyStopImmediate();
+void emergencyStopImmediate();          // Everything stays where it is, and nothing starts again by itself
 void zeroTurntablePosition();

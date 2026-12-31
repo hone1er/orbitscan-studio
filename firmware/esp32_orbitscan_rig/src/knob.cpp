@@ -9,13 +9,14 @@ KnobPress KnobReader::update(bool down, uint32_t nowMs, bool twoMatters) {
     if (down) {
       m_downMs = nowMs;
       m_holdReported = false;
+      m_forgotten = false;
       return KNOB_NONE;
     }
     const bool second = m_waiting;
     m_waiting = false;
-    if (m_holdReported || nowMs - m_downMs >= m_shortMaxMs) return KNOB_NONE;  // Neither short nor long
+    if (m_holdReported || m_forgotten || nowMs - m_downMs >= m_shortMaxMs) return KNOB_NONE;  // Neither short nor long
     m_heldMs = nowMs - m_downMs;
-    if (second) return KNOB_TWICE;
+    if (second && twoMatters) return KNOB_TWICE;
     if (!twoMatters) return KNOB_ONCE;
     m_waiting = true;
     m_upMs = nowMs;

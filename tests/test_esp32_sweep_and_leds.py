@@ -59,7 +59,7 @@ def test_firmware_sweep_and_led_sources_have_spdx_and_safety_interlocks() -> Non
     assert "409" in sweep_src
 
     # Emergency /stop halts sweep, drives all 4 LEDs LOW, and holds ELEV_EN LOW in XL mode
-    stop_fn = motion_src.split("void emergencyStopImmediate()", 1)[1].split("void emergencyStopAndHomeServo()", 1)[0]
+    stop_fn = motion_src.split("void emergencyStopImmediate()", 1)[1].split("void zeroTurntablePosition()", 1)[0]
     assert "sendSweepBeaconPacket(false);" in stop_fn
     assert "stopLedSequenceAndLedsOff();" in stop_fn
     assert "digitalWrite(PIN_ELEV_EN, LOW);" in stop_fn

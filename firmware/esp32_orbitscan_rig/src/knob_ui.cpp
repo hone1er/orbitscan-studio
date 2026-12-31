@@ -17,6 +17,12 @@ using namespace orbitscan;
 
 MenuSettings g_menuSettings;
 
+static KnobReader g_button(BTN_SHORT_MAX_MS, BTN_LONG_PRESS_MS, BTN_SECOND_PRESS_MS);
+static bool       g_down = false;  // The knob is pressed right now
+static struct {                    // What was there when it went down, because that is what the user pressed for
+  bool dark, menu, motion;
+} g_pressed;
+
 static RigMenu g_menu;
 static bool    g_unsaved = false;  // A setting was changed and is not in the flash yet
 
@@ -169,20 +175,23 @@ static void run(MenuItem item) {
   }
 }
 
-void knobService() {
-  const unsigned long now = millis();
-  if (isMotionActive()) {
-    // The screen stands still, so only a value that is being set can wait for its clicks. Any other turn is dropped.
-    if (!g_menu.setting()) readClicks(now);
-    return;
-  }
-
-  const int clicks = readClicks(now);
+// The menu closes by itself when it no longer fits what the rig is doing
+static void checkMenu(unsigned long now) {
   g_menu.leaveOut(MENU_REVERSE_ARM, g_interlock.elevMode != 1);
   g_menu.closeIfForgotten(static_cast<uint32_t>(now));
   if (!lcdMenuAllowed()) g_menu.close();
+}
 
-  if (clicks != 0) {
+void knobService() {
+  const unsigned long now = millis();
+  const bool moving = isMotionActive();
+  // The screen stands still then, so only a value that is being set can wait for its clicks. Any other turn is dropped.
+  if (moving && g_menu.setting()) return;
+  const int clicks = readClicks(now);
+  if (moving) return;
+  checkMenu(now);
+
+  if (clicks != 0 && !g_down) {  // Pressing the knob may turn it a little, and must not hit the next line
     g_unsaved = g_unsaved || !g_menuSettings.knobTurns;
     g_menuSettings.knobTurns = true;
     if (lcdWake()) {
@@ -200,37 +209,42 @@ void knobService() {
   }
 }
 
+void knobForget() {
+  g_menu.close();
+  g_button.forget();
+  readClicks(millis());
+}
+
 bool menuIsOpen() { return g_menu.isOpen(); }
 void menuClose() { g_menu.close(); }
 
-static void pressOnce(uint32_t heldMs) {
+static void pressOnce() {
+  if (g_pressed.dark) return;  // That only brings the light back
+  checkMenu(millis());
+  if (g_menu.isOpen() != g_pressed.menu) return;  // This was meant for something that is gone
   if (!g_menu.isOpen()) {
-    startScanAtRig(heldMs);
+    startScanAtRig(g_button.heldMs());
     return;
   }
   if (!g_menu.setting()) {  // Pressing always ends that
-    // "Go to start" would begin the homing again, with its limit, and "Reverse arm" would let go of a moving arm
-    if (isMotionActive()) return;
+    // "Go to start" would begin the homing again, with its limit, and "Reverse arm" would let go of a moving arm.
+    // Someone who presses while a motor moves may also want to stop it.
+    if (isMotionActive() || g_pressed.motion) return;
     if (g_menu.line(g_menu.chosen()).item == MENU_ARM && !armCanMove()) return;  // The hint says what to do first
   }
   run(g_menu.press(static_cast<uint32_t>(millis())));
 }
 
 void knobButton(bool down) {
-  static KnobReader knob(BTN_SHORT_MAX_MS, BTN_LONG_PRESS_MS, BTN_SECOND_PRESS_MS);
-  static bool wasDown = false;
-  static bool onlyWakes = false;  // On a dark screen, a press brings the light back and does nothing else
-  if (down && !wasDown) onlyWakes = lcdWake();
-  wasDown = down;
+  if (down && !g_down) g_pressed = {lcdWake(), g_menu.isOpen(), isMotionActive()};
+  g_down = down;
 
   // Two quick presses show the details that privacy mode hides
   const bool twoMatters = !g_menu.isOpen() && lcdPrivacy() && lcdIsDetected();
-  switch (knob.update(down, static_cast<uint32_t>(millis()), twoMatters)) {
-    case KNOB_ONCE:
-      if (!onlyWakes) pressOnce(knob.heldMs());
-      break;
+  switch (g_button.update(down, static_cast<uint32_t>(millis()), twoMatters)) {
+    case KNOB_ONCE: pressOnce(); break;
     case KNOB_TWICE: lcdToggleDetails(); break;
-    case KNOB_HOLD: stopAtRig(knob.heldMs()); break;  // Always, in the dark and in the menu too
+    case KNOB_HOLD: stopAtRig(g_button.heldMs()); break;  // Always, in the dark and in the menu too
     default: break;
   }
 }

@@ -18,6 +18,11 @@ class KnobReader {
   // A single press is reported at once, unless twoMatters: then it has to wait and see if a second one follows.
   // Holding is reported while the knob is still down.
   KnobPress update(bool down, uint32_t nowMs, bool twoMatters);
+  // No press that has begun counts any more. Holding still does.
+  void forget() {
+    m_waiting = false;
+    m_forgotten = m_down;
+  }
   uint32_t heldMs() const { return m_heldMs; }  // How long the press that was reported last took
 
  private:
@@ -26,6 +31,7 @@ class KnobReader {
   const uint32_t m_gapMs;
   bool m_down = false;
   bool m_holdReported = false;
+  bool m_forgotten = false;  // The press that is going on
   bool m_waiting = false;  // One press is over, a second one may follow
   uint32_t m_downMs = 0;
   uint32_t m_upMs = 0;
