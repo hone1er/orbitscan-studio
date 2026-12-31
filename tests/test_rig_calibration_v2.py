@@ -462,6 +462,8 @@ def _synth_rig_frame_entries(
     mixed_ring1_8k: bool = False,
     cx_offset_px: float = 0.0,
     cy_offset_px: float = 0.0,
+    rot_axis_az_offset_deg: float = 0.0,
+    shots_per_ring: int = 6,
     seed: int = 7,
 ) -> tuple[List[Dict[str, Any]], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
@@ -495,14 +497,17 @@ def _synth_rig_frame_entries(
     K_exif = np.array([[fx_true * 0.96, 0.0, w4 / 2.0], [0.0, fx_true * 0.96, h4 / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
     entries: List[Dict[str, Any]] = []
+    arm_rot_axis_true = rig_kinematics._arm_rot_axis(arm_axis_true, axis_true, rot_axis_az_offset_deg)
+    step_deg = 360.0 / float(shots_per_ring)
     for r_idx, arm_deg in enumerate(elevations):
         eff_arm = rig_kinematics._effective_arm_angle_deg(arm_deg, angle_scale_true, sag_cos_true)
-        R_arm = rig_kinematics._rodrigues_matrix(arm_axis_true, math.radians(eff_arm))
-        for k in range(6):
-            tt_deg = k * 60.0
+        R_arm_pos = rig_kinematics._rodrigues_matrix(arm_axis_true, math.radians(eff_arm))
+        R_arm_rot = rig_kinematics._rodrigues_matrix(arm_rot_axis_true, math.radians(eff_arm))
+        for k in range(shots_per_ring):
+            tt_deg = k * step_deg
             R_tt = rig_kinematics._rodrigues_matrix(axis_true, math.radians(tt_deg))
-            cam_pos = center_true + R_tt @ ((pivot_true + R_arm @ cam_off_true) - center_true)
-            R_c2m = R_tt @ R_arm @ R_c2a_true
+            cam_pos = center_true + R_tt @ ((pivot_true + R_arm_pos @ cam_off_true) - center_true)
+            R_c2m = R_tt @ R_arm_rot @ R_c2a_true
             R_m2c = R_c2m.T
             t_m2c = -R_m2c @ cam_pos
             rvec, _ = cv2.Rodrigues(R_m2c)
@@ -962,3 +967,53 @@ def test_failed_calibration_preserves_valid_file_and_writes_last_attempt(
     assert last_attempt["status"] == "fail"
     assert last_attempt["saved"] is False
     assert last_attempt["rms_mm"] == 4.2
+
+
+def test_refine_rig_kinematics_bundle_recovers_arm_rot_axis_az_offset_and_prunes_spike_corners() -> None:
+    entries, c_t, a_t, p_t, u_t, off_t, R_c2a_t = _synth_rig_frame_entries(
+        elevations=(42.0, 28.0, 50.0, 60.0),
+        angle_scale_true=1.016,
+        sag_cos_true=0.0,
+        fx_true=2910.0,
+        k1_true=0.045,
+        k2_true=-0.09,
+        marker_noise_mm=0.0,
+        rot_axis_az_offset_deg=1.35,
+        shots_per_ring=5,
+    )
+    assert len(entries) == 20
+    # Inject 4 severe 18 px single-corner glare/border spikes into 4 distinct frames
+    for idx in (0, 5, 11, 17):
+        pts = np.asarray(entries[idx]["img_pts_px"], dtype=np.float64)
+        pts[0, 0] += 18.0
+        entries[idx]["img_pts_px"] = pts.tolist()
+
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    assert solved["pruned_corner_count"] >= 4
+    cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
+    cal_ba = rig_kinematics.refine_rig_kinematics_bundle(cal_stage2, entries, solved)
+    assert cal_ba["bundle_adjusted"] is True
+    assert cal_ba["status"] == "green"
+    assert cal_ba["valid"] is True
+    assert cal_ba["elevation_arm"]["sag_cos_deg"] == 0.0
+    assert abs(float(cal_ba["elevation_arm"]["rot_axis_az_offset_deg"]) - 1.35) < 0.20
+    assert abs(float(cal_ba["elevation_arm"]["angle_scale"]) - 1.016) < 0.006
+    assert cal_ba["rms_mm"] < 0.35
+    assert cal_ba["rotation_rms_deg"] < 0.10
+    assert cal_ba["kinematic_reproj_rms_4k_px"] < 1.0
+
+    # Held-out prediction at (tt=137°, arm=55°) honors decoupled rotation axis azimuth skew
+    eff_55 = rig_kinematics._effective_arm_angle_deg(55.0, 1.016, 0.0)
+    u_rot_t = rig_kinematics._arm_rot_axis(u_t, a_t, 1.35)
+    R_arm_pos_t = rig_kinematics._rodrigues_matrix(u_t, math.radians(eff_55))
+    R_arm_rot_t = rig_kinematics._rodrigues_matrix(u_rot_t, math.radians(eff_55))
+    R_tt_t = rig_kinematics._rodrigues_matrix(a_t, math.radians(137.0))
+    expected_pos = c_t + R_tt_t @ ((p_t + R_arm_pos_t @ off_t) - c_t)
+    expected_R_c2m = R_tt_t @ R_arm_rot_t @ R_c2a_t
+    pred = rig_kinematics.predict_camera_pose(cal_ba, 137.0, 55.0)
+    assert float(np.linalg.norm(np.asarray(pred["camera_center_mm"]) - expected_pos)) < 0.30
+    T_pred = np.asarray(pred["T_mat_to_cam"], dtype=np.float64)
+    R_pred_c2m = T_pred[:3, :3].T
+    cos_err = max(-1.0, min(1.0, 0.5 * (float(np.trace(expected_R_c2m.T @ R_pred_c2m)) - 1.0)))
+    assert math.degrees(math.acos(cos_err)) < 0.12
