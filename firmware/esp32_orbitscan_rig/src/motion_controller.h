@@ -65,6 +65,8 @@ void updateButton();
 void updateMotion();
 
 void startElevationHoming();
+void goToStart();  // The table to its last full turn, and the arm home
+void changeElevationDrive(int elevMode, float gearRatio, bool dirInvert);  // Only after checkHardwareConfigChange()
 bool startArmProbe(float deltaDeg);
 bool startArmMove(float targetDeg, float degPerSec = 24.0f);
 void startTurntableMove(float targetDeg);
@@ -76,6 +78,8 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
                                                 orbitscan::SweepPlan* planOut = nullptr);
 orbitscan::InterlockResult startLedSequence(const orbitscan::LedSequenceRequest& req);
 void stopLedSequenceAndLedsOff();
+void startScanAtRig(uint32_t pressMs);  // Asks OrbitScan Studio to start a scan
+void stopAtRig(uint32_t pressMs);       // Stops the motors at once, and tells OrbitScan Studio
 void emergencyStopAndHomeServo();
 void emergencyStopImmediate();
 void zeroTurntablePosition();

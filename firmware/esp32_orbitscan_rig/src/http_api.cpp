@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 #include "ota_security.h"
@@ -131,6 +132,24 @@ String httpApiRigName() { return g_rigName; }
 const char* httpApiSetupPassword() { return g_apPassword; }
 bool httpApiPendingRebootDue() { return g_pendingReboot && static_cast<long>(millis() - g_rebootAtMs) >= 0; }
 
+void httpApiRestart(bool intoSetup) {
+  if (intoSetup) {
+    prefs.begin("orbitscan", false);
+    prefs.putBool("setup_once", true);
+    prefs.end();
+  }
+  g_pendingReboot = true;
+  g_rebootAtMs = millis() + 1400UL;
+}
+
+bool httpApiTakeSetupRequest() {
+  prefs.begin("orbitscan", false);
+  const bool asked = prefs.getBool("setup_once", false);
+  if (asked) prefs.remove("setup_once");
+  prefs.end();
+  return asked;
+}
+
 // ===================== NVS CONFIGURATION STORAGE =====================
 static void loadOrCreateApPassword() {
   prefs.begin("orbitscan", false);
@@ -168,6 +187,11 @@ void loadConfigFromNvs() {
   g_interlock.elevDirInvert = prefs.getBool("elev_inv", false);
   lcdSetPrivacy(prefs.getBool("privacy", true));
   lcdSetScreen(prefs.getString("screen", "auto").c_str());
+  g_menuSettings.photos = prefs.getInt("photos", 0);
+  g_menuSettings.brightness = constrain(prefs.getInt("brightness", 100), MENU_BRIGHTNESS_MIN, 100);
+  g_menuSettings.darkAfterMin = max(0, prefs.getInt("dark_after", 0));
+  g_menuSettings.knobReversed = prefs.getBool("knob_rev", false);
+  g_menuSettings.knobTurns = prefs.getBool("knob_turns", false);
   prefs.end();
 
   // Optional compile-time fallbacks from include/secrets.h (if NVS not configured)
@@ -224,6 +248,11 @@ void saveConfigToNvs() {
   prefs.putBool("elev_inv", g_interlock.elevDirInvert);
   prefs.putBool("privacy", lcdPrivacy());
   prefs.putString("screen", lcdScreen());
+  prefs.putInt("photos", g_menuSettings.photos);
+  prefs.putInt("brightness", g_menuSettings.brightness);
+  prefs.putInt("dark_after", g_menuSettings.darkAfterMin);
+  prefs.putBool("knob_rev", g_menuSettings.knobReversed);
+  prefs.putBool("knob_turns", g_menuSettings.knobTurns);
   prefs.end();
 }
 
@@ -353,6 +382,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   } else {
     doc["pending_action"] = nullptr;
   }
+  doc["scan_photos"] = g_menuSettings.photos;
   doc["callback_configured"] = (cbUrl[0] != '\0');
   doc["auth_required"] = authReq;
 
@@ -370,6 +400,7 @@ static void populateStatusJson(JsonDocument& doc, bool includePrivateFields) {
   displayObj["sda_pin"] = PIN_LCD_SDA;
   displayObj["scl_pin"] = PIN_LCD_SCL;
   displayObj["screen"] = lcdScreen();
+  displayObj["knob_counts"] = knobCounts();
   if (lcdScreenInUse() != nullptr) {
     displayObj["title"] = lcdScreenInUse()->title;
     displayObj["answered"] = lcdScreenAnswers();
@@ -555,15 +586,7 @@ static void handleConfig() {
       sendJsonError(cfgCheck.httpStatus, cfgCheck.error);
       return;
     }
-    // Safety interlock: immediately stop arm, disable outputs (servo detach + ELEV_EN HIGH), and require explicit re-home!
-    g_interlock.elevMode = requestedElevMode;
-    g_interlock.elevationGearRatio = requestedRatio;
-    g_interlock.elevDirInvert = requestedDirInvert;
-    g_interlock.armHomed = false;
-    g_elevFirstHomePending = true;
-    g_armDeg = ARM_PARK_DEG;
-    g_armTargetDeg = ARM_PARK_DEG;
-    configureElevationPins();
+    changeElevationDrive(requestedElevMode, requestedRatio, requestedDirInvert);
     changed = true;
   }
 
@@ -875,11 +898,7 @@ static void handleHome() {
   if (!requireAuth()) return;
   if (!requireJsonContentType()) return;
 
-  float rem = fmodf(currentTurntableDeg(), 360.0f);
-  if (rem > 180.0f) rem -= 360.0f;
-  if (rem < -180.0f) rem += 360.0f;
-  startTurntableMove(currentTurntableDeg() - rem);
-  startElevationHoming();
+  goToStart();
   sendCorsHeaders(true);
   JsonDocument resp;
   populateStatusJson(resp, true);
@@ -1100,6 +1119,7 @@ static void handleOtaUpload() {
 
     // Release turntable coils safely before erasing inactive OTA slot (keeps ELEV_EN held!)
     releaseStepperCoils();
+    menuClose();  // Nobody can use it during the update, and it would cover the message
     lcdShowImmediate("Signed OTA...", g_ota.manifest.versionStr);
 
     mbedtls_sha256_init(&g_ota.shaCtx);
@@ -1220,8 +1240,7 @@ static void handleOtaFinish() {
   serializeJson(resp, out);
   server.send(200, "application/json", out);
 
-  g_pendingReboot = true;
-  g_rebootAtMs = millis() + 1400UL;
+  httpApiRestart(false);
 }
 
 // ===================== SOFTAP CAPTIVE PORTAL SETUP UI =====================
@@ -1463,8 +1482,7 @@ static void handleSetupSave() {
                 htmlEscape(httpApiFullHostname()) + "</b>.</p></body></html>";
   server.send(200, "text/html", resp);
 
-  g_pendingReboot = true;
-  g_rebootAtMs = millis() + 1400UL;
+  httpApiRestart(false);
 }
 
 // ===================== WI-FI, SOFTAP & mDNS LIFECYCLE =====================
@@ -1518,7 +1536,7 @@ static void startMdnsService() {
 void connectWifiOrPortal(bool forcePortal) {
   if (forcePortal || g_wifiSsid.length() == 0) {
     Serial.println(forcePortal
-                       ? "[Wi-Fi] Boot button held >=2s -> launching WPA2 SoftAP Setup Portal."
+                       ? "[Wi-Fi] Setup asked for (button held >=2s, or menu) -> launching WPA2 SoftAP Setup Portal."
                        : "[Wi-Fi] No Wi-Fi SSID in NVS -> launching WPA2 SoftAP Setup Portal.");
     startSoftApPortal();
     return;

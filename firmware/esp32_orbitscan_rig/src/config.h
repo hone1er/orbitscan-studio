@@ -151,6 +151,11 @@ static constexpr int PIN_SCREEN_TX = 33;  // Rig to screen
 static constexpr int PIN_SCREEN_RX = 32;  // Screen to rig
 static constexpr size_t SCREEN_CHOICE_SIZE = 32;  // Longest id of a screen, with the zero at its end
 
+// Turning contacts A and B of the knob on such a screen, with 1 kOhm in series. They take the pins of the 1602, so a rig
+// has one or the other. Pressing the knob is the start button on GPIO 27.
+static constexpr int PIN_KNOB_A = PIN_LCD_SDA;
+static constexpr int PIN_KNOB_B = PIN_LCD_SCL;
+
 // Elevation Arm Mechanical Bounds & Exact Servo Microsecond Calibration
 static constexpr float ARM_MIN_DEG  = 15.0f;
 static constexpr float ARM_MAX_DEG  = 65.0f;

@@ -36,8 +36,13 @@ void lcdServiceWhileConnecting(const char* wifiSsid);  // For the Wi-Fi wait in 
 // Privacy mode hides the Wi-Fi name, address, setup password and rig name until the user asks for them
 void lcdSetPrivacy(bool on);
 bool lcdPrivacy();
+bool lcdHidesDetails();
 void lcdToggleDetails();     // Shows them for a short time, or hides them again
 void lcdPrepareForMotion();  // Hides them before a motor starts, because nothing is drawn while it moves
+
+// The menu on the screen
+bool lcdMenuAllowed();  // There is a screen to show it on, no scan is running and nothing more important is shown
+bool lcdWake();         // Someone uses the knob. True when the screen was dark, so this only brings the light back
 
 bool lcdIsDetected();       // Either display
 const char* lcdTypeName();  // "lcd1602_i2c", the id of the screen, or "none"

@@ -7,7 +7,8 @@
  *  - safety_interlocks.* : pure host-testable hardware interlock state machine
  *  - diagnostics.*       : esp_task_wdt watchdog & esp_reset_reason() reporting
  *  - motion_controller.* : S-curve turntable/arm stepping, 3-phase homing, button webhook
- *  - lcd_ui.*            : optional 1602A I2C LCD (PCF8574A 0x3F / PCF8574 0x27)
+ *  - lcd_ui.*            : optional 1602A I2C LCD (PCF8574A 0x3F / PCF8574 0x27), and screens of the screens library
+ *  - knob_ui.*           : start button or knob (knob.*), and the menu it opens on such a screen (rig_menu.*)
  *  - http_api.*          : REST API, Captive Portal (/setup), NVS & Wi-Fi/mDNS lifecycle
  */
 
@@ -18,6 +19,7 @@
 #include "config.h"
 #include "diagnostics.h"
 #include "http_api.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 #include "motion_controller.h"
 
@@ -53,7 +55,8 @@ void setup() {
   // Initialize Task Watchdog before potentially blocking boot-portal / Wi-Fi loops
   diagnosticsInitWatchdog(WDT_TIMEOUT_S);
 
-  bool forcePortal = isBootPortalButtonHeld();
+  const bool setupRequested = httpApiTakeSetupRequest();
+  bool forcePortal = isBootPortalButtonHeld() || setupRequested;
   connectWifiOrPortal(forcePortal);
 
   httpApiRegisterRoutes();
@@ -104,6 +107,7 @@ void loop() {
     lastDisplayMs = millis();
     String ipStr = httpApiCurrentIpString();
     String ssidStr = httpApiWifiSsid();
+    knobService();
     lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
   }
 

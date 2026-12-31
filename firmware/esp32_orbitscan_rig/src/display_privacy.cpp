@@ -33,33 +33,4 @@ int DisplayPrivacy::timeLeft(uint32_t nowMs) {
   return static_cast<int>(static_cast<uint64_t>(m_forMs - (nowMs - m_sinceMs)) * 1000U / m_forMs);
 }
 
-KnobPress KnobReader::update(bool down, uint32_t nowMs, bool twoMatters) {
-  if (down != m_down) {
-    m_down = down;
-    if (down) {
-      m_downMs = nowMs;
-      m_holdReported = false;
-      return KNOB_NONE;
-    }
-    const bool second = m_waiting;
-    m_waiting = false;
-    if (m_holdReported || nowMs - m_downMs >= m_shortMaxMs) return KNOB_NONE;  // Neither short nor long
-    m_heldMs = nowMs - m_downMs;
-    if (second) return KNOB_TWICE;
-    if (!twoMatters) return KNOB_ONCE;
-    m_waiting = true;
-    m_upMs = nowMs;
-    return KNOB_NONE;
-  }
-  if (m_down) {
-    if (m_holdReported || nowMs - m_downMs < m_holdMs) return KNOB_NONE;
-    m_holdReported = true;
-    m_heldMs = nowMs - m_downMs;
-    return KNOB_HOLD;
-  }
-  if (!m_waiting || nowMs - m_upMs < m_gapMs) return KNOB_NONE;
-  m_waiting = false;
-  return KNOB_ONCE;
-}
-
 }  // namespace orbitscan

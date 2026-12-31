@@ -10,8 +10,8 @@
 #include <math.h>
 #include <string.h>
 
-#include "display_privacy.h"
 #include "http_api.h"
+#include "knob_ui.h"
 #include "lcd_ui.h"
 
 static Servo armServo;
@@ -399,6 +399,18 @@ void configureElevationPins() {
   }
 }
 
+void changeElevationDrive(int elevMode, float gearRatio, bool dirInvert) {
+  // Safety interlock: immediately stop arm, disable outputs (servo detach + ELEV_EN HIGH), and require explicit re-home!
+  g_interlock.elevMode = elevMode;
+  g_interlock.elevationGearRatio = gearRatio;
+  g_interlock.elevDirInvert = dirInvert;
+  g_interlock.armHomed = false;
+  g_elevFirstHomePending = true;
+  g_armDeg = ARM_PARK_DEG;
+  g_armTargetDeg = ARM_PARK_DEG;
+  configureElevationPins();
+}
+
 void releaseStepperCoils() {
   // Cancel any pending NEMA 17 inter-stop hold and disable turntable TMC2209 immediately on GPIO 23.
   // NOTE: Intentionally does NOT release XL PIN_ELEV_EN so the 415 mm arm never drops or back-drives!
@@ -483,6 +495,14 @@ void startElevationHoming() {
                   g_interlock.elevationGearRatio, g_interlock.elevDirInvert ? 1 : 0,
                   g_elevFirstHomePending ? 3.0f : 10.0f, g_homeMaxSteps);
   }
+}
+
+void goToStart() {
+  float rem = fmodf(currentTurntableDeg(), 360.0f);
+  if (rem > 180.0f) rem -= 360.0f;
+  if (rem < -180.0f) rem += 360.0f;
+  startTurntableMove(currentTurntableDeg() - rem);
+  startElevationHoming();
 }
 
 bool startArmProbe(float deltaDeg) {
@@ -1010,6 +1030,7 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
     doc["action"] = action;
     doc["seq"] = seq;
     doc["press_ms"] = pressMs;
+    if (g_menuSettings.photos > 0) doc["photos"] = g_menuSettings.photos;
     doc["hostname"] = httpApiFullHostname();
     doc["rig_name"] = httpApiRigName();
     doc["ip"] = httpApiCurrentIpString();
@@ -1033,6 +1054,9 @@ static void dispatchButtonAction(const char* action, uint32_t pressMs) {
   }
 }
 
+void startScanAtRig(uint32_t pressMs) { dispatchButtonAction("start_scan", pressMs); }
+void stopAtRig(uint32_t pressMs) { dispatchButtonAction("abort_scan", pressMs); }
+
 void updateButton() {
   bool raw = digitalRead(PIN_START_BUTTON);  // HIGH = released, LOW = pressed
   unsigned long now = millis();
@@ -1046,12 +1070,5 @@ void updateButton() {
     g_buttonStableState = raw;
   }
 
-  // Two quick presses show the details that privacy mode hides. Holding stops at once, without waiting for release.
-  static orbitscan::KnobReader knob(BTN_SHORT_MAX_MS, BTN_LONG_PRESS_MS, BTN_SECOND_PRESS_MS);
-  switch (knob.update(!g_buttonStableState, static_cast<uint32_t>(now), lcdPrivacy() && lcdIsDetected())) {
-    case orbitscan::KNOB_ONCE: dispatchButtonAction("start_scan", knob.heldMs()); break;
-    case orbitscan::KNOB_HOLD: dispatchButtonAction("abort_scan", knob.heldMs()); break;
-    case orbitscan::KNOB_TWICE: lcdToggleDetails(); break;
-    default: break;
-  }
+  knobButton(!g_buttonStableState);
 }

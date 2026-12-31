@@ -8,6 +8,7 @@
 #include "config.h"
 #include "display_privacy.h"
 #include "http_api.h"
+#include "knob_ui.h"
 #include "motion_controller.h"
 #include "safety_interlocks.h"
 
@@ -35,7 +36,7 @@ static bool          g_lcdBannerActive = false;
 static unsigned long g_lcdBannerUntilMs = 0UL;
 static char          g_lcdBannerLines[2][17] = {"                ", "                "};
 
-static constexpr unsigned long SCREEN_PAGE_MS = 100UL;     // How often the page for the screen is put together
+static constexpr unsigned long SCREEN_PAGE_MS = 20UL;      // How often the page is put together. It follows the knob
 static constexpr unsigned long SCREEN_FLUSH_MS = 40UL;     // Longest wait for the screen before a motion
 static constexpr unsigned long SCREEN_SIGNAL_MS = 3000UL;  // Slow, so that the Wi-Fi bars do not flicker
 static orbitscan::Screens    g_screens;
@@ -43,7 +44,9 @@ static orbitscan::ScreenPage g_page;
 static char                  g_screenChoice[SCREEN_CHOICE_SIZE] = "auto";
 static bool                  g_screenChanged = false;  // Another screen was chosen, so start again with that one
 static bool                  g_serialPinsFree = false;
+static unsigned long         g_screenUsedMs = 0UL;     // The last turn, press or message, for turning dark
 
+static constexpr int SCREEN_DIM = 4;  // Percent, when Studio asks for the display light off. Still readable up close
 static constexpr unsigned long DETAILS_MS = 20000UL;        // How long two presses show the hidden details
 static constexpr unsigned long DETAILS_SETUP_MS = 60000UL;  // Typing a password into a phone takes longer
 static orbitscan::DisplayPrivacy g_privacy;
@@ -164,9 +167,11 @@ static void fillPage(bool apMode, bool wifiConnected, const char* ipStr, const c
 
   const bool idle = (g_page.tone == orbitscan::SCREEN_TONE_IDLE || g_page.tone == orbitscan::SCREEN_TONE_DONE);
   const char* hint1 = apMode ? "Wi-Fi password:" : (idle ? "Press: start scan" : "");
-  const char* hint2 = !apMode ? "Hold: stop" : (hidden ? "Press twice to show" : httpApiSetupPassword());
+  const char* hint2 = (idle && knobTurns()) ? "Turn: menu" : "Hold: stop";
+  if (apMode) hint2 = hidden ? "Press twice to show" : httpApiSetupPassword();
   orbitscan::screenCopyText(g_page.hint1, sizeof(g_page.hint1), hint1);
   orbitscan::screenCopyText(g_page.hint2, sizeof(g_page.hint2), hint2);
+  menuShow(g_page);
 }
 
 static void fillPageAndFlush() {
@@ -233,6 +238,7 @@ void lcdSetPrivacy(bool on) {
 }
 
 bool lcdPrivacy() { return g_privacy.enabled(); }
+bool lcdHidesDetails() { return g_privacy.hides(millis()); }
 
 void lcdToggleDetails() {
   if (isMotionActive() || g_privacy.hide()) return;
@@ -248,6 +254,7 @@ void lcdTriggerBanner(const char* line1, const char* line2, unsigned long durati
   orbitscan::sanitizeLcdLinePure(line2, g_lcdBannerLines[1]);
   g_lcdBannerActive = true;
   g_lcdBannerUntilMs = millis() + durationMs;
+  g_screenUsedMs = millis();
   g_lcdDirty = true;
 }
 
@@ -270,6 +277,7 @@ void lcdSetOverride(const char* rawLine1,
   g_lcdOverrideActive = true;
   g_lcdOverrideHasExpiry = (clampedTtl > 0.0f);
   g_lcdOverrideUntilMs = millis() + static_cast<unsigned long>(clampedTtl * 1000.0f);
+  g_screenUsedMs = millis();
   g_lcdBannerActive = false;
   g_lcdDirty = true;
 }
@@ -277,6 +285,7 @@ void lcdSetOverride(const char* rawLine1,
 void lcdInit(const char* bootTitle) {
   g_lcdDetected = false;
   g_lcdAddr = 0x00;
+  knobStop();
 
   const orbitscan::ScreenEntry* screen = orbitscan::findScreen(g_screenChoice);
   if (screen != nullptr && screen->usesI2cPins) return;  // That screen needs the pins for itself
@@ -296,6 +305,8 @@ void lcdInit(const char* bootTitle) {
   if (!g_lcdDetected) {
     Serial.printf("[LCD] No 1602 I2C display detected on SDA=GPIO%d, SCL=GPIO%d (probed 0x3F, 0x27).\n",
                   PIN_LCD_SDA, PIN_LCD_SCL);
+    Wire.end();
+    knobStart();
     return;
   }
 
@@ -353,6 +364,30 @@ static void lcdComposeLocalState(bool apMode,
   orbitscan::sanitizeLcdLinePure("Tap Btn: Start", line2);
 }
 
+static bool screenIsDark() {
+  const unsigned long after = static_cast<unsigned long>(g_menuSettings.darkAfterMin) * 60000UL;
+  return after > 0UL && g_screens.ready() && static_cast<unsigned long>(millis() - g_screenUsedMs) >= after;
+}
+
+static int screenLight() {
+  if (screenIsDark()) return 0;
+  const bool dim = g_lcdOverrideActive && !g_lcdOverrideBacklight && !g_lcdBannerActive;
+  return dim ? min(SCREEN_DIM, g_menuSettings.brightness) : g_menuSettings.brightness;
+}
+
+bool lcdWake() {
+  const bool wasDark = screenIsDark();
+  g_screenUsedMs = millis();
+  return wasDark;
+}
+
+bool lcdMenuAllowed() {
+  if (!g_screens.ready() || g_lcdBannerActive) return false;
+  if (!g_lcdOverrideActive) return true;
+  const orbitscan::ScreenTone tone = orbitscan::screenToneFor(g_lcdOverrideLines[0]);
+  return tone == orbitscan::SCREEN_TONE_IDLE || tone == orbitscan::SCREEN_TONE_DONE;
+}
+
 // Same priority as on the 1602: a banner, then text from Studio, then the state of the rig itself
 static void serviceScreen(bool apMode, bool wifiConnected, const char* ipStr, const char* wifiSsid) {
   static unsigned long lastPageMs = 0UL;
@@ -368,12 +403,14 @@ static void serviceScreen(bool apMode, bool wifiConnected, const char* ipStr, co
     } else if (!wifiConnected) {
       orbitscan::screenSetStatus(g_page, "Wi-Fi lost", "Retrying...");
     } else {
-      orbitscan::screenSetStatus(g_page, "Ready", "Press to scan");
+      char photos[17] = "Press to scan";
+      if (g_menuSettings.photos > 0) snprintf(photos, sizeof(photos), "%d photos", g_menuSettings.photos);
+      orbitscan::screenSetStatus(g_page, "Ready", photos);
     }
     fillPage(apMode, wifiConnected, ipStr, wifiSsid);
     g_page.starting = false;
-    g_page.backlight = g_lcdBannerActive || !g_lcdOverrideActive || g_lcdOverrideBacklight;
-    g_page.urgent = g_lcdBannerActive || g_lcdOverrideActive;
+    g_page.light = screenLight();
+    g_page.urgent = g_lcdBannerActive || g_lcdOverrideActive || menuIsOpen();
     const char* note = apMode ? "Wi-Fi setup" : (wifiConnected ? "Connected" : "No Wi-Fi yet");
     orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), note);
   }
@@ -383,6 +420,7 @@ static void serviceScreen(bool apMode, bool wifiConnected, const char* ipStr, co
 void lcdServiceWhileConnecting(const char* wifiSsid) {
   fillPage(false, false, "", wifiSsid);
   g_page.starting = true;
+  g_page.light = screenLight();
   orbitscan::screenCopyText(g_page.note, sizeof(g_page.note), "Connecting to Wi-Fi");
   g_screens.service(g_page);
 }
