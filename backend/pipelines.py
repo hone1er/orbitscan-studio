@@ -22,6 +22,7 @@ from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
+import os
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -682,6 +683,90 @@ async def _fetch_upstream_artifacts(
     return fetched, total_bytes
 
 
+async def _notify_pipeline_outcome(
+    run: Dict[str, Any],
+    *,
+    paused_step: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Deliver deduplicated notifications on pipeline pause, completion (print started/uploaded), or failure."""
+    try:
+        from backend import notifier
+
+        run_id = str(run.get("run_id") or "")
+        raw_sid = run.get("session_id")
+        session_id = str(raw_sid or run_id)
+        pipeline_name = str(run.get("pipeline_name") or run.get("pipeline_id") or "Pipeline")
+        part_name = str(_load_session_context(raw_sid).get("name") or session_id)
+        skip_osa = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        status = str(run.get("status") or "").strip().lower()
+
+        if status == "waiting_input":
+            sr = paused_step if isinstance(paused_step, dict) else {}
+            step_id = str(sr.get("step_id") or "step")
+            step_label = str(sr.get("label") or sr.get("extension_id") or step_id)
+            oq = sr.get("open_questions")
+            first_q = str(oq[0]).strip() if isinstance(oq, list) and oq and str(oq[0]).strip() else ""
+            msg = first_q or str(sr.get("message") or "Waiting for your input in OrbitScan Studio.")
+            await notifier.notify_event(
+                "need_help",
+                session_id,
+                f"OrbitScan Action Needed: {part_name}",
+                f"{step_label}: {msg}"[:320],
+                dedupe_key=f"pipeline:{run_id}:waiting:{step_id}:{run.get('paused_job_id') or '0'}",
+                skip_osascript=skip_osa,
+            )
+            return
+
+        if status == "completed":
+            step_results = [s for s in (run.get("step_results") or []) if isinstance(s, dict)]
+            printer_out: Optional[Dict[str, Any]] = None
+            for sr in reversed(step_results):
+                out = sr.get("outputs") if isinstance(sr.get("outputs"), dict) else {}
+                if out.get("print_started") is True or out.get("uploaded") is True:
+                    printer_out = out
+                    break
+            if printer_out is not None:
+                printer = str(printer_out.get("printer_name") or "printer").strip() or "printer"
+                fil = str(printer_out.get("selected_filament") or printer_out.get("material") or "").strip()
+                if printer_out.get("print_started") is True:
+                    title = f"Print Started on {printer}: {part_name}"
+                    body = f"{pipeline_name} finished — print started on {printer}" + (f" ({fil})" if fil else "") + "."
+                else:
+                    title = f"Uploaded to {printer}: {part_name}"
+                    body = f"{pipeline_name} finished — sliced file uploaded to {printer}."
+                await notifier.notify_event(
+                    "printer_dispatch",
+                    session_id,
+                    title,
+                    body[:320],
+                    dedupe_key=f"pipeline:{run_id}:completed",
+                    skip_osascript=skip_osa,
+                )
+            else:
+                await notifier.notify_event(
+                    "extension_complete",
+                    session_id,
+                    f"OrbitScan Pipeline Complete: {part_name}",
+                    f"{pipeline_name} completed ({len(step_results)} step(s))."[:320],
+                    dedupe_key=f"pipeline:{run_id}:completed",
+                    skip_osascript=skip_osa,
+                )
+            return
+
+        if status == "failed":
+            err_msg = str(run.get("error") or "Pipeline failed")
+            await notifier.notify_event(
+                "extension_error",
+                session_id,
+                f"OrbitScan Pipeline Failed: {part_name}",
+                f"{pipeline_name}: {err_msg}"[:320],
+                dedupe_key=f"pipeline:{run_id}:failed",
+                skip_osascript=skip_osa,
+            )
+    except Exception:
+        pass
+
+
 async def _execute_steps_from(
     run: Dict[str, Any],
     pipeline: Dict[str, Any],
@@ -946,6 +1031,7 @@ async def _execute_steps_from(
                 run["paused_job_id"] = job_id
                 run["updated_at"] = _now_iso()
                 await _persist_run_snapshot(run)
+                await _notify_pipeline_outcome(run, paused_step=step_res)
                 return run
 
             if cur_status in FAILED_STATUSES or not dispatch_res.get("ok", True):
@@ -1015,6 +1101,7 @@ async def _execute_steps_from(
     run["finished_at"] = _now_iso()
     run["updated_at"] = _now_iso()
     await _persist_run_snapshot(run)
+    await _notify_pipeline_outcome(run)
     return run
 
 
@@ -1175,6 +1262,7 @@ async def resume_pipeline_run(
             run["status"] = "waiting_input"
             run["updated_at"] = _now_iso()
             await _persist_run_snapshot(run)
+            await _notify_pipeline_outcome(run, paused_step=step_res)
             return run
 
         if cur_status in FAILED_STATUSES:

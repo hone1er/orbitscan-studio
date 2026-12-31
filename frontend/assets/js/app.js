@@ -6763,36 +6763,40 @@ import {
       );
     }
 
-    async function acknowledgePartFlip(status, userNote = "") {
-      if (!currentSession?.id) return false;
+    async function acknowledgePartFlip(status, userNote = "", { resumeAgent = true } = {}) {
+      if (!currentSession?.id) return null;
       const sid = currentSession.id;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/active-vision/flip-ack`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status, user_note: userNote }),
+          body: JSON.stringify({ status, user_note: userNote, resume_agent: resumeAgent }),
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
           showToast("Flip confirmation failed", err.detail || res.statusText, "error");
-          return false;
+          return null;
         }
         const out = await res.json();
         if (currentSession?.id === sid && out.flip_request) {
           currentSession.part_flip_request = out.flip_request;
           renderAiFlipRequestBanner(out.flip_request);
         }
-        return true;
+        return out;
       } catch (err) {
         showToast("Flip confirmation failed", String(err?.message || err), "error");
-        return false;
+        return null;
       }
     }
 
     document.getElementById("btnAckPartFlipped")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Confirming…", async () => {
-        if (await acknowledgePartFlip("flipped")) {
-          showToast("Flip confirmed", "Marked part as flipped — agent can now inspect the other side.", "ok");
+        const out = await acknowledgePartFlip("flipped");
+        if (out) {
+          const msg = out.cad_job_resumed?.resumed
+            ? "CAD agent automatically resumed to inspect the flipped side."
+            : "Marked part as flipped — agent can now inspect the other side.";
+          showToast("Flip confirmed", msg, "ok");
         }
       })
     );
@@ -6803,7 +6807,7 @@ import {
     );
     document.getElementById("btnFlipStartPass2")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Starting Side 2…", async () => {
-        await acknowledgePartFlip("flipped");
+        await acknowledgePartFlip("flipped", "Starting full Side 2 scan", { resumeAgent: false });
         studioShellRef?.setStage?.(1);
         await startSameProjectFlipPass({ resetPass2: false });
       })

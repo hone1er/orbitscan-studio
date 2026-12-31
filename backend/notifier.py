@@ -283,7 +283,7 @@ async def _send_ntfy_notification(
         endpoint = f"{safe_server}/{topic}"
     except ValueError as exc:
         return {"attempted": False, "ok": False, "error": str(exc)[:200]}
-    priority = "high" if event_type in ("need_help", "extension_error", "recon_failed") else "default"
+    priority = "high" if event_type in ("need_help", "extension_error", "recon_failed", "part_flip_requested", "cad_failed") else "default"
     headers = {
         "Title": _sanitize_header(title),
         "Priority": priority,

@@ -757,3 +757,88 @@ def test_pipeline_filters_traversal_artifacts_returned_inline(
         assert all(".." not in str(a.get("relpath", "")) for a in arts), arts
         assert all(".." not in str(a.get("proxy_url", "")) for a in arts), arts
         assert [a["relpath"] for a in arts] == ["safe.txt"]
+
+
+def test_pipeline_emits_notifications_on_print_started_waiting_and_failed(
+    pipeline_env: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend import extensions
+
+    events: List[Dict[str, Any]] = []
+
+    async def _fake_notify(event_type: str, slug: str, title: str, body: str, **kwargs: Any) -> Dict[str, Any]:
+        events.append({"event_type": event_type, "slug": slug, "title": title, "body": body, **kwargs})
+        return {"delivered": True}
+
+    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+
+    mode = {"state": "print_started"}
+
+    async def _fake_dispatch(ext_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if mode["state"] == "print_started":
+            return {
+                "ok": True,
+                "extension_id": ext_id,
+                "job_id": "j_print_ok",
+                "status": "completed",
+                "message": "Print started on H2C",
+                "result": {
+                    "status": "completed",
+                    "outputs": {
+                        "print_started": True,
+                        "uploaded": True,
+                        "printer_name": "H2C",
+                        "selected_filament": "A2 PETG HF Red",
+                    },
+                },
+            }
+        if mode["state"] == "waiting":
+            return {
+                "ok": True,
+                "extension_id": ext_id,
+                "job_id": "j_wait",
+                "status": "waiting_input",
+                "message": "Bed clear?",
+                "result": {
+                    "status": "waiting_input",
+                    "open_questions": ["Confirm printer bed is clear before heating."],
+                },
+            }
+        return {
+            "ok": False,
+            "extension_id": ext_id,
+            "job_id": "j_fail",
+            "status": "failed",
+            "message": "Printer offline",
+            "result": {"status": "failed", "error": "Printer offline"},
+        }
+
+    monkeypatch.setattr(extensions, "dispatch_extension_run", _fake_dispatch)
+
+    with TestClient(app) as client:
+        client.post(
+            "/api/pipelines",
+            json={
+                "id": "pipe_notify_test",
+                "name": "Prep to Bambu",
+                "steps": [{"step_id": "bambu", "extension_id": "bambu-studio", "label": "Bambu Print", "trigger_on": "pipeline_start"}],
+            },
+        )
+
+        r1 = client.post("/api/pipelines/pipe_notify_test/run", json={"wait": True})
+        assert r1.status_code == 200
+        assert events[-1]["event_type"] == "printer_dispatch"
+        assert "Print Started on H2C" in events[-1]["title"]
+        assert "A2 PETG HF Red" in events[-1]["body"]
+
+        mode["state"] = "waiting"
+        r2 = client.post("/api/pipelines/pipe_notify_test/run", json={"wait": True})
+        assert r2.status_code == 200
+        assert events[-1]["event_type"] == "need_help"
+        assert "Confirm printer bed is clear" in events[-1]["body"]
+
+        mode["state"] = "failed"
+        r3 = client.post("/api/pipelines/pipe_notify_test/run", json={"wait": True})
+        assert r3.status_code == 200
+        assert events[-1]["event_type"] == "extension_error"
+        assert "Printer offline" in events[-1]["body"]

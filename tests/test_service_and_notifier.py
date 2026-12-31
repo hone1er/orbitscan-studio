@@ -354,3 +354,41 @@ def test_main_server_mounts_notifications_and_skips_bg_loops_under_pytest(
         assert r.status_code == 200
         assert "config" in r.json() and "service_status" in r.json()
 
+
+def test_ntfy_uses_high_priority_for_part_flip_and_cad_failed(monkeypatch: pytest.MonkeyPatch):
+    captured: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+    class _FakeClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url, content=None, headers=None):
+            captured.append({"url": url, "headers": dict(headers or {}), "content": content})
+            return _FakeResp()
+
+    monkeypatch.setattr(notifier.httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(notifier, "validate_outbound_url", lambda u: u)
+
+    for ev_type, expected_prio in (
+        ("part_flip_requested", "high"),
+        ("cad_failed", "high"),
+        ("printer_dispatch", "default"),
+    ):
+        res = asyncio.run(
+            notifier._send_ntfy_notification("https://ntfy.sh", "orbitscan-test", ev_type, "Title", "Body")
+        )
+        assert res["ok"] is True
+        assert captured[-1]["headers"]["Priority"] == expected_prio
+

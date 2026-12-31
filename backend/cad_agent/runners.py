@@ -2458,6 +2458,137 @@ def _drain_pending_user_messages(job: Dict[str, Any]) -> str:
     return "\n\nLIVE USER STEERING NOTES:\n" + "\n".join(f"- {n}" for n in notes)
 
 
+def _read_session_part_flip_request(sdir: Path) -> Optional[Dict[str, Any]]:
+    """Safely read `part_flip_request` from `scans/{sid}/session.json` without following symlinks."""
+    try:
+        if SCANS_DIR.is_symlink() or sdir.is_symlink():
+            return None
+        meta_path = sdir / "session.json"
+        if not meta_path.is_file() or meta_path.is_symlink():
+            return None
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("part_flip_request"), dict):
+            return data["part_flip_request"]
+    except Exception:
+        return None
+    return None
+
+
+def _find_active_t3_job_for_session(session_id: str) -> Optional[Dict[str, Any]]:
+    """Return the active T3 Code CAD job for `session_id`, preferring one paused for a part flip."""
+    clean_sid = str(session_id or "").strip()
+    if not clean_sid:
+        return None
+    candidates: list[Dict[str, Any]] = []
+    for job in _JOBS.values():
+        if not isinstance(job, dict):
+            continue
+        if str(job.get("scan_id") or "") != clean_sid:
+            continue
+        if not str(job.get("thread_id") or "").strip():
+            continue
+        if str(job.get("status") or "").lower() not in ("waiting_input", "running", "queued"):
+            continue
+        candidates.append(job)
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda j: (
+            1 if j.get("waiting_for_part_flip") is True else 0,
+            1 if str(j.get("status") or "").lower() == "waiting_input" else 0,
+            float(j.get("started_epoch") or 0.0),
+        ),
+        reverse=True,
+    )
+    return candidates[0]
+
+
+def mark_part_flip_resuming(session_id: str, *, grace_s: float = 25.0) -> Optional[str]:
+    """Set a short resume grace window before session.json clears a pending part-flip request."""
+    job = _find_active_t3_job_for_session(session_id)
+    if job is None:
+        return None
+    job["flip_resume_grace_until"] = time.monotonic() + float(grace_s)
+    return str(job.get("id") or "") or None
+
+
+async def resume_cad_job_after_part_flip(
+    session_id: str,
+    flip_req: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Wake an active T3 Code CAD job thread after the user confirms or dismisses a part flip."""
+    job = _find_active_t3_job_for_session(session_id)
+    if job is None:
+        return {"resumed": False, "reason": "no_active_t3_job"}
+    job_id = str(job.get("id") or "")
+    thread_id = str(job.get("thread_id") or "").strip()
+    t3_bin = _find_t3_bin()
+    if not t3_bin:
+        job["flip_resume_grace_until"] = 0.0
+        return {"resumed": False, "reason": "t3_cli_not_found", "job_id": job_id}
+
+    job["flip_resume_grace_until"] = time.monotonic() + 25.0
+    ack_status = str(flip_req.get("status") or "flipped").strip().lower()
+    user_note = str(flip_req.get("user_note") or "").strip()[:300]
+    note_clause = f" (note: {user_note})" if user_note else ""
+    if ack_status == "dismissed":
+        wake_msg = (
+            f"The user dismissed the part-flip request{note_clause}. "
+            "Please proceed using the existing scan and photos and finish building and verifying rebuilt_cad_mm.stl."
+        )
+        activity = "Flip dismissed · Resuming CAD agent..."
+        delivery_tag = "Flip dismissed · Resuming agent"
+    else:
+        wake_msg = (
+            f"The user confirmed they physically flipped the part over on the platter{note_clause}. "
+            "Please check active_vision_status, capture any needed close-up photos of the newly exposed "
+            "underside/features (or inspect any new scan frames), and finish building and verifying rebuilt_cad_mm.stl."
+        )
+        activity = "Part flipped · Resuming CAD agent..."
+        delivery_tag = "Part flipped · Resuming agent"
+
+    proc = await asyncio.to_thread(
+        process_launcher.run_cmd,
+        [t3_bin, "thread", "send", "--", thread_id, wake_msg],
+        cwd=str(ROOT_DIR),
+        env=_t3_subprocess_env(),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        job["flip_resume_grace_until"] = 0.0
+        return {
+            "resumed": False,
+            "job_id": job_id,
+            "thread_id": thread_id,
+            "error": (proc.stderr or proc.stdout or "")[:240],
+        }
+
+    job["status"] = "running"
+    job["pending_question"] = None
+    job["waiting_for_part_flip"] = False
+    job["latest_activity"] = activity
+    append_job_chat_event(job, {
+        "id": f"flip_ack_{job_id}_{int(time.time() * 1000)}",
+        "type": "user",
+        "sender": "You",
+        "text": wake_msg,
+        "delivery_mode": "reply_resuming",
+        "delivery_tag": delivery_tag,
+        "ts": round(time.time(), 3),
+    })
+    scan_id = str(job.get("scan_id") or session_id)
+    try:
+        sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / scan_id)
+        job_dir = ensure_within_dir(SCANS_DIR, sdir / "cad_job" / job_id)
+        _save_job_state(job_dir, job)
+    except Exception:
+        pass
+    emit_cad_job_updated(job)
+    return {"resumed": True, "job_id": job_id, "thread_id": thread_id}
+
+
 async def _poll_t3_thread_live(
     *,
     job: Dict[str, Any],
@@ -2470,6 +2601,8 @@ async def _poll_t3_thread_live(
     """Poll `t3 thread show` live while watching `job_dir/` and `_mcp_trace.jsonl`."""
     job["log"].append(f"T3 thread {thread_id} running live — streaming progress updates...")
     timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
+    max_wait_s = max(60.0, float(os.environ.get("ORBITSCAN_CAD_WAIT_INPUT_MAX_S", "14400") or "14400"))
+    wait_paused_s = 0.0
     deadline = time.monotonic() + timeout_s
     seen_msg_keys: set[str] = set()
     seen_files: set[str] = set()
@@ -2624,16 +2757,50 @@ async def _poll_t3_thread_live(
         pending_req = int(t_info.get("pendingRequestCount") or 0)
         pending_bg = t_info.get("pendingBackgroundTasks") or []
 
-        if pending_req > 0 or (t_status == "waiting" and not pending_bg and not active_run):
+        if active_run:
+            job["flip_resume_grace_until"] = 0.0
+        flip_req = _read_session_part_flip_request(sdir_for_trace)
+        flip_pending = isinstance(flip_req, dict) and str(flip_req.get("status") or "").strip().lower() == "pending"
+        waiting_for_flip = (
+            flip_pending
+            and not active_run
+            and not pending_bg
+            and t_status not in ("failed", "interrupted", "cancelled")
+        )
+
+        if pending_req > 0 or (t_status == "waiting" and not pending_bg and not active_run) or waiting_for_flip:
+            was_waiting = job.get("status") == "waiting_input"
+            was_flip_wait = job.get("waiting_for_part_flip") is True
             job["status"] = "waiting_input"
-            job["pending_question"] = assistant_texts[-1][:1500] if assistant_texts else "Agent is waiting for your reply."
+            if waiting_for_flip and isinstance(flip_req, dict):
+                job["waiting_for_part_flip"] = True
+                reason_txt = str(flip_req.get("reason") or "Please flip the part over on the platter.").strip()
+                orient_txt = str(flip_req.get("target_orientation") or "").strip()
+                job["pending_question"] = (
+                    f"{reason_txt} — {orient_txt}" if orient_txt else reason_txt
+                )[:1500]
+                job["latest_activity"] = "Paused · Waiting for you to flip the part over"
+            else:
+                job["waiting_for_part_flip"] = False
+                job["pending_question"] = (
+                    assistant_texts[-1][:1500] if assistant_texts else "Agent is waiting for your reply."
+                )
+            if wait_paused_s < max_wait_s:
+                deadline += 4.0
+                wait_paused_s += 4.0
+            if not was_waiting or (waiting_for_flip and not was_flip_wait):
+                _save_job_state(job_dir, job)
+                emit_cad_job_updated(job)
             continue
         else:
             if job.get("status") == "waiting_input":
                 job["status"] = "running"
                 job["pending_question"] = None
+            job["waiting_for_part_flip"] = False
 
         if t_status in ("completed", "idle", "settled") and not active_run:
+            if time.monotonic() < float(job.get("flip_resume_grace_until") or 0.0):
+                continue
             return assistant_texts[-1] if assistant_texts else ""
         if t_status in ("failed", "interrupted", "cancelled"):
             if t_status in ("failed", "interrupted"):

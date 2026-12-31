@@ -1187,3 +1187,184 @@ def test_mcp_and_provider_schemas_allow_continuous_zoom_0_5_to_8_0(
     mcp_mesh_tools.plan_nbv_views("sess_zoom", prefer_closeup_zoom=7.5)
     assert [e["payload"]["zoom_factor"] for e in seen[:6]] == [0.5, 1.0, 3.25, 4.0, 6.75, 8.0]
     assert seen[6]["payload"]["prefer_closeup_zoom"] == 7.5
+
+
+def test_t3_cad_job_pauses_on_pending_part_flip_and_resumes_on_ack(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    import time
+    from fastapi.testclient import TestClient
+
+    from backend import process_launcher, server
+    from backend.cad_agent import runners as cad_runners
+
+    scans_dir = tmp_path / "scans"
+    sid = "scan_flip_t3"
+    job_id = "cad_flip_t3_01"
+    sdir = scans_dir / sid
+    job_dir = sdir / "cad_job" / job_id
+    job_dir.mkdir(parents=True)
+    (sdir / "session.json").write_text(
+        json.dumps(
+            {
+                "id": sid,
+                "name": "Flip Housing",
+                "frames": [],
+                "active_vision_armed": True,
+                "part_flip_request": {
+                    "id": "flip_01",
+                    "status": "pending",
+                    "reason": "Need underside bosses",
+                    "target_orientation": "Flip upside down 180 deg",
+                    "missing_features": ["bosses"],
+                    "next_action": "closeup_photos",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(cad_runners, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(cad_runners, "_find_t3_bin", lambda: "/fake/t3")
+    monkeypatch.setattr(cad_runners, "emit_cad_job_updated", lambda _j: None)
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+
+    job: Dict[str, Any] = {
+        "id": job_id,
+        "scan_id": sid,
+        "thread_id": "thread:test:flip",
+        "status": "running",
+        "stage": "executing_cad",
+        "progress": 0.5,
+        "started_epoch": time.time(),
+        "log": [],
+        "chat_events": [],
+    }
+    monkeypatch.setitem(cad_runners._JOBS, job_id, job)
+
+    async def _fast_sleep(_s: float) -> None:
+        return None
+
+    poll_state = {"calls": 0}
+    sent_cmds: List[List[str]] = []
+
+    def _fake_run_cmd(cmd: List[str], **_kw: Any) -> Any:
+        if cmd[1:3] == ["thread", "show"]:
+            poll_state["calls"] += 1
+            if poll_state["calls"] == 1:
+                # Agent requested part flip and ended turn cleanly -> must pause in waiting_input
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "thread": {"status": "completed", "activeRunId": None, "pendingRequestCount": 0},
+                            "messages": [{"role": "assistant", "text": "Please flip the part."}],
+                        }
+                    ),
+                    stderr="",
+                )
+            if poll_state["calls"] == 2:
+                # Flip ack just fired (grace period active) -> must keep polling until new run finishes
+                (sdir / "session.json").write_text(
+                    json.dumps(
+                        {
+                            "id": sid,
+                            "name": "Flip Housing",
+                            "frames": [],
+                            "active_vision_armed": True,
+                            "part_flip_request": {"id": "flip_01", "status": "flipped"},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                cad_runners.mark_part_flip_resuming(sid, grace_s=30.0)
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "thread": {"status": "idle", "activeRunId": None, "pendingRequestCount": 0},
+                            "messages": [{"role": "assistant", "text": "Please flip the part."}],
+                        }
+                    ),
+                    stderr="",
+                )
+            if poll_state["calls"] == 3:
+                # Resumed turn is running -> clears grace window
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=json.dumps(
+                        {
+                            "thread": {"status": "running", "activeRunId": "run_2", "pendingRequestCount": 0},
+                            "messages": [{"role": "assistant", "text": "Inspecting flipped side..."}],
+                        }
+                    ),
+                    stderr="",
+                )
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps(
+                    {
+                        "thread": {"status": "completed", "activeRunId": None, "pendingRequestCount": 0},
+                        "messages": [{"role": "assistant", "text": "Finished rebuilt_cad_mm.stl"}],
+                    }
+                ),
+                stderr="",
+            )
+        sent_cmds.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(process_launcher, "run_cmd", _fake_run_cmd)
+
+    # First check: _poll_t3_thread_live holds waiting_input on pending flip, honors grace window, then finishes
+    seen_waiting: List[tuple[str, bool]] = []
+    orig_emit = cad_runners.emit_cad_job_updated
+
+    def _capture_emit(j: Dict[str, Any]) -> None:
+        seen_waiting.append((str(j.get("status")), j.get("waiting_for_part_flip") is True))
+        orig_emit(j)
+
+    monkeypatch.setattr(cad_runners, "emit_cad_job_updated", _capture_emit)
+    final_reply = asyncio.run(
+        cad_runners._poll_t3_thread_live(
+            job=job,
+            job_dir=job_dir,
+            t3_bin="/fake/t3",
+            t3_env={},
+            thread_id="thread:test:flip",
+        )
+    )
+    assert final_reply == "Finished rebuilt_cad_mm.stl"
+    assert ("waiting_input", True) in seen_waiting
+    assert poll_state["calls"] == 4
+
+    # Second check: flip-ack sends `t3 thread send` when resume_agent is true (default), skips when false
+    job["status"] = "waiting_input"
+    job["waiting_for_part_flip"] = True
+    with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+        r_skip = client.post(
+            f"/api/sessions/{sid}/active-vision/flip-ack",
+            json={"status": "flipped", "resume_agent": False},
+        )
+        assert r_skip.status_code == 200
+        assert r_skip.json()["cad_job_resumed"] == {"resumed": False, "reason": "skipped_by_caller"}
+        assert sent_cmds == []
+
+        r_res = client.post(
+            f"/api/sessions/{sid}/active-vision/flip-ack",
+            json={"status": "flipped", "user_note": "Flipped cleanly"},
+        )
+        assert r_res.status_code == 200
+        assert r_res.json()["cad_job_resumed"] == {
+            "resumed": True,
+            "job_id": job_id,
+            "thread_id": "thread:test:flip",
+        }
+        assert len(sent_cmds) == 1
+        assert sent_cmds[0][:5] == ["/fake/t3", "thread", "send", "--", "thread:test:flip"]
+        assert "Flipped cleanly" in sent_cmds[0][5]
+        assert job["status"] == "running"
+        assert job["waiting_for_part_flip"] is False

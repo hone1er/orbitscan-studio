@@ -759,8 +759,9 @@ _PART_FLIP_GUIDANCE_RULE = (
     "`target_orientation`, `missing_features`, and `next_action` (`\"closeup_photos\"`, `\"pass2_scan\"`, or `\"either\"`). "
     "This immediately sends a notification (macOS alert, phone push, and Studio banner) asking the user to flip the part over. "
     "Works whether or not Active Vision rig control is armed. Prefer requesting a flip over guessing hidden geometry, "
-    "then summarize what you need flipped and check `active_vision_status` for `part_flip_request.status == \"flipped\"` "
-    "once the user confirms.\n\n"
+    "then summarize what you need flipped and end your turn cleanly (do NOT sleep or poll in a loop) — OrbitScan Studio "
+    "holds the CAD job in `waiting_input` and automatically resumes your thread once the user confirms the flip. "
+    "When resumed, check `active_vision_status` for `part_flip_request.status == \"flipped\"` before capturing flipped close-ups.\n\n"
 )
 
 

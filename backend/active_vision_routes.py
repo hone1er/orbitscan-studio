@@ -2389,11 +2389,22 @@ async def acknowledge_active_vision_part_flip(
     if not isinstance(raw_note, str):
         raise HTTPException(status_code=400, detail="user_note must be a string")
     clean_note = _strip_ctrl_chars(raw_note, max_len=300)
+    resume_agent = True
+    if "resume_agent" in body:
+        resume_agent = _parse_strict_bool(body.get("resume_agent"), "resume_agent")
 
     hub = _require_ctx("get_hub")()
     load_session = _require_ctx("load_session")
     save_session = _require_ctx("save_session")
     _require_ctx("session_dir")(session_id)
+
+    if resume_agent:
+        try:
+            from backend import cad_agent
+
+            cad_agent.mark_part_flip_resuming(session_id)
+        except Exception:
+            pass
 
     now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
     async with hub.session_lock(session_id):
@@ -2429,8 +2440,19 @@ async def acknowledge_active_vision_part_flip(
     except Exception:
         pass
 
+    resume_res: Dict[str, Any] = {"resumed": False, "reason": "skipped_by_caller"}
+    if resume_agent:
+        try:
+            from backend import cad_agent
+
+            resume_res = await cad_agent.resume_cad_job_after_part_flip(session_id, flip_req)
+        except Exception as exc:
+            logger.warning("Failed to auto-resume CAD job after part flip for session=%s: %s", session_id, exc)
+            resume_res = {"resumed": False, "reason": "error", "error": str(exc)[:200]}
+
     return {
         "ok": True,
         "session_id": session_id,
         "flip_request": flip_req,
+        "cad_job_resumed": resume_res,
     }
