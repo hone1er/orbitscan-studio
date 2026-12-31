@@ -200,6 +200,7 @@ void settingsScenario();
 void pressesScenario();
 void motorsScenario();
 void takeOverScenario();
+void homingScenario();
 void stopScenario();
 void servoScenario();
 void menuLimitsScenario();

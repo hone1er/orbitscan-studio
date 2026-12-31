@@ -686,6 +686,34 @@ void takeOverScenario() {
   assert(in("Move") && on("Turn table") && !menu.setting);
 }
 
+// However often the arm is told to go to its start, it looks for the switch there for 60 degrees at most
+void homingScenario() {
+  rig.motorizedArm = true;
+  rig.switchWorks = false;
+  powerUp(false);
+  goToStart();
+  for (int i = 0; i < 3; i++) {
+    run(5000.0);
+    assert(isMotionActive());
+    goToStart();
+  }
+  untilItStands();
+  assert(near(rig.armDeg, 30.0 - 60.0) && strcmp(page.arm, "--") == 0);
+
+  // With a switch that works, being told twice does no harm. After a stop it can start again.
+  rig.switchWorks = true;
+  rig.armDeg = 40.0;
+  for (int i = 0; i < 2; i++) {
+    goToStart();
+    run(2000.0);
+    goToStart();
+    assert(isMotionActive());
+    if (i == 0) studioStops();
+  }
+  untilItStands();
+  assert(near(rig.armDeg, 20.0) && strcmp(page.arm, "20.0") == 0);
+}
+
 void stopScenario() {
   rig.motorizedArm = true;
   powerUp(false);
