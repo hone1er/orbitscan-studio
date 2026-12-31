@@ -45,8 +45,10 @@ from backend.vision_pipeline import (
     load_image_rgb_and_exif,
 )
 
-# Valid discrete phone zoom stops (ultra-wide, wide 1x, 1.5x crop, 2x crop, tele 4x)
+# Valid discrete phone zoom stops for auto-framing (ultra-wide, wide 1x, 1.5x crop, 2x crop, tele 4x)
 VALID_ZOOM_STOPS: Tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 4.0)
+ZOOM_MIN: float = 0.5
+ZOOM_MAX: float = 8.0
 
 # Hard safety limits & nominal defaults
 DEFAULT_ARM_BOUNDS_DEG: Tuple[float, float] = (15.0, 65.0)
@@ -994,7 +996,10 @@ def plan_nbv_mesh_views(
     arm_lo, arm_hi = _validate_arm_bounds(arm_bounds_deg)
     max_v = max(1, min(MAX_NBV_VIEWS, int(max_views)))
     min_thr = max(1, int(min_views_threshold))
-    closeup_zoom = _snap_zoom(prefer_closeup_zoom)
+    zf_closeup = float(prefer_closeup_zoom)
+    if not math.isfinite(zf_closeup) or zf_closeup <= 0.0:
+        raise ValueError(f"prefer_closeup_zoom must be finite and > 0, got {prefer_closeup_zoom!r}")
+    closeup_zoom = round(max(ZOOM_MIN, min(ZOOM_MAX, zf_closeup)), 2)
     torch_below = float(enable_torch_below_deg)
 
     sample_pts, sample_normals = _sample_mesh_surface_deterministic(mesh, max_samples=2500, seed=42)

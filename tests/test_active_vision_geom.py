@@ -343,6 +343,17 @@ class TestPlanNbvMeshViews:
             assert len(v["target_xyz_mm"]) == 3
             assert v["expected_gain_pct"] > 0.0
 
+        # Continuous prefer_closeup_zoom values in [0.5, 8.0] are preserved verbatim (not snapped to 4.0)
+        plan_hi = plan_nbv_mesh_views(
+            mesh_path,
+            existing_frames,
+            max_views=8,
+            arm_bounds_deg=(18.0, 62.0),
+            min_views_threshold=2,
+            prefer_closeup_zoom=6.75,
+        )
+        assert any(v["zoom_factor"] == pytest.approx(6.75) for v in plan_hi["views"])
+
         # Verify minimal turntable motion ordering: circular travel cost is <= unsorted / worst-case sweep
         def _circ_travel(vs: List[Dict[str, Any]]) -> float:
             def _d(a: float, b: float) -> float:

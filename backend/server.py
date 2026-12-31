@@ -864,6 +864,8 @@ class HubState:
         self.upload_id_locks: "weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock]" = weakref.WeakValueDictionary()
         # Sessions whose live camera view is switched on (frames are relayed only while a Studio page is open)
         self.live_view_sessions: Set[str] = set()
+        # Newly created projects waiting to reset the connected phone's camera zoom to 1.0x once
+        self.pending_zoom_reset_sessions: Set[str] = set()
         self._session_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
         # Cached Swift engine --check result: (mtime, checked_monotonic, ready)
         self._swift_check_cache: Optional[tuple[float, float, bool]] = None
@@ -4294,6 +4296,19 @@ async def current_project() -> Dict:
     return {"id": project_id, "name": _load_session(project_id)["name"] if project_id else None}
 
 
+async def _reset_phone_zoom_for_new_project(project_id: str) -> None:
+    """Ensure a newly created project starts with the phone camera at 1.0x zoom."""
+    has_phone = any(
+        isinstance(m, dict) and m.get("role") == "single"
+        for m in hub.clients.get(project_id, {}).values()
+    )
+    if has_phone:
+        hub.pending_zoom_reset_sessions.discard(project_id)
+        await hub.broadcast(project_id, {"type": "set_zoom", "zoom": 1.0}, roles={"single"})
+    else:
+        hub.pending_zoom_reset_sessions.add(project_id)
+
+
 @app.post("/api/projects/new", response_model=SessionResponse, response_model_exclude_unset=True)
 async def new_project(payload: Dict) -> Dict:
     """Start a project and open it everywhere. Reuses the open project only if it is completely empty."""
@@ -4307,8 +4322,14 @@ async def new_project(payload: Dict) -> Dict:
                 _save_session(current, _blank_session(current, payload))
                 reused = True
         if reused:
-            return await _open_project(current)
-    return await _open_project((await create_session(payload))["id"])
+            opened = await _open_project(current)
+            await _reset_phone_zoom_for_new_project(current)
+            return opened
+    new_id = (await create_session(payload))["id"]
+    hub.pending_zoom_reset_sessions.add(new_id)
+    opened = await _open_project(new_id)
+    await _reset_phone_zoom_for_new_project(new_id)
+    return opened
 
 
 @app.post("/api/projects/{session_id}/open", response_model=SessionResponse, response_model_exclude_unset=True)
@@ -4475,6 +4496,7 @@ async def delete_session(session_id: str) -> Dict:
         raise HTTPException(status_code=404, detail="Session not found")
 
     hub.live_view_sessions.discard(session_id)
+    hub.pending_zoom_reset_sessions.discard(session_id)
 
     # M3: Cancel any running CAD agent jobs for this session BEFORE deleting files
     try:
@@ -14362,6 +14384,18 @@ async def websocket_endpoint(
                     "session_name": _load_session(open_id)["name"],
                 }),
             )
+        elif norm_role == "single" and session_id in hub.pending_zoom_reset_sessions:
+            hub.pending_zoom_reset_sessions.discard(session_id)
+            try:
+                has_frames = bool(_load_session(session_id).get("frames"))
+            except HTTPException:
+                has_frames = False
+            if not has_frames:
+                await hub._send_text_locked(
+                    ws,
+                    meta,
+                    json.dumps({"type": "set_zoom", "zoom": 1.0}),
+                )
 
     last_live_frame_at = 0.0
     close_code: Optional[int] = None
@@ -14542,6 +14576,7 @@ async def websocket_endpoint(
             elif mtype == "set_zoom" and meta.get("role") == "studio":
                 zoom = _parse_zoom(msg.get("zoom"), 0.5, 10.0)
                 if zoom is not None:
+                    hub.pending_zoom_reset_sessions.discard(session_id)
                     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": zoom}, roles={"single"})
             elif mtype == "set_focus" and meta.get("role") == "studio":
                 focus_cmd = _parse_set_focus_command(msg)

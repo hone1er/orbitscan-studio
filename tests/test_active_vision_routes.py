@@ -324,7 +324,7 @@ def test_strict_validation_400_on_bad_inputs(av_client, monkeypatch: pytest.Monk
         {"turntable_deg": 0.0, "arm_deg": 30.0, "ev_bias": "0.5"},
         # Invalid zoom / torch / led_mask / settle_ms / purpose
         {"turntable_deg": 0.0, "arm_deg": 30.0, "zoom_factor": 0.4},
-        {"turntable_deg": 0.0, "arm_deg": 30.0, "zoom_factor": 4.1},
+        {"turntable_deg": 0.0, "arm_deg": 30.0, "zoom_factor": 8.1},
         {"turntable_deg": 0.0, "arm_deg": 30.0, "zoom_factor": True},
         {"turntable_deg": 0.0, "arm_deg": 30.0, "torch": "yes"},
         {"turntable_deg": 0.0, "arm_deg": 30.0, "led_mask": 16},
@@ -1420,3 +1420,24 @@ def test_active_vision_budget_increase_anytime_and_validation(
     ):
         r_bad = client.post(f"/api/sessions/{sid}/active-vision/budget", json=bad)
         assert r_bad.status_code == 400, f"Expected 400 for {bad}, got {r_bad.status_code}: {r_bad.text}"
+
+
+def test_capture_accepts_continuous_zoom_from_0_5_to_8_0(av_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, sid, _ = av_client
+    monkeypatch.setenv("ORBITSCAN_ALLOW_AI_RIG_CONTROL", "1")
+    monkeypatch.setattr(server_mod.hub, "clients", {sid: {}})
+    _arm_session(client, sid)
+    ws_events: List[Dict[str, Any]] = []
+    led_calls: List[int] = []
+    _install_auto_upload_mock(monkeypatch, sid, recorded_ws=ws_events, recorded_leds=led_calls, trigger_upload=True)
+
+    for z in (0.5, 3.25, 4.0, 6.5, 8.0):
+        ws_events.clear()
+        resp = client.post(
+            f"/api/sessions/{sid}/active-vision/capture",
+            json={"turntable_deg": 0.0, "arm_deg": 35.0, "zoom_factor": z, "settle_ms": 0},
+        )
+        assert resp.status_code == 200, f"Failed for zoom={z}: {resp.text}"
+        body = resp.json()
+        assert body["optics"]["zoom_factor"] == pytest.approx(z)
+        assert any(e.get("type") == "set_zoom" and e.get("zoom") == pytest.approx(z) for e in ws_events)

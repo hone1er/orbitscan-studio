@@ -785,7 +785,7 @@ def test_active_vision_bounds_parity_with_av2_server(
     with pytest.raises(ValueError, match="min_views_threshold"):
         mcp_mesh_tools.plan_nbv_views("sess_b", min_views_threshold=21)
     with pytest.raises(ValueError, match="prefer_closeup_zoom"):
-        mcp_mesh_tools.plan_nbv_views("sess_b", prefer_closeup_zoom=4.5)
+        mcp_mesh_tools.plan_nbv_views("sess_b", prefer_closeup_zoom=8.5)
     with pytest.raises(ValueError, match="enable_torch_below_deg"):
         mcp_mesh_tools.plan_nbv_views("sess_b", enable_torch_below_deg=-1.0)
     with pytest.raises(ValueError, match="enable_torch_below_deg"):
@@ -793,7 +793,9 @@ def test_active_vision_bounds_parity_with_av2_server(
 
     # capture_active_closeup bounds
     with pytest.raises(ValueError, match="zoom_factor"):
-        mcp_mesh_tools.capture_active_closeup("sess_b", zoom_factor=4.1)
+        mcp_mesh_tools.capture_active_closeup("sess_b", zoom_factor=8.1)
+    with pytest.raises(ValueError, match="zoom_factor"):
+        mcp_mesh_tools.capture_active_closeup("sess_b", zoom_factor=0.49)
     with pytest.raises(ValueError, match="arm_deg"):
         mcp_mesh_tools.capture_active_closeup("sess_b", arm_deg=14.9)
     with pytest.raises(ValueError, match="arm_deg"):
@@ -822,7 +824,7 @@ def test_active_vision_bounds_parity_with_av2_server(
     with pytest.raises(ValueError, match="arm_deg"):
         mcp_mesh_tools.overlay_cad_on_closeup(str(cad_real), str(photo_real), str(out_real), arm_deg=10.0)
     with pytest.raises(ValueError, match="zoom_factor"):
-        mcp_mesh_tools.overlay_cad_on_closeup(str(cad_real), str(photo_real), str(out_real), zoom_factor=5.0)
+        mcp_mesh_tools.overlay_cad_on_closeup(str(cad_real), str(photo_real), str(out_real), zoom_factor=8.5)
 
     # TOOLS.md path parity check
     tools_md = (Path(__file__).resolve().parent.parent / "skills/mesh-to-cad/TOOLS.md").read_text(encoding="utf-8")
@@ -1151,3 +1153,37 @@ def test_request_part_flip_mcp_validation_and_http_notification_flow(
         r_dis = client.post(f"/api/sessions/{sid}/active-vision/flip-ack", json={"status": "dismissed"})
         assert r_dis.status_code == 200
         assert r_dis.json()["flip_request"]["status"] == "dismissed"
+
+
+def test_mcp_and_provider_schemas_allow_continuous_zoom_0_5_to_8_0(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MCP tools and CAD provider schemas accept any zoom factor in [0.5, 8.0]."""
+    specs = {t["name"]: t["inputSchema"]["properties"] for t in mcp_mesh_tools.MCP_TOOLS_SPEC}
+    assert specs["plan_nbv_views"]["prefer_closeup_zoom"]["minimum"] == 0.5
+    assert specs["plan_nbv_views"]["prefer_closeup_zoom"]["maximum"] == 8.0
+    assert specs["capture_active_closeup"]["zoom_factor"]["minimum"] == 0.5
+    assert specs["capture_active_closeup"]["zoom_factor"]["maximum"] == 8.0
+    assert specs["overlay_cad_on_closeup"]["zoom_factor"]["minimum"] == 0.5
+    assert specs["overlay_cad_on_closeup"]["zoom_factor"]["maximum"] == 8.0
+
+    from backend.cad_agent import providers
+
+    prov_specs = {t["name"]: t["parameters"]["properties"] for t in providers._ACTIVE_VISION_DIRECT_TOOL_SPECS}
+    assert prov_specs["capture_active_closeup"]["zoom_factor"]["minimum"] == 0.5
+    assert prov_specs["capture_active_closeup"]["zoom_factor"]["maximum"] == 8.0
+    assert prov_specs["overlay_cad_on_closeup"]["zoom_factor"]["minimum"] == 0.5
+    assert prov_specs["overlay_cad_on_closeup"]["zoom_factor"]["maximum"] == 8.0
+
+    seen: List[Dict[str, Any]] = []
+    monkeypatch.setattr(
+        mcp_mesh_tools,
+        "_active_vision_http_request",
+        lambda method, path, payload=None, **_kw: seen.append({"path": path, "payload": payload}) or {"ok": True},
+    )
+    for z in (0.5, 1.0, 3.25, 4.0, 6.75, 8.0):
+        mcp_mesh_tools.capture_active_closeup("sess_zoom", turntable_deg=0.0, arm_deg=35.0, zoom_factor=z)
+    mcp_mesh_tools.plan_nbv_views("sess_zoom", prefer_closeup_zoom=7.5)
+    assert [e["payload"]["zoom_factor"] for e in seen[:6]] == [0.5, 1.0, 3.25, 4.0, 6.75, 8.0]
+    assert seen[6]["payload"]["prefer_closeup_zoom"] == 7.5

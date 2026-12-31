@@ -3849,7 +3849,7 @@ def plan_nbv_views(
         "max_views": _require_int_in_range(max_views, "max_views", min_val=1, max_val=24),
         "min_views_threshold": _require_int_in_range(min_views_threshold, "min_views_threshold", min_val=1, max_val=20),
         "prefer_closeup_zoom": _require_finite_float(
-            prefer_closeup_zoom, "prefer_closeup_zoom", min_val=0.5, max_val=4.0
+            prefer_closeup_zoom, "prefer_closeup_zoom", min_val=0.5, max_val=8.0
         ),
         "enable_torch_below_deg": _require_finite_float(
             enable_torch_below_deg, "enable_torch_below_deg", min_val=0.0, max_val=90.0
@@ -3887,7 +3887,7 @@ def capture_active_closeup(
         "purpose": clean_purpose,
     }
     if zoom_factor is not None:
-        payload["zoom_factor"] = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=4.0)
+        payload["zoom_factor"] = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=8.0)
     if torch is not None:
         if not isinstance(torch, bool):
             raise ValueError("torch must be a boolean")
@@ -4001,7 +4001,7 @@ def overlay_cad_on_closeup(
 
     tt = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0) if turntable_deg is not None else None
     arm = _require_finite_float(arm_deg, "arm_deg", min_val=15.0, max_val=65.0) if arm_deg is not None else None
-    zf = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=4.0)
+    zf = _require_finite_float(zoom_factor, "zoom_factor", min_val=0.5, max_val=8.0)
 
     rig_cal: Optional[Dict[str, Any]] = None
     if rig_calibration_path is not None and str(rig_calibration_path).strip():
@@ -4823,7 +4823,7 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
                 "max_views": {"type": "integer", "minimum": 1, "maximum": 24, "default": 12},
                 "min_views_threshold": {"type": "integer", "minimum": 1, "maximum": 20, "default": 2},
-                "prefer_closeup_zoom": {"type": "number", "minimum": 0.5, "maximum": 4.0, "default": 1.5},
+                "prefer_closeup_zoom": {"type": "number", "minimum": 0.5, "maximum": 8.0, "default": 1.5},
                 "enable_torch_below_deg": {"type": "number", "minimum": 0.0, "maximum": 90.0, "default": 45.0},
             },
             "required": ["session_id"],
@@ -4861,8 +4861,8 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "zoom_factor": {
                     "type": "number",
                     "minimum": 0.5,
-                    "maximum": 4.0,
-                    "description": "Optional zoom factor (0.5..4.0; omit to use server-computed framing zoom).",
+                    "maximum": 8.0,
+                    "description": "Optional zoom factor (0.5..8.0; omit to use server-computed framing zoom).",
                 },
                 "torch": {
                     "type": "boolean",
@@ -4912,7 +4912,7 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                     "maximum": 65.0,
                     "description": "Optional elevation arm angle in degrees (15..65).",
                 },
-                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 4.0, "default": 1.0},
+                "zoom_factor": {"type": "number", "minimum": 0.5, "maximum": 8.0, "default": 1.0},
                 "rig_calibration_path": {"type": "string", "description": "Optional path to rig calibration JSON."},
                 "canonical_transform_path": {"type": "string", "description": "Optional path to 4x4 canonical-to-mat transform JSON."},
             },

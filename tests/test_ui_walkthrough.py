@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -944,15 +945,16 @@ def test_phone_zoom_choices_and_starting_zoom() -> None:
         _extract_js_function(html, name) for name in ("zoomChoices", "startingZoom")) + r"""
 const assert = require("assert");
 const lens = { min: 1, max: 10 };
-assert.deepStrictEqual(zoomChoices(lens), [1, 1.5, 2]);
+assert.deepStrictEqual(zoomChoices(lens), [1, 1.5, 2, 4]);
 assert.deepStrictEqual(zoomChoices({ min: 1, max: 1.8 }), [1, 1.5, 1.8]);
-assert.deepStrictEqual(zoomChoices({ min: 2, max: 8 }), [2]);
+assert.deepStrictEqual(zoomChoices({ min: 2, max: 8 }), [2, 4]);
 for (const none of [undefined, { min: 1, max: 1 }]) assert.deepStrictEqual(zoomChoices(none), []);
 const start = (mode) => startingZoom(lens, mode, null);
-assert.deepStrictEqual(["standard", "macro", "xl_450", "handheld"].map(start), [1.5, 1.5, 1, 1]);
+assert.deepStrictEqual(["standard", "macro", "xl_450", "handheld"].map(start), [1, 1, 1, 1]);
 assert.strictEqual(startingZoom(lens, "xl_450", 2), 2);
-assert.strictEqual(startingZoom(lens, "standard", 1), 1);
-assert.strictEqual(startingZoom({ min: 1, max: 1.2 }, "macro", null), 1.2);
+assert.strictEqual(startingZoom(lens, "standard", 4), 4);
+assert.strictEqual(startingZoom({ min: 1, max: 1.2 }, "macro", null), 1);
+assert.strictEqual(startingZoom({ min: 1.2, max: 4 }, "standard", null), 1.2);
 """)
     # The mode values the test uses are the ones the page offers
     modes = re.findall(r'value="([^"]+)"', _extract_select_block(html, "benchMatPresetSelect"))
@@ -1083,16 +1085,114 @@ assert.deepStrictEqual([light.hidden, zoom.hidden, remoteTorchOn, remoteZoomFact
 
 // A phone that reports nothing gets the usual stops and can still be switched off again
 syncRemoteCamera({ torch_available: null, torch_enabled: null, zoom_factor: null, zoom_stops: null });
-assert.deepStrictEqual([light.hidden, zoom.children.map((b) => b.textContent), pressed()], [false, ["1×", "1.5×", "2×"], []]);
+assert.deepStrictEqual([light.hidden, zoom.children.map((b) => b.textContent), pressed()], [false, ["1×", "1.5×", "2×", "4×"], []]);
 light.on.click(); light.on.click(); zoom.children[1].on.click();
 assert.deepStrictEqual(sent.slice(-3).map((m) => m.enabled ?? m.zoom), [true, false, 1.5]);
 assert.deepStrictEqual(pressed(), ["1.5×"]);
+zoom.children[3].on.click();
+assert.strictEqual(sent.at(-1).zoom, 4);
+assert.deepStrictEqual(pressed(), ["4×"]);
 
 // While Studio reconnects nothing is sent, and the user is told
 const count = sent.length;
 for (studioWs of [null, { readyState: 0 }]) { light.on.click(); zoom.children[0].on.click(); }
 assert.deepStrictEqual([sent.length, toasts.length, toasts[0]], [count, 4, "Studio is reconnecting"]);
-assert.deepStrictEqual(pressed(), ["1.5×"]);
+assert.deepStrictEqual(pressed(), ["4×"]);
+""")
+
+
+def test_pip_zoom_group_includes_4x_and_syncs_with_phone_zoom() -> None:
+    """Studio PIP zoom buttons include 4x and always reflect the phone's actual zoom."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    pip_block = re.search(r'<div id="pipZoomGroup"[^>]*>(.*?)</div>', html, re.S)
+    assert pip_block
+    assert re.findall(r'data-zoom="([^"]+)"', pip_block.group(1)) == ["1", "1.5", "2", "4"]
+
+    shell_path = (ROOT / "frontend" / "assets" / "js" / "studio_shell.js").resolve()
+    _run_node_esm(f"""
+import assert from "node:assert/strict";
+import {{ createStudioShell }} from {json.dumps(shell_path.as_uri())};
+
+function makeEl(tag = "div", id = "") {{
+  const attrs = {{}};
+  const listeners = {{}};
+  const classes = new Set();
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    value: "",
+    textContent: "",
+    dataset: {{}},
+    style: {{}},
+    children: [],
+    classList: {{
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return attrs[k] ?? null; }},
+    addEventListener(t, fn) {{ (listeners[t] ??= []).push(fn); }},
+    click() {{ (listeners.click || []).forEach((fn) => fn({{ currentTarget: el }})); }},
+    replaceChildren(...kids) {{ el.children = kids; }},
+    querySelectorAll(sel) {{
+      if (sel.includes("data-zoom")) return el.children.filter((c) => c.dataset?.zoom !== undefined);
+      return [];
+    }},
+  }};
+  return el;
+}}
+
+const els = {{
+  pipZoomGroup: makeEl("div", "pipZoomGroup"),
+  studioPhonePipDot: makeEl("span", "studioPhonePipDot"),
+  studioPhonePipMeta: makeEl("span", "studioPhonePipMeta"),
+}};
+const doc = {{
+  body: makeEl("body"),
+  getElementById: (id) => els[id] || null,
+  createElement: (tag) => makeEl(tag),
+  querySelector: () => null,
+  querySelectorAll: (sel) => (sel.includes("pipZoomGroup") ? els.pipZoomGroup.children : []),
+  addEventListener: () => {{}},
+}};
+const sentZooms = [];
+const shell = createStudioShell({{
+  doc,
+  win: {{ addEventListener: () => {{}}, scrollTo: () => {{}}, location: {{ protocol: "https:", host: "127.0.0.1:8443" }} }},
+  callbacks: {{
+    sendRemoteZoom: (z) => {{ sentZooms.push(z); return true; }},
+  }},
+}});
+
+const labels = () => els.pipZoomGroup.children.map((b) => b.textContent);
+const active = () => els.pipZoomGroup.children.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
+
+// Disconnected default shows 1x, 1.5x, 2x, 4x with 1x active
+shell.updateState({{ devices: [] }});
+assert.deepEqual(labels(), ["1×", "1.5×", "2×", "4×"]);
+assert.deepEqual(active(), ["1×"]);
+
+// Phone connected at 1.5x updates UI to 1.5x (not falsely stuck at 1x)
+shell.updateState({{ devices: [{{ role: "single", connected: true, zoom_factor: 1.5, zoom_stops: [0.5, 1, 1.5, 2, 4] }}] }});
+assert.deepEqual(labels(), ["0.5×", "1×", "1.5×", "2×", "4×"]);
+assert.deepEqual(active(), ["1.5×"]);
+
+// Clicking 4x sends set_zoom=4 and highlights 4x
+els.pipZoomGroup.children[4].click();
+assert.deepEqual(sentZooms, [4]);
+assert.deepEqual(active(), ["4×"]);
+
+// When phone reports reset to 1.0x (new project), UI reflects 1x
+shell.updateState({{ devices: [{{ role: "single", connected: true, zoom_factor: 1.0, zoom_stops: [0.5, 1, 1.5, 2, 4] }}] }});
+assert.deepEqual(active(), ["1×"]);
+
+// Lens with no zoom hides pipZoomGroup
+shell.updateState({{ devices: [{{ role: "single", connected: true, zoom_factor: 1.0, zoom_stops: [1] }}] }});
+assert.equal(els.pipZoomGroup.hidden, true);
 """)
 
 
@@ -1169,7 +1269,7 @@ def test_phone_takes_zoom_and_light_from_studio_and_reports_back() -> None:
 const assert = require("assert");
 const sent = [], toasts = [], applied = [];
 const btn = (zoom) => ({ dataset: { zoom: String(zoom) }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
-const zoomBar = { children: [1, 1.5, 2].map(btn) }, btnTorch = { classList: { toggle() {} } };
+const zoomBar = { children: [1, 1.5, 2, 4].map(btn) }, btnTorch = { classList: { toggle() {} } };
 const WebSocket = { OPEN: 1 }, ws = { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)) };
 const deviceName = "iPhone Web Scanner", rttMs = 1, clockOffsetMs = 0, resHud = { textContent: "3840×2160" };
 const showToast = (title) => toasts.push(title), pendingPhotoCount = () => 0;
@@ -1189,7 +1289,11 @@ const report = () => {
   setZoomFromStudio(2); await tick();
   assert.deepStrictEqual([applied.at(-1), pickedZoom], [{ zoom: 2 }, 2]);
   assert.strictEqual(zoomBar.children[2].attrs["aria-pressed"], "true");
-  assert.deepStrictEqual(report(), [false, true, 2, [1, 1.5, 2]]);
+  assert.deepStrictEqual(report(), [false, true, 2, [1, 1.5, 2, 4]]);
+
+  setZoomFromStudio(4); await tick();
+  assert.deepStrictEqual([applied.at(-1), pickedZoom], [{ zoom: 4 }, 4]);
+  assert.strictEqual(zoomBar.children[3].attrs["aria-pressed"], "true");
 
   setZoomFromStudio(99); await tick();
   assert.deepStrictEqual([applied.at(-1).zoom, report()[2]], [5, 5]);

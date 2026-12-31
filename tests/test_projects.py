@@ -116,6 +116,47 @@ def test_phone_and_other_windows_follow_the_open_project(client: TestClient) -> 
         assert "project_opened" not in kinds
 
 
+def test_new_project_resets_phone_zoom_to_1x(client: TestClient) -> None:
+    # 1. Creating a brand-new project resets the phone to 1.0x when it joins the new session
+    a = _new(client, "Part A")
+    with client.websocket_connect(f"/ws/{a}?role=single") as phone:
+        assert _until(phone, "set_zoom") == {"type": "set_zoom", "zoom": 1.0}
+        # Reusing the same empty project while the phone is already connected immediately broadcasts set_zoom 1.0
+        a_reused = _new(client, "Part A Fresh")
+        assert a_reused == a
+        assert _until(phone, "project_opened")["session_id"] == a
+        assert _until(phone, "set_zoom") == {"type": "set_zoom", "zoom": 1.0}
+
+    # 2. A subsequent reconnect after the initial reset does NOT forcibly overwrite zoom again
+    with client.websocket_connect(f"/ws/{a}?role=single") as phone:
+        phone.send_json({"type": "clock_ping", "t0": 2})
+        msgs = []
+        while not any(m["type"] == "clock_pong" for m in msgs):
+            msgs.append(phone.receive_json())
+        assert not any(m["type"] == "set_zoom" for m in msgs)
+
+    # 3. After adding a photo, creating a second project queues a 1.0x reset for the new session
+    _add_photo(client, a)
+    b = _new(client, "Part B")
+    assert b != a
+    with client.websocket_connect(f"/ws/{b}?role=single") as phone:
+        assert _until(phone, "set_zoom") == {"type": "set_zoom", "zoom": 1.0}
+
+    # 4. Explicit Studio set_zoom cancels any pending new-project 1.0x reset before the phone connects
+    _add_photo(client, b)
+    c = _new(client, "Part C")
+    with client.websocket_connect(f"/ws/{c}?role=studio") as studio:
+        studio.send_json({"type": "set_zoom", "zoom": 4.0})
+        studio.send_json({"type": "clock_ping", "t0": 3})
+        _until(studio, "clock_pong")
+    with client.websocket_connect(f"/ws/{c}?role=single") as phone:
+        phone.send_json({"type": "clock_ping", "t0": 4})
+        msgs = []
+        while not any(m["type"] == "clock_pong" for m in msgs):
+            msgs.append(phone.receive_json())
+        assert not any(m["type"] == "set_zoom" for m in msgs)
+
+
 def test_deleting_the_open_project_moves_connected_phones(client: TestClient) -> None:
     a = _new(client, "A")
     _add_photo(client, a)

@@ -1245,12 +1245,12 @@
     /** The quick zoom levels this lens can do, or none when it has no zoom. */
     function zoomChoices(range) {
       if (!range || !(range.max > range.min)) return [];
-      return [...new Set([1, 1.5, 2].map(z => clampZoom(z, range)))];
+      return [...new Set([1, 1.5, 2, 4].map(z => clampZoom(z, range)))];
     }
 
-    /** A zoom the user picked always wins. Small parts on a mat get a tighter frame than XL and handheld scans. */
+    /** A zoom the user picked always wins; otherwise start at 1× (clamped to the lens range). */
     function startingZoom(range, scanMode, picked) {
-      return clampZoom(picked ?? (scanMode === "standard" || scanMode === "macro" ? 1.5 : 1), range);
+      return clampZoom(picked ?? 1, range);
     }
 
     async function setZoom(zoom) {

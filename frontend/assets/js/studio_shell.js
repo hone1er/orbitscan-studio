@@ -509,6 +509,74 @@ export function createStudioShell({
     return list.find((d) => d?.connected !== false && d?.role !== "studio") || list[0] || null;
   }
 
+  const DEFAULT_PIP_ZOOM_STOPS = [1, 1.5, 2, 4];
+
+  function handlePipZoomClick(zoom) {
+    if (!Number.isFinite(zoom)) return;
+    if (callbacks.sendRemoteZoom?.(zoom) === false) return;
+    const group = $("pipZoomGroup");
+    const buttons = group
+      ? (typeof group.querySelectorAll === "function"
+        ? Array.from(group.querySelectorAll("button[data-zoom]"))
+        : Array.from(group.children || []))
+      : Array.from(doc?.querySelectorAll?.("#pipZoomGroup button[data-zoom]") || []);
+    buttons.forEach((b) => {
+      const on = Math.abs(Number(b.dataset?.zoom) - zoom) < 0.01;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList?.toggle?.("active", on);
+    });
+  }
+
+  function syncPipZoomGroup(phone) {
+    const group = $("pipZoomGroup");
+    if (!group) return;
+    let stops;
+    if (phone && Array.isArray(phone.zoom_stops)) {
+      stops = [...new Set(phone.zoom_stops.map(Number).filter((z) => Number.isFinite(z) && z > 0))].sort((a, b) => a - b);
+      group.hidden = stops.length <= 1;
+      if (group.hidden) return;
+    } else if (Array.isArray(lastState.remoteZoomStops) && lastState.remoteZoomStops.length > 1) {
+      stops = lastState.remoteZoomStops;
+      group.hidden = false;
+    } else {
+      stops = DEFAULT_PIP_ZOOM_STOPS;
+      group.hidden = false;
+    }
+    const key = stops.join();
+    if (group.dataset && group.dataset.stops !== key) {
+      group.dataset.stops = key;
+      if (typeof doc?.createElement === "function" && typeof group.replaceChildren === "function") {
+        group.replaceChildren(...stops.map((zoom) => {
+          const btn = doc.createElement("button");
+          btn.type = "button";
+          btn.dataset.zoom = String(zoom);
+          btn.textContent = `${Number(zoom.toFixed(1))}×`;
+          btn.setAttribute("aria-pressed", "false");
+          btn.addEventListener("click", () => handlePipZoomClick(zoom));
+          return btn;
+        }));
+      }
+    }
+    const phoneZoom = phone && phone.zoom_factor != null && Number.isFinite(Number(phone.zoom_factor))
+      ? Number(phone.zoom_factor)
+      : null;
+    const fallbackZoom = lastState.remoteZoomFactor != null && Number.isFinite(Number(lastState.remoteZoomFactor))
+      ? Number(lastState.remoteZoomFactor)
+      : null;
+    const activeZoom = phoneZoom !== null ? phoneZoom : (fallbackZoom !== null ? fallbackZoom : (phone ? null : 1));
+    const current = activeZoom !== null && stops.length
+      ? stops.reduce((best, z) => (Math.abs(z - activeZoom) < Math.abs(best - activeZoom) ? z : best))
+      : null;
+    const buttons = typeof group.querySelectorAll === "function"
+      ? Array.from(group.querySelectorAll("button[data-zoom]"))
+      : Array.from(group.children || []);
+    buttons.forEach((b) => {
+      const on = current !== null && Number(b.dataset?.zoom) === current;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList?.toggle?.("active", on);
+    });
+  }
+
   function syncPhonePipControls() {
     const dot = $("studioPhonePipDot");
     if (dot) dot.className = `studio-dot ${connectedPhone() ? "ok" : "off"}`;
@@ -534,6 +602,7 @@ export function createStudioShell({
       torchBtn.setAttribute("aria-pressed", String(on));
       torchBtn.textContent = on ? "🔦 Torch On" : "🔦 Torch";
     }
+    syncPipZoomGroup(phone);
     const focusBtn = $("btnPipFocusPlatter");
     const srcFocus = $("btnRemoteFocusPlatter");
     if (focusBtn && srcFocus) {
@@ -1710,13 +1779,7 @@ export function createStudioShell({
     $("btnPipImport48")?.addEventListener("click", () => $("btnImportA")?.click());
     doc.querySelectorAll("#pipZoomGroup button[data-zoom]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const z = Number(btn.dataset.zoom);
-        callbacks.sendRemoteZoom?.(z);
-        doc.querySelectorAll("#pipZoomGroup button[data-zoom]").forEach((b) => {
-          const on = b === btn;
-          b.setAttribute("aria-pressed", String(on));
-          b.classList.toggle("active", on);
-        });
+        handlePipZoomClick(Number(btn.dataset.zoom));
       });
     });
 

@@ -1066,8 +1066,8 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
                 "zoom_factor": {
                     "type": "number",
                     "minimum": 0.5,
-                    "maximum": 4.0,
-                    "description": "Optional zoom factor (0.5..4.0; omit to use server-computed framing zoom).",
+                    "maximum": 8.0,
+                    "description": "Optional zoom factor (0.5..8.0; omit to use server-computed framing zoom).",
                 },
                 "torch": {
                     "type": "boolean",
@@ -1112,8 +1112,8 @@ _ACTIVE_VISION_DIRECT_TOOL_SPECS: Tuple[Dict[str, Any], ...] = (
                 "zoom_factor": {
                     "type": "number",
                     "minimum": 0.5,
-                    "maximum": 4.0,
-                    "description": "Camera zoom factor (0.5..4.0, default 1.0).",
+                    "maximum": 8.0,
+                    "description": "Camera zoom factor (0.5..8.0, default 1.0).",
                 },
                 "rig_calibration_path": {"type": "string", "description": "Optional rig calibration JSON path inside work_dir."},
                 "canonical_transform_path": {"type": "string", "description": "Optional 4x4 transform JSON path inside work_dir."},

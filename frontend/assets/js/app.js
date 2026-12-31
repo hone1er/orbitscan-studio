@@ -173,6 +173,8 @@ import {
         selectedExtId,
         pipelineRun: lastPipelineRunObj,
         devices: currentSession?.connected_devices || [],
+        remoteZoomFactor,
+        remoteZoomStops,
         activePrinterId,
         studioDefaults,
         rigCalBadge: lastRigCalBadgeState || { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
@@ -2279,7 +2281,7 @@ import {
 
     // --- iPhone light and zoom, set from here. The phone reports what it really did; for a phone
     // that reports nothing, the last thing asked for is shown. ---
-    const DEFAULT_ZOOM_STOPS = [1, 1.5, 2];
+    const DEFAULT_ZOOM_STOPS = [1, 1.5, 2, 4];
     let remoteTorchOn = false;
     let remoteTorchAvailable = false;
     let remoteZoomFactor = null;
@@ -2542,6 +2544,7 @@ import {
       phoneSupportsLiveView = Boolean(phone?.supports_live_view);
       renderLiveView();
       syncRemoteCamera(phone);
+      syncStudioShellState();
     }
 
     function getSelectedMultiColor3mfSpec() {
@@ -16641,7 +16644,12 @@ import {
           }
         },
         sendRemoteZoom: (zoom) => {
-          sendStudioCommand({ type: "set_zoom", zoom }, "Zoom");
+          if (!sendStudioCommand({ type: "set_zoom", zoom }, "Zoom")) return false;
+          if (!remoteZoomReported) {
+            remoteZoomFactor = zoom;
+            renderRemoteCamera();
+          }
+          return true;
         },
         emergencyStopRig: () => {
           if (isAiRigHardwareActive()) {
