@@ -6,9 +6,11 @@ from __future__ import annotations
 import math
 import sys
 from pathlib import Path
+from typing import Iterator
 
 import cv2
 import numpy as np
+import pytest
 import trimesh
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -17,6 +19,14 @@ from backend.calibration_mat import generate_calibration_mat_files, render_mat_p
 from backend.mesh_metrology import calibrate_and_export_mesh
 from backend.server import SWIFT_ENGINE_BIN, app
 from backend.vision_pipeline import analyze_frame, compute_coverage_radar, compute_coverage_summary
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    """Without "with", every WebSocket runs in an event loop of its own, and one can miss what the other makes the server
+    send. Then the test waits forever."""
+    with TestClient(app) as c:
+        yield c
 
 
 def _render_synthetic_camera_view(
@@ -241,11 +251,9 @@ def test_ortho_mesh_aruco_metrology_recovers_exact_mm_part(tmp_path: Path):
     assert Path(report["outputs"]["ortho_debug_png"]).exists()
 
 
-def test_fastapi_hub_single_phone_qr_ws_shutter_and_upload(tmp_path: Path):
+def test_fastapi_hub_single_phone_qr_ws_shutter_and_upload(client: TestClient, tmp_path: Path):
     import shutil
     from backend.server import SCANS_DIR
-
-    client = TestClient(app)
 
     sys_resp = client.get("/api/system")
     assert sys_resp.status_code == 200
@@ -317,14 +325,13 @@ def test_fastapi_hub_single_phone_qr_ws_shutter_and_upload(tmp_path: Path):
         shutil.rmtree(SCANS_DIR / sid, ignore_errors=True)
 
 
-def test_single_phone_three_ring_workflow_and_ws_capture(tmp_path: Path):
+def test_single_phone_three_ring_workflow_and_ws_capture(client: TestClient, tmp_path: Path):
     """Verify 1-phone 3-ring mode works end-to-end: single QR, 1-phone WS capture,
     low+mid+high elevation radar tracking, quality score, and live coaching guidance.
     """
     import shutil
     from backend.server import SCANS_DIR
 
-    client = TestClient(app)
     sess = client.post(
         "/api/sessions",
         json={"name": "Single Phone Bracket", "mat_preset": "standard"},
