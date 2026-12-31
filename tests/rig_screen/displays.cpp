@@ -4,17 +4,9 @@
 
 static void privacy() {
   assert(lcdPrivacy());  // On unless someone turned it off
-  serialScreen.plugged = true;
-  lcdStartScreen(true);
-  lcdInit("OrbitScan Rig");
 
   // Power-up, connecting, and a long time idle: nothing private, not even for a moment
-  for (int i = 0; i < 1500; i++) {
-    lcdServiceWhileConnecting(httpApiWifiSsid().c_str());
-    fakeMs += 2.0;
-  }
-  assert(serialScreen.page.starting && serialScreen.shows("Connecting to Wi-Fi"));
-  rig.connected = true;
+  powerUp();
   run(30000.0);
   assert(!serialScreen.page.starting && serialScreen.page.locked);
   assert(serialScreen.shows("OrbitScan Rig") && serialScreen.shows("Wi-Fi connected"));
@@ -50,13 +42,11 @@ static void privacy() {
   secretsAllowed = true;
   run(1000.0);
   secretsAllowed = false;
-  const int flushes = serialScreen.flushes;
-  lcdPrepareForMotion();
-  assert(serialScreen.flushes == flushes + 1 && !onLcd("172.16.9.77"));
-  rig.moving = true;
+  int flushes = serialScreen.flushes;
+  startTurntableMove(0.0f);
+  assert(isMotionActive() && serialScreen.flushes > flushes && !onLcd("172.16.9.77"));
   lcdToggleDetails();  // Has no effect now
-  run(30000.0);
-  rig.moving = false;
+  untilItStands();
   run(5000.0);
 
   // The same when the firmware shows a message and then blocks the main loop, as for an update
@@ -64,12 +54,12 @@ static void privacy() {
   secretsAllowed = true;
   run(1000.0);
   secretsAllowed = false;
+  flushes = serialScreen.flushes;
   lcdShowImmediate("Signed OTA...", "0.3.1");
-  assert(serialScreen.flushes == flushes + 2 && serialScreen.shows("Signed OTA...") && onLcd("Signed OTA..."));
+  assert(serialScreen.flushes == flushes + 1 && serialScreen.shows("Signed OTA...") && onLcd("Signed OTA..."));
 
   // A text from Studio stays, and makes room on the small display only while the details are shown
-  char clean[2][17];
-  lcdSetOverride("Scan Complete!", "96 photos saved", true, 0.0f, clean[0], clean[1]);
+  studioSays("Scan Complete!", "96 photos saved");
   run(5000.0);
   assert(onLcd("Scan Complete!") && serialScreen.page.urgent);
   lcdToggleDetails();
@@ -122,23 +112,24 @@ static void privacy() {
 }
 
 static void page() {
+  rig.motorizedArm = true;
   powerUp();
   const orbitscan::ScreenPage& p = serialScreen.page;
   assert(strcmp(p.line1, "Ready") == 0 && p.tone == orbitscan::SCREEN_TONE_IDLE && p.progress == -1 && !p.urgent);
-  assert(strcmp(p.arm, "30.0") == 0 && strcmp(p.table, "45.0") == 0 && p.signal == 4 && p.light == 100);
+  assert(strcmp(p.table, "45.0") == 0 && p.signal == 4 && p.light == 100);
   assert(strncmp(p.version, "v0.", 3) == 0 && strcmp(p.hint1, "Press: start scan") == 0);
 
   // The angle of the arm is only known after it has been to its switch
-  g_interlock.elevMode = 1;
-  run(200.0);
   assert(strcmp(p.arm, "--") == 0);
-  g_interlock.armHomed = true;
+  startElevationHoming();
+  untilItStands();
+  assert(strcmp(p.arm, "20.0") == 0);
 
   // What Studio sends during a scan, with the light off for photos of a dark part
   char clean[2][17];
   lcdSetOverride("Ring 1/4  12/96", "TT:45d  Arm:30d", false, 0.0f, clean[0], clean[1]);
   run(200.0);
-  assert(strcmp(p.arm, "30.0") == 0 && p.progress == 125 && p.tone == orbitscan::SCREEN_TONE_BUSY);
+  assert(p.progress == 125 && p.tone == orbitscan::SCREEN_TONE_BUSY);
   assert(p.urgent && p.light == 4 && strcmp(p.hint1, "") == 0);
 
   // A short message goes in front of it, with the light on
@@ -167,12 +158,12 @@ static void choice() {
   assert(serialScreen.begins == 2 && serialScreen.known);
 
   // This one needs the pins of the 1602, so nobody may talk to the 1602 any more. The change waits for the motor.
-  rig.moving = true;
+  startTurntableMove(0.0f);
   assert(lcdSetScreen("spi-one"));
   run(1000.0);
-  assert(serialScreen.running && spiScreen.begins == 0);
-  rig.moving = false;
+  assert(isMotionActive() && serialScreen.running && spiScreen.begins == 0);
   spiScreen.plugged = true;
+  untilItStands();
   const int writes = Wire.writes, begun = Wire.begun;
   run(5000.0);
   lcdShowImmediate("Signed OTA...", "0.3.1");
@@ -188,16 +179,13 @@ static void choice() {
 }
 
 static void smallMotor() {  // The driver of a 28BYJ-48 needs the serial pins
-  assert(lcdSetScreen("auto"));
-  lcdStartScreen(false);
-  lcdInit("OrbitScan Rig");
-  run(1000.0);
+  rig.motorType = 0;
+  powerUp();
   assert(serialScreen.pins.tx == -1 && serialScreen.pins.rx == -1 && serialScreen.pins.sda == PIN_LCD_SDA);
 
   // The motor type was changed
-  lcdStopScreen();
-  assert(!serialScreen.running);
-  lcdStartScreen(true);
+  g_motorType = 1;
+  configureMotorPins();
   assert(serialScreen.pins.tx == PIN_SCREEN_TX && serialScreen.running);
   assert(lcdSetScreen("serial-one"));  // Keeps the pins it was given
   run(100.0);
@@ -207,8 +195,8 @@ static void smallMotor() {  // The driver of a 28BYJ-48 needs the serial pins
 int main(int argc, char** argv) {
   const struct { const char* name; void (*play)(); } SCENARIOS[] = {
       {"privacy", privacy}, {"page", page}, {"choice", choice}, {"small motor", smallMotor},
-      {"menu", menuScenario}, {"settings", settingsScenario}, {"motors", motorsScenario}, {"menu limits", menuLimitsScenario},
-      {"anything", randomScenario},
+      {"menu", menuScenario}, {"settings", settingsScenario}, {"presses", pressesScenario}, {"motors", motorsScenario},
+      {"stop", stopScenario}, {"servo", servoScenario}, {"menu limits", menuLimitsScenario}, {"anything", randomScenario},
   };
   for (const auto& s : SCENARIOS) {
     if (argc != 2 || strcmp(argv[1], s.name) != 0) continue;

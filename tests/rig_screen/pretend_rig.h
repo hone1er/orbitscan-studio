@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/** A pretend rig around the real display and knob code: its clock, its motors, its knob, and what it shows. */
+/**
+ * A pretend rig around the real firmware: its clock, motors, home switch, knob and network, and what it shows.
+ * Everything but the network code (http_api.cpp) is the real thing, from loop() to the steps of the motors.
+ */
 
 #pragma once
 
@@ -27,14 +30,20 @@ enum Secret { NETWORK, ADDRESS, RIG_NAME, PASSWORD };
 inline bool secretsAllowed = false;
 
 struct Rig {
+  int motorType = 1;          // Of the table: 0 for a 28BYJ-48, 1 for a NEMA 17
+  bool motorizedArm = false;  // A NEMA 17 with a home switch, as on the XL. Otherwise a servo
   bool apMode = false, connected = false;
-  bool moving = false;         // Some motor steps
-  double movingUntilMs = 0.0;  // 0 while a test moves it by hand
-  double motionMs = 400.0;     // How long the next motion takes
-  bool byStudio = false;       // It is Studio that acts. Only that may start a motion on top of another.
-  float tableDeg = 405.0f, armTargetDeg = 0.0f;
+
+  // Where the motors really are, from the pulses they got
+  double tableDeg = 405.0, armDeg = 30.0;
+  bool switchWorks = true;
+  int servoUs = 0;
+  bool armHeld = false;  // The driver holds the arm. Without it, a heavy arm falls
+  long moves = 0;  // Every step of a motor, and every new position of the servo
+
   int saves = 0;
   std::vector<std::string> done;  // What the knob made the rig do
+  std::string sent;               // The last thing it told Studio
 
   bool did(const char* what) {
     const bool found = done.size() == 1 && done[0] == what;
@@ -75,7 +84,7 @@ struct FakeScreen : orbitscan::ScreenDriver {
     return false;
   }
   void take(const orbitscan::ScreenPage& p) {
-    assert(running && !rig.moving);  // Drawing while a motor moves would disturb its steps
+    assert(running && !isMotionActive());  // Drawing while a motor moves would disturb its steps
     calls++;
     if (!plugged) return;
     page = p;
@@ -91,7 +100,8 @@ extern FakeScreen serialScreen, spiScreen;
 bool onLcd(const char* text);
 bool everShown(const char* text);
 
-void run(double ms);  // The main loop
+void run(double ms);      // The main loop
+void untilItStands();     // And what was still waiting has come to its end
 void powerUp(bool with1602 = true);
 
 // The knob
@@ -100,8 +110,15 @@ void turnContacts(int quarterClicks);
 void turn(int clicks);        // One after the other, as a hand does
 void press(double ms = 120);  // And lets go
 
+// Studio
+void studioSays(const char* line1, const char* line2, float seconds = 0.0f);
+void studioStops();
+
 void menuScenario();
 void settingsScenario();
+void pressesScenario();
 void motorsScenario();
+void stopScenario();
+void servoScenario();
 void menuLimitsScenario();
 void randomScenario();

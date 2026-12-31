@@ -28,10 +28,16 @@ static void openMenu() {
   assert(in("Menu") && on("Scan"));
 }
 
-static void studioSays(const char* line1, const char* line2) {
-  char clean[2][17];
-  lcdSetOverride(line1, line2, true, 0.0f, clean[0], clean[1]);
+// Studio's next message after a stop, which replaces "STOPPED!" on the screen. Nothing may start again.
+static void nothingStartsAgain() {
+  assert(!isMotionActive() && !menuIsOpen() && rig.armHeld == rig.motorizedArm);
+  studioSays("OrbitScan Studio", "Connected");
+  const long moves = rig.moves;
+  run(6000.0);
+  assert(rig.moves == moves && rig.done.empty() && !menu.open);
 }
+
+static bool near(double value, double wanted) { return fabs(value - wanted) < 0.1; }
 
 void menuScenario() {
   powerUp(false);
@@ -61,6 +67,7 @@ void menuScenario() {
   assert(in("Scan") && on("Start scan"));
   press();
   assert(!menu.open && rig.did("scan") && serialScreen.shows("Starting Scan..."));
+  assert(rig.sent.find("start_scan") != std::string::npos && rig.sent.find("photos") == std::string::npos);
   run(4000.0);
 
   // Without the menu, one press still starts a scan and two show the details
@@ -154,6 +161,10 @@ void settingsScenario() {
   assert(in("Menu") && on("Scan"));
   choose("Close");
   assert(g_menuSettings.photos == 96 && serialScreen.shows("96 photos") && !serialScreen.shows("Press to scan"));
+  press();
+  run(500.0);
+  assert(rig.did("scan") && rig.sent.find("photos: 96") != std::string::npos);
+  run(4000.0);
 
   // A knob that turns the wrong way
   openMenu();
@@ -188,8 +199,8 @@ void settingsScenario() {
   assert(set("172.16.9.77"));
   secretsAllowed = false;
   startTurntableMove(0.0f);  // By Studio: nothing is drawn now, so they have to be gone
-  assert(serialScreen.shows("hidden") && rig.did("table to 0"));
-  run(1000.0);
+  assert(isMotionActive() && serialScreen.shows("hidden"));
+  untilItStands();
   choose("Back");
   choose("Screen");
   secretsAllowed = true;
@@ -200,9 +211,76 @@ void settingsScenario() {
   assert(set("172.16.9.77") && hints("Turn: choose", "Press: select"));
 }
 
+void pressesScenario() {  // A press counts for what was there when the knob went down
+  rig.motorizedArm = true;
+  powerUp(false);
+
+  // A press and then a turn: that opens the menu, and the press does nothing any more
+  press();
+  turn(1);
+  assert(on("Scan"));
+  run(1000.0);
+  assert(on("Scan") && rig.done.empty());
+  menuClose();
+  run(1000.0);
+
+  // With a second press, which belongs to the menu and does not show the private details
+  press();
+  turn(1);
+  press();
+  assert(in("Scan") && lcdHidesDetails() && rig.done.empty());
+
+  // The knob turns a little while it is pressed
+  menuClose();
+  run(1000.0);
+  openMenu();
+  turnTo("Light");
+  knobIsDown = true;
+  run(100.0);
+  turn(2);
+  knobIsDown = false;
+  run(100.0);
+  assert(on("Light") && set("on"));
+  press();
+  assert(set("off"));
+
+  // Something moves when the knob goes down, or when it comes up again
+  startTurntableMove(currentTurntableDeg() + 5.0f);
+  knobIsDown = true;
+  untilItStands();
+  knobIsDown = false;
+  run(100.0);
+  knobIsDown = true;
+  run(100.0);
+  startTurntableMove(currentTurntableDeg() + 5.0f);
+  knobIsDown = false;
+  untilItStands();
+  assert(on("Light") && set("off"));
+
+  // A scan begins, or Studio changes the arm to a servo, at the last moment before the press counts
+  for (int wait = 40; wait < 50; wait++) {
+    for (const bool scan : {true, false}) {
+      if (!menu.open) openMenu();
+      choose("Rig");
+      choose("Reverse arm");
+      turnTo("Yes");
+      knobIsDown = true;
+      run(100.0);
+      knobIsDown = false;
+      run(wait);
+      if (scan) studioSays("Ring 1/4  12/96", "TT:45d  Arm:30d");
+      else changeElevationDrive(0, 1.0f, false);
+      run(1000.0);
+      assert(!menu.open && rig.done.empty() && !g_interlock.elevDirInvert);
+      studioSays("OrbitScan Studio", "Connected");
+      changeElevationDrive(1, 20.0f, false);
+      run(100.0);
+    }
+  }
+}
+
 void motorsScenario() {
-  g_interlock.elevMode = 1;
-  g_interlock.elevEnHigh = true;
+  rig.motorizedArm = true;
   powerUp(false);
   openMenu();
   choose("Move");
@@ -213,24 +291,22 @@ void motorsScenario() {
   assert(menu.setting && menu.level == 125);
   turnContacts(4);
   run(20.0);
-  assert(rig.moving && rig.did("table to 410"));
+  assert(isMotionActive() && rig.did("table to 410"));
   const int calls = serialScreen.calls;
   turnContacts(4);
   run(100.0);
   turnContacts(8);
   run(100.0);
-  assert(rig.done.empty() && serialScreen.calls == calls);
-  run(300.0);
-  assert(rig.did("table to 425"));
-  run(500.0);
-  assert(set("65.0 deg") && !rig.moving);
+  assert(isMotionActive() && rig.done.empty() && serialScreen.calls == calls);
+  untilItStands();
+  assert(rig.did("table to 425") && set("65.0 deg") && near(rig.tableDeg, 425.0));
   turnContacts(-4);
   run(20.0);
   turnContacts(-12);
   press();
-  assert(rig.moving && rig.did("table to 420"));
-  run(500.0);
-  assert(!rig.moving && rig.done.empty());  // Pressing ends the setting on the way too, and nothing moves any further
+  assert(isMotionActive() && rig.did("table to 420"));
+  untilItStands();
+  assert(rig.done.empty() && near(rig.tableDeg, 420.0));  // Pressing ends the setting on the way too, and that was it
   assert(!menu.setting && on("Turn table") && set("60.0 deg"));
 
   // The arm only moves after it has been to its switch
@@ -241,39 +317,34 @@ void motorsScenario() {
   turnTo("Go to start");
   assert(page.hint1 == std::string("Arm and table move"));
   press();
-  assert(rig.did("start position"));
+  assert(isMotionActive() && rig.did("start position"));
   press();
-  assert(rig.moving && rig.done.empty());  // It is on its way. Starting over would also restart the limit of the homing
+  assert(isMotionActive() && rig.done.empty());  // Starting over would also restart the limit of the homing
   turn(-2);
-  run(500.0);
-  assert(!rig.moving && on("Go to start"));  // Nothing was drawn meanwhile, so those turns do not count later
+  untilItStands();
+  assert(on("Go to start"));  // Nothing was drawn meanwhile, so those turns do not count later
+  assert(near(rig.tableDeg, 360.0) && near(rig.armDeg, 20.0));
   choose("Tilt arm");
   assert(menu.setting && set("20.0 deg") && menu.level == 100);
   turnContacts(-32);
-  run(500.0);
-  assert(rig.did("arm to 15") && set("15.0 deg") && menu.level == 0);
+  untilItStands();
+  assert(rig.did("arm to 15") && set("15.0 deg") && menu.level == 0 && near(rig.armDeg, 15.0));
 
-  // The arm can lose its place meanwhile, for example when Studio changes its gear
-  g_interlock.armHomed = false;
+  // The arm can lose its place meanwhile
+  changeElevationDrive(1, 10.0f, false);  // By Studio
   press();
   assert(!menu.setting && on("Tilt arm") && set("not ready"));
-  g_interlock.armHomed = true;
   press();
-  assert(menu.setting);
-
-  // Holding stops everything at any time, also while a motor moves. Clicks that were still waiting start nothing again.
-  turnContacts(4);
-  run(20.0);
-  assert(rig.moving && rig.did("arm to 16"));
-  rig.movingUntilMs = 0.0;
-  turnContacts(12);
-  press(1600.0);
-  assert(rig.did("stop") && !rig.moving && !menu.open && serialScreen.shows("STOPPED!"));
-  run(5000.0);
-  assert(!rig.moving && rig.done.empty() && !menu.open);
+  assert(!menu.setting);
+  startElevationHoming();
+  untilItStands();
+  press();
+  assert(menu.setting && set("20.0 deg"));
+  press();
+  menuClose();
 
   // Changing the direction of its motor lets the arm go, so that needs a yes
-  g_interlock.elevEnHigh = false;
+  run(100.0);
   openMenu();
   choose("Rig");
   assert(on("Reverse arm") && set("off"));
@@ -284,12 +355,11 @@ void motorsScenario() {
   press();
   rig.saves = 0;
   turnTo("Yes");
-  startTurntableMove(360.0f);  // By Studio. Changing the direction now would drop a moving arm
-  assert(rig.did("table to 360"));
+  startArmMove(30.0f);  // By Studio. Changing the direction now would drop it
   press();
-  assert(rig.moving && rig.done.empty() && rig.saves == 0);
-  run(500.0);
-  assert(!rig.moving && in("Reverse arm?") && on("Yes"));
+  assert(isMotionActive() && rig.done.empty() && rig.saves == 0);
+  untilItStands();
+  assert(in("Reverse arm?") && on("Yes"));
   press();
   assert(rig.did("arm reversed") && in("Rig") && set("on") && rig.saves == 1 && g_interlock.elevDirInvert);
   press();
@@ -297,7 +367,8 @@ void motorsScenario() {
   choose("No");
 
   // The same for restarting
-  g_interlock.elevEnHigh = false;
+  startElevationHoming();
+  untilItStands();
   choose("Restart");
   assert(in("Restart?") && hints("The arm lets go.", "Hold it first."));
   choose("Yes");
@@ -313,14 +384,93 @@ void motorsScenario() {
 
   // Turning the knob while something moves does not open the menu afterwards
   startTurntableMove(0.0f);
-  assert(rig.did("table to 0"));
   turn(3);
+  assert(isMotionActive());
+  untilItStands();
   run(500.0);
-  assert(!rig.moving && !menu.open);
+  assert(!menu.open && rig.done.empty());
+}
 
-  // A servo has no direction to choose
-  g_interlock.elevMode = 0;
-  run(50.0);
+void stopScenario() {
+  rig.motorizedArm = true;
+  powerUp(false);
+  goToStart();
+  untilItStands();
+
+  // Holding the knob stops the arm where it is, and it goes nowhere from there
+  startArmMove(60.0f);
+  press(1700.0);
+  assert(rig.did("stop") && serialScreen.shows("STOPPED!") && rig.armDeg > 25.0 && rig.armDeg < 55.0);
+  nothingStartsAgain();
+
+  // Clicks that still wait for a motor start nothing any more, whoever stops it
+  for (const char* what : {"Turn table", "Tilt arm"}) {
+    for (const bool byKnob : {true, false}) {
+      openMenu();
+      choose("Move");
+      choose(what);
+      assert(menu.setting);
+      turnContacts(4);
+      run(20.0);
+      assert(isMotionActive() && rig.done.size() == 1);
+      turnContacts(24);
+      run(20.0);
+      rig.done.clear();
+      if (byKnob) {
+        press(1700.0);
+        assert(rig.did("stop"));
+      } else {
+        studioStops();
+      }
+      nothingStartsAgain();
+    }
+  }
+
+  // Nor does a press that has begun before the stop
+  press();
+  studioStops();
+  nothingStartsAgain();
+  knobIsDown = true;
+  run(100.0);
+  studioStops();
+  knobIsDown = false;
+  nothingStartsAgain();
+
+  // Without its switch the arm stops after the longest way there is, and pressing on the way does not make it longer
+  rig.switchWorks = false;
+  const double from = rig.armDeg;
+  openMenu();
+  choose("Move");
+  choose("Go to start");
+  assert(rig.did("start position"));
+  for (int i = 0; i < 5; i++) {
+    press();
+    run(500.0);
+    assert(isMotionActive() && rig.done.empty());
+  }
+  untilItStands();
+  assert(near(from - rig.armDeg, ELEV_HOME_MAX_SEEK_DEG) && !g_interlock.armHomed);
+}
+
+void servoScenario() {  // The small rig, where a servo tilts the arm
+  powerUp(false);
+  openMenu();
+  choose("Move");
+  choose("Tilt arm");
+  assert(menu.setting && set("20.0 deg"));
+  turnContacts(8);
+  run(20.0);
+  assert(isMotionActive() && rig.did("arm to 22"));
+  untilItStands();
+  assert(set("22.0 deg"));
+
+  // It stops where it is too
+  startArmMove(60.0f, 10.0f);
+  press(1700.0);
+  assert(rig.did("stop") && g_armDeg > 25.0f && g_armDeg < 55.0f);
+  nothingStartsAgain();
+
+  // It has no direction to choose
   openMenu();
   choose("Rig");
   assert(menu.count == 3 && on("Wi-Fi setup"));

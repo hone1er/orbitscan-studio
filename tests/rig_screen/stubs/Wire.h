@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include <Arduino.h>
+#include <assert.h>
 #include <string.h>
+bool isMotionActive();
 // A 1602 LCD behind a PCF8574A: P0 = RS, P2 = enable, P4..P7 = data, two halves per byte
 struct TwoWire {
   char text[2][17] = {"                ", "                "};
@@ -15,6 +17,7 @@ struct TwoWire {
   void beginTransmission(uint8_t to) { address = to; }
   uint8_t endTransmission() { return plugged && address == 0x3F ? 0 : 2; }
   void write(uint8_t v) {
+    assert(!isMotionActive());  // It would disturb the steps of the motor
     writes++;
     const bool enable = (v & 0x04) != 0;
     if (enabled && !enable) latch(v >> 4, v & 0x01);

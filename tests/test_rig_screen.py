@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The rig's displays: which screen is used, what it is told to show, and keeping private details off it.
 
-The display and knob code of the firmware runs here with a pretend screen, 1602 LCD, knob and clock (tests/rig_screen).
+The firmware runs here with a pretend screen, 1602 LCD, knob, motors, network and clock (tests/rig_screen).
 How a real screen draws the page is tested in the OrbitScan Screens library: https://github.com/hone1er/orbitscan-screens
 """
 
@@ -56,7 +56,7 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
         pytest.skip("C++ host compiler unavailable")
     library = screens_library / "src"
     sources = [*PRETEND_RIG.glob("*.cpp"), library / "screens.cpp", library / "screen_page.cpp"]
-    ours = ("lcd_ui", "knob_ui", "knob", "rig_menu", "display_privacy", "safety_interlocks")
+    ours = ("main", "motion_controller", "sweep_controller", "lcd_ui", "knob", "rig_menu", "display_privacy", "safety_interlocks")
     sources += [SRC_DIR / f"{name}.cpp" for name in ours]
     flags = ["-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-DORBITSCAN_NATIVE_TEST=1", '-DORBITSCAN_FW_VERSION="0.3.0"', "-DORBITSCAN_FW_VERSION_CODE=300U"]
     includes = [f"-I{path}" for path in (PRETEND_RIG / "stubs", SRC_DIR, library)]
@@ -66,10 +66,22 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["privacy", "page", "choice", "small motor", "menu", "settings", "motors", "menu limits", "anything"])
+SCENARIOS = ("privacy", "page", "choice", "small motor", "menu", "settings", "presses", "motors", "stop", "servo", "menu limits", "anything")
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS)
 def test_displays(displays: Path, scenario: str) -> None:
     result = subprocess.run([str(displays), scenario], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr
+
+
+def test_studio_stops_the_rig_as_in_the_scenarios() -> None:
+    """studioStops() in tests/rig_screen/pretend_rig.cpp takes the place of the network code."""
+    http_api = (SRC_DIR / "http_api.cpp").read_text(encoding="utf-8")
+    stop = http_api.split("static void handleStop() {", 1)[1].split("sendCorsHeaders", 1)[0]
+    pretend = (PRETEND_RIG / "pretend_rig.cpp").read_text(encoding="utf-8").split("void studioStops() {", 1)[1].split("\n}\n", 1)[0]
+    calls = re.findall(r"^ +(\w.*;)$", stop, re.MULTILINE)
+    assert calls and calls == re.findall(r"^ +(\w.*;)$", pretend, re.MULTILINE)
 
 
 def _config_pins() -> dict[str, int]:
