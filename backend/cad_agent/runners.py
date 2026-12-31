@@ -80,6 +80,7 @@ from backend.cad_agent.store import (
     _save_job_state,
     _select_eval_scan_mesh,
     _summarize_workspace_checkpoint,
+    append_job_chat_event,
     emit_cad_job_updated,
 )
 from backend.cad_agent.diagnostics import (
@@ -1860,6 +1861,11 @@ async def _stream_cli_subprocess(
                 stderr_bytes -= len(dropped)
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    sdir_for_trace = job_dir.parent.parent if job_dir.parent.name == "cad_job" else job_dir
+    trace_cursor = _init_mcp_trace_cursor(sdir_for_trace)
+    trace_min_ts = float(job.get("started_epoch") or time.time()) - 5.0
+    cli_tool_start_mono: Dict[str, float] = {}
+    cli_tool_id_order: list[str] = []
     timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
     # With live stream-json/opencode-json, real tool calls emit events continuously; generous idle
     # allowances prevent cutting off long single tool calls (SolidCraft booleans, Blender renders, reviews).
@@ -1895,10 +1901,12 @@ async def _stream_cli_subprocess(
         return False
 
     def _maybe_persist_state(force: bool = False) -> None:
-        nonlocal last_persist_mono
+        nonlocal last_persist_mono, trace_cursor
         now_m = time.monotonic()
-        if force or (now_m - last_persist_mono) >= persist_interval_s:
+        trace_cursor, traced_n = _consume_mcp_trace_for_job(job, sdir_for_trace, trace_cursor, min_ts=trace_min_ts)
+        if force or traced_n > 0 or (now_m - last_persist_mono) >= persist_interval_s:
             _save_job_state(job_dir, job)
+            emit_cad_job_updated(job, force=(traced_n > 0))
             last_persist_mono = now_m
 
     def _consume_line(raw_bytes: bytes) -> None:
@@ -1934,29 +1942,80 @@ async def _stream_cli_subprocess(
                     msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
                     content = msg.get("content") if isinstance(msg.get("content"), list) else []
                     parts: list[str] = []
-                    for block in content:
+                    for block_idx, block in enumerate(content):
                         if not isinstance(block, dict):
                             continue
                         btype = block.get("type")
                         if btype == "tool_use" and block.get("name"):
-                            tool_name = _ASCII_CTRL_RE.sub("", str(block["name"])).strip()[:120]
-                            if tool_name:
+                            raw_name = _ASCII_CTRL_RE.sub("", str(block["name"])).strip()[:120]
+                            if raw_name:
                                 job["agent_step_count"] = int(job.get("agent_step_count") or 0) + 1
-                                job["latest_tool"] = tool_name
+                                job["latest_tool"] = raw_name
                                 step_changed = True
-                                parts.append(f"[Tool] {tool_name} (step {job['agent_step_count']})")
+                                parts.append(f"[Tool] {raw_name} (step {job['agent_step_count']})")
+                                tid = str(block.get("id") or f"cli_tool_{job['agent_step_count']}_{block_idx}")
+                                srv, short_tool, is_mcp = _classify_cli_tool(raw_name)
+                                inp_obj = block.get("input") if isinstance(block.get("input"), dict) else {}
+                                args_sum = _summarize_cli_tool_input(short_tool, inp_obj)
+                                cli_tool_start_mono[tid] = time.monotonic()
+                                cli_tool_id_order.append(tid)
+                                append_job_chat_event(job, {
+                                    "id": tid,
+                                    "type": "mcp_call" if is_mcp else "tool_call",
+                                    "server": srv,
+                                    "tool": short_tool,
+                                    "status": "running",
+                                    "ok": None,
+                                    "args_summary": args_sum,
+                                    "args_detail": _compact_sanitized_detail(inp_obj),
+                                    "ts": round(now_ts, 3),
+                                })
                         elif btype == "text" and block.get("text"):
-                            snippet = str(block["text"]).strip()[:1600]
-                            if snippet:
-                                parts.append(snippet)
+                            full_block = str(block["text"]).strip()
+                            if full_block:
+                                parts.append(full_block[:1600])
+                                txt_sig = hashlib.sha1(full_block[:300].encode("utf-8", errors="replace")).hexdigest()[:10]
+                                append_job_chat_event(job, {
+                                    "id": f"cli_asst_{int(job.get('agent_step_count') or 0)}_{block_idx}_{txt_sig}",
+                                    "type": "assistant",
+                                    "sender": f"CAD Agent ({provider_label})",
+                                    "text": full_block[:6000] + ("…" if len(full_block) > 6000 else ""),
+                                    "ts": round(now_ts, 3),
+                                })
+                                step_changed = True
                     display_txt = " | ".join(p for p in parts if p)
                 elif ev_type == "user":
                     msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
                     content = msg.get("content") if isinstance(msg.get("content"), list) else []
-                    has_tool_result = any(
-                        isinstance(block, dict) and block.get("type") == "tool_result"
-                        for block in content
-                    )
+                    has_tool_result = False
+                    for block in content:
+                        if not isinstance(block, dict) or block.get("type") != "tool_result":
+                            continue
+                        has_tool_result = True
+                        tid = str(block.get("tool_use_id") or "")
+                        if not tid and cli_tool_id_order:
+                            tid = cli_tool_id_order[-1]
+                        is_err = bool(block.get("is_error") is True)
+                        raw_res = block.get("content")
+                        if isinstance(raw_res, list):
+                            txt_bits = [str(x.get("text") or "") for x in raw_res if isinstance(x, dict) and x.get("type") == "text"]
+                            res_str = " ".join(txt_bits).strip()
+                        else:
+                            res_str = str(raw_res or "").strip()
+                        dur_ms = None
+                        if tid and tid in cli_tool_start_mono:
+                            dur_ms = int(max(0.0, (time.monotonic() - cli_tool_start_mono.pop(tid)) * 1000))
+                        if tid:
+                            safe_res = _compact_sanitized_detail(res_str[:400])
+                            append_job_chat_event(job, {
+                                "id": tid,
+                                "status": "error" if is_err else "ok",
+                                "ok": not is_err,
+                                "duration_ms": dur_ms,
+                                "result_summary": ("Error: " if is_err else "") + (res_str.splitlines()[0][:140] if res_str else ("Failed" if is_err else "Completed")),
+                                "result_detail": safe_res,
+                            })
+                            step_changed = True
                     if has_tool_result:
                         tool_label = str(job.get("latest_tool") or "").strip() or "tool"
                         tr_msg = f"Tool finished ({tool_label}) — {provider_label} analyzing result…"
@@ -2014,12 +2073,41 @@ async def _stream_cli_subprocess(
                 part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
                 if ev.get("type") == "text" and part.get("text"):
                     display_txt = str(part["text"]).strip()
+                    if display_txt:
+                        txt_sig = hashlib.sha1(display_txt[:300].encode("utf-8", errors="replace")).hexdigest()[:10]
+                        append_job_chat_event(job, {
+                            "id": f"oc_asst_{int(job.get('agent_step_count') or 0)}_{txt_sig}",
+                            "type": "assistant",
+                            "sender": f"CAD Agent ({provider_label})",
+                            "text": display_txt[:6000] + ("…" if len(display_txt) > 6000 else ""),
+                            "ts": round(now_ts, 3),
+                        })
+                        step_changed = True
                 elif ev.get("type") == "tool_use" and part.get("tool"):
                     tool_name = _ASCII_CTRL_RE.sub("", str(part["tool"])).strip()[:120]
                     if tool_name:
                         job["agent_step_count"] = int(job.get("agent_step_count") or 0) + 1
                         job["latest_tool"] = tool_name
                         step_changed = True
+                        srv, short_tool, is_mcp = _classify_cli_tool(tool_name)
+                        oc_state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                        oc_inp = oc_state.get("input") if isinstance(oc_state.get("input"), dict) else {}
+                        oc_out = oc_state.get("output")
+                        oc_status = str(oc_state.get("status") or "ok").lower()
+                        is_err = oc_status == "error"
+                        append_job_chat_event(job, {
+                            "id": str(part.get("callID") or f"oc_tool_{job['agent_step_count']}"),
+                            "type": "mcp_call" if is_mcp else "tool_call",
+                            "server": srv,
+                            "tool": short_tool,
+                            "status": "error" if is_err else ("running" if oc_status == "running" else "ok"),
+                            "ok": (not is_err) if oc_status in ("completed", "error") else None,
+                            "args_summary": _summarize_cli_tool_input(short_tool, oc_inp),
+                            "result_summary": str(oc_out or "").splitlines()[0][:140] if oc_out else "",
+                            "args_detail": _compact_sanitized_detail(oc_inp),
+                            "result_detail": _compact_sanitized_detail(str(oc_out)[:400]) if oc_out else None,
+                            "ts": round(now_ts, 3),
+                        })
                         display_txt = f"[Tool] {tool_name}"
                     else:
                         display_txt = ""
@@ -2048,9 +2136,11 @@ async def _stream_cli_subprocess(
         if (job_dir / "rebuilt_cad_mm.stl").is_file():
             job["stage"] = "deviation_audit"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.75)
+            _emit_stage_milestone(job, "deviation_audit", "Stage 3 · QA & Deviation")
         elif any(job_dir.glob("*.py")) or any(job_dir.glob("*.sc*")):
             job["stage"] = "executing_cad"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.52)
+            _emit_stage_milestone(job, "executing_cad", "Stage 2 · CAD Rebuild")
         _maybe_persist_state(force=step_changed)
 
     try:
@@ -2167,6 +2257,207 @@ def _parse_json_stdout(raw_txt: str) -> Dict[str, Any]:
     return {}
 
 
+_STAGE_MILESTONE_LABELS = {
+    "inspect": "Stage 1 · Triage & Spec",
+    "executing_cad": "Stage 2 · CAD Rebuild",
+    "deviation_audit": "Stage 3 · QA & Deviation",
+    "independent_review": "Stage 4 · Independent Review",
+    "completed": "Stage 5 · Verified Export",
+}
+
+
+def _emit_stage_milestone(job: Dict[str, Any], stage_key: str, label: Optional[str] = None) -> None:
+    rev = int(job.get("revision_count") or 0)
+    ev_id = f"milestone:{stage_key}:{rev}"
+    if any(isinstance(e, dict) and e.get("id") == ev_id for e in (job.get("chat_events") or [])):
+        return
+    append_job_chat_event(job, {
+        "id": ev_id,
+        "type": "milestone",
+        "stage": stage_key,
+        "label": label or _STAGE_MILESTONE_LABELS.get(stage_key, stage_key),
+        "ts": round(time.time(), 3),
+    })
+
+
+def _classify_cli_tool(raw_name: str) -> Tuple[str, str, bool]:
+    s = str(raw_name or "").strip()
+    if s.startswith("mcp__"):
+        parts = s.split("__", 2)
+        srv_raw = parts[1].lower() if len(parts) >= 2 else ""
+        short = parts[2] if len(parts) >= 3 else s
+        if "orbitscan-meshkit" in srv_raw or "meshkit" in srv_raw:
+            return ("SolidCraft" if short.startswith("sc_") else "MeshKit", short, True)
+        if "orbitscan-mesh" in srv_raw or "orbitscan" in srv_raw:
+            return ("OrbitScan MCP", short, True)
+        if "solidcraft" in srv_raw:
+            return ("SolidCraft", short, True)
+        return ("MCP", short, True)
+    return ("Tool", s, False)
+
+
+def _compact_sanitized_detail(val: Any) -> Any:
+    try:
+        if isinstance(val, dict):
+            cleaned: Dict[str, Any] = {}
+            for k, v in list(val.items())[:12]:
+                sk = str(k)
+                if any(tok in sk.lower() for tok in ("key", "token", "secret", "password", "auth", "header")):
+                    continue
+                cleaned[sk] = str(v)[:180] if isinstance(v, str) else v
+            raw = json.dumps(cleaned, default=str)
+            return cleaned if len(raw) <= 800 else {"preview": raw[:799] + "…"}
+        txt = str(val or "")
+        return txt[:800] + ("…" if len(txt) > 800 else "")
+    except Exception:
+        return ""
+
+
+def _summarize_cli_tool_input(short_tool: str, inp: Dict[str, Any]) -> str:
+    if not isinstance(inp, dict):
+        return ""
+    if short_tool in ("Bash", "bash", "shell") and inp.get("command"):
+        cmd = str(inp["command"]).strip().splitlines()[0]
+        return cmd[:100] + ("…" if len(cmd) > 100 else "")
+    if short_tool in ("Read", "Write", "Edit", "read_file", "edit_file", "write_file"):
+        for pk in ("file_path", "path", "Path"):
+            if inp.get(pk):
+                return Path(str(inp[pk])).name
+    bits: list[str] = []
+    for k, v in inp.items():
+        if any(tok in str(k).lower() for tok in ("key", "token", "secret", "password", "auth")):
+            continue
+        if v is None or v == "":
+            continue
+        sval = Path(v).name if (isinstance(v, str) and ("/" in v or k.endswith("_path"))) else str(v)
+        bits.append(f"{k}={sval[:32]}")
+        if len(bits) >= 3:
+            break
+    return " · ".join(bits)
+
+
+def _init_mcp_trace_cursor(sdir: Path) -> int:
+    try:
+        cad_dir = sdir / "cad_job"
+        trace_p = cad_dir / "_mcp_trace.jsonl"
+        if sdir.is_symlink() or cad_dir.is_symlink() or trace_p.is_symlink():
+            return 0
+        if trace_p.is_file():
+            return int(trace_p.stat().st_size)
+    except OSError:
+        pass
+    return 0
+
+
+def _consume_mcp_trace_for_job(
+    job: Dict[str, Any],
+    sdir: Path,
+    cursor: int,
+    *,
+    min_ts: float = 0.0,
+    max_lines: int = 80,
+) -> Tuple[int, int]:
+    """Read new lines from `<sdir>/cad_job/_mcp_trace.jsonl` into `job["chat_events"]`."""
+    try:
+        cad_dir = sdir / "cad_job"
+        trace_p = cad_dir / "_mcp_trace.jsonl"
+        if sdir.is_symlink() or cad_dir.is_symlink() or trace_p.is_symlink() or not trace_p.is_file():
+            return cursor, 0
+        cur_size = int(trace_p.stat().st_size)
+        if cur_size <= cursor:
+            return (0 if cur_size < cursor else cursor), 0
+        with trace_p.open("rb") as fp:
+            fp.seek(cursor)
+            chunk = fp.read(min(256 * 1024, cur_size - cursor))
+            new_cursor = int(fp.tell())
+        text = chunk.decode("utf-8", errors="replace")
+        scan_id = str(job.get("scan_id") or sdir.name)
+        added = 0
+        events_list = job.get("chat_events") if isinstance(job.get("chat_events"), list) else []
+        for line in text.splitlines()[:max_lines]:
+            sline = line.strip()
+            if not sline:
+                continue
+            try:
+                rec = json.loads(sline)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict) or not rec.get("tool"):
+                continue
+            rec_ts = float(rec.get("ts") or time.time())
+            if min_ts and rec_ts < min_ts:
+                continue
+            tool_name = str(rec["tool"])
+            thumb_rel = rec.get("thumbnail_rel")
+            thumb_url = None
+            if isinstance(thumb_rel, str) and thumb_rel.strip() and ".." not in thumb_rel.split("/"):
+                thumb_url = f"/api/sessions/{scan_id}/files/{thumb_rel.lstrip('/')}"
+            ok_val = rec.get("ok") is not False
+            # Deduplicate/enrich recent CLI tool_use event for the same tool within 5s
+            enriched = False
+            for existing in reversed(events_list[-15:]):
+                if (
+                    isinstance(existing, dict)
+                    and existing.get("tool") == tool_name
+                    and abs(float(existing.get("ts") or 0.0) - rec_ts) <= 5.0
+                ):
+                    existing["type"] = "mcp_call"
+                    existing["server"] = str(rec.get("server") or existing.get("server") or "OrbitScan MCP")
+                    existing["args_summary"] = str(rec.get("args_summary") or existing.get("args_summary") or "")
+                    existing["result_summary"] = str(rec.get("result_summary") or existing.get("result_summary") or "")
+                    existing["args_detail"] = rec.get("args_detail", existing.get("args_detail"))
+                    existing["result_detail"] = rec.get("result_detail", existing.get("result_detail"))
+                    existing["ok"] = ok_val
+                    existing["status"] = "ok" if ok_val else "error"
+                    existing["duration_ms"] = rec.get("duration_ms", existing.get("duration_ms"))
+                    if thumb_url:
+                        existing["thumbnail_url"] = thumb_url
+                    enriched = True
+                    added += 1
+                    break
+            if not enriched:
+                append_job_chat_event(job, {
+                    "id": str(rec.get("id") or f"trace_{int(rec_ts * 1000)}_{tool_name}"),
+                    "type": "mcp_call",
+                    "server": str(rec.get("server") or "OrbitScan MCP"),
+                    "tool": tool_name,
+                    "status": "ok" if ok_val else "error",
+                    "ok": ok_val,
+                    "duration_ms": rec.get("duration_ms"),
+                    "args_summary": str(rec.get("args_summary") or ""),
+                    "result_summary": str(rec.get("result_summary") or ""),
+                    "args_detail": rec.get("args_detail"),
+                    "result_detail": rec.get("result_detail"),
+                    "thumbnail_url": thumb_url,
+                    "ts": rec_ts,
+                })
+                added += 1
+            job["latest_activity"] = f"{rec.get('server', 'MCP')} · {tool_name}"[:220]
+        return new_cursor, added
+    except Exception:
+        return cursor, 0
+
+
+def _drain_pending_user_messages(job: Dict[str, Any]) -> str:
+    pending = job.get("pending_user_messages")
+    if not isinstance(pending, list):
+        return ""
+    notes: list[str] = []
+    for item in pending:
+        if not isinstance(item, dict) or item.get("delivered") is True:
+            continue
+        txt = str(item.get("text") or "").strip()
+        if txt:
+            notes.append(txt)
+        item["delivered"] = True
+    if not notes:
+        return ""
+    for ev in (job.get("chat_events") or []):
+        if isinstance(ev, dict) and ev.get("delivery_mode") == "queued_between_steps":
+            ev["delivery_tag"] = "Delivered to next attempt"
+    return "\n\nLIVE USER STEERING NOTES:\n" + "\n".join(f"- {n}" for n in notes)
+
+
 async def _poll_t3_thread_live(
     *,
     job: Dict[str, Any],
@@ -2176,12 +2467,15 @@ async def _poll_t3_thread_live(
     thread_id: str,
     seed_files: bool = False,
 ) -> str:
-    """Poll `t3 thread show` live while watching `job_dir/` for workspace artifacts."""
+    """Poll `t3 thread show` live while watching `job_dir/` and `_mcp_trace.jsonl`."""
     job["log"].append(f"T3 thread {thread_id} running live — streaming progress updates...")
     timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
     deadline = time.monotonic() + timeout_s
     seen_msg_keys: set[str] = set()
     seen_files: set[str] = set()
+    sdir_for_trace = job_dir.parent.parent if job_dir.parent.name == "cad_job" else job_dir
+    trace_cursor = _init_mcp_trace_cursor(sdir_for_trace)
+    trace_min_ts = float(job.get("started_epoch") or time.time()) - 5.0
     if seed_files:
         for sub in (job_dir, job_dir / "work", job_dir / "run"):
             if sub.is_dir():
@@ -2195,7 +2489,12 @@ async def _poll_t3_thread_live(
             raise _JobCancelledError("CAD Agent job cancelled by user.")
         await asyncio.sleep(4.0)
         now_ts = time.time()
+        dirty = False
         job["elapsed_seconds"] = int(max(0.0, now_ts - float(job.get("started_epoch") or now_ts)))
+
+        trace_cursor, traced_n = _consume_mcp_trace_for_job(job, sdir_for_trace, trace_cursor, min_ts=trace_min_ts)
+        if traced_n > 0:
+            dirty = True
 
         try:
             cur_files: list[Path] = []
@@ -2218,12 +2517,13 @@ async def _poll_t3_thread_live(
                         job["log"].append(msg_ws)
                         if len(job["log"]) > 150:
                             job["log"] = job["log"][-150:]
+                        dirty = True
         except Exception:
             pass
 
         show_proc = await asyncio.to_thread(
             process_launcher.run_cmd,
-            [t3_bin, "thread", "show", str(thread_id), "--messages", "8", "--json"],
+            [t3_bin, "thread", "show", str(thread_id), "--messages", "40", "--json"],
             cwd=str(ROOT_DIR),
             env=t3_env,
             capture_output=True,
@@ -2246,25 +2546,56 @@ async def _poll_t3_thread_live(
 
         msgs = show_data.get("messages") if isinstance(show_data.get("messages"), list) else []
         assistant_texts: list[str] = []
-        for m in msgs:
+        existing_user_texts = {
+            str(ev.get("text") or "").strip()[:160]
+            for ev in (job.get("chat_events") or [])
+            if isinstance(ev, dict) and ev.get("type") == "user"
+        }
+        for idx, m in enumerate(msgs):
             if not isinstance(m, dict):
                 continue
             role = str(m.get("role") or "").lower()
             txt = str(m.get("text") or m.get("content") or "").strip()
             if role == "assistant" and txt:
                 assistant_texts.append(txt)
+                msg_hash = hashlib.sha1(f"{len(txt)}:{txt[:200]}:{txt[-80:]}".encode("utf-8", errors="replace")).hexdigest()[:12]
                 key = f"{len(txt)}:{txt[:200]}:{txt[-80:]}"
                 if key not in seen_msg_keys:
                     seen_msg_keys.add(key)
                     first_line = txt.splitlines()[0].strip()[:220]
-                    full_msg = txt[:2000] + ("…" if len(txt) > 2000 else "")
+                    full_msg = txt[:6000] + ("…" if len(txt) > 6000 else "")
                     job["last_activity_at"] = _now_iso()
                     job["last_activity_epoch"] = now_ts
                     job["latest_activity"] = first_line
-                    job["latest_reply"] = full_msg
-                    job["log"].append(f"[Agent] {full_msg}")
+                    job["latest_reply"] = full_msg[:2000]
+                    job["log"].append(f"[Agent] {full_msg[:1800]}")
                     if len(job["log"]) > 150:
                         job["log"] = job["log"][-150:]
+                    append_job_chat_event(job, {
+                        "id": f"t3_asst_{idx}_{msg_hash}",
+                        "type": "assistant",
+                        "sender": "CAD Agent",
+                        "text": full_msg,
+                        "ts": round(now_ts, 3),
+                    })
+                    dirty = True
+            elif role == "user" and txt and idx > 0:
+                short_key = txt[:160]
+                if short_key not in existing_user_texts:
+                    msg_hash = hashlib.sha1(short_key.encode("utf-8", errors="replace")).hexdigest()[:10]
+                    ev_u_id = f"t3_usr_{idx}_{msg_hash}"
+                    if ev_u_id not in seen_msg_keys:
+                        seen_msg_keys.add(ev_u_id)
+                        existing_user_texts.add(short_key)
+                        append_job_chat_event(job, {
+                            "id": ev_u_id,
+                            "type": "user",
+                            "sender": "You",
+                            "text": txt[:3000],
+                            "delivery_tag": "Sent in T3 thread",
+                            "ts": round(now_ts, 3),
+                        })
+                        dirty = True
         if t_info.get("activeRunId"):
             job["last_activity_at"] = _now_iso()
             job["last_activity_epoch"] = now_ts
@@ -2272,14 +2603,21 @@ async def _poll_t3_thread_live(
         if (job_dir / "run" / "review.json").is_file() or (job_dir / "review.json").is_file():
             job["stage"] = "independent_review"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.86)
+            _emit_stage_milestone(job, "independent_review", "Stage 4 · Independent Review")
         elif (job_dir / "rebuilt_cad_mm.stl").is_file():
             job["stage"] = "deviation_audit"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.72)
+            _emit_stage_milestone(job, "deviation_audit", "Stage 3 · QA & Deviation")
         elif any(job_dir.glob("*.py")) or any(job_dir.glob("*.sc*")) or (job_dir / "spec.json").is_file():
             job["stage"] = "executing_cad"
             job["progress"] = max(float(job.get("progress", 0.35)), 0.52)
+            _emit_stage_milestone(job, "executing_cad", "Stage 2 · CAD Rebuild")
         else:
             job["progress"] = min(0.48, float(job.get("progress", 0.35)) + 0.01)
+
+        if dirty:
+            _save_job_state(job_dir, job)
+            emit_cad_job_updated(job)
 
         t_status = str(t_info.get("status") or "").lower()
         active_run = t_info.get("activeRunId")
@@ -2702,6 +3040,27 @@ async def _finalize_rebuilt_cad_job(
             f"Completed via {label}! Grade={deviation['grade']} | CAD→Scan med={deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm | "
             f"P95={deviation['p95_mm']} mm | Printable={cad_qa['printable']}{rev_suffix} ({len(job['artifacts'])} artifacts)"
         )
+        _consume_mcp_trace_for_job(job, sdir, 0, min_ts=float(job.get("started_epoch") or 0.0) - 5.0, max_lines=200)
+        _emit_stage_milestone(job, "completed", "Stage 5 · Verified Export")
+        png_arts_final = [
+            {"name": a["name"], "label": a["name"].replace(".png", "").replace("_", " "), "url": a["url"]}
+            for a in (job.get("artifacts") or [])
+            if isinstance(a, dict) and a.get("url") and str(a.get("name") or "").lower().endswith(".png")
+        ][:3]
+        append_job_chat_event(job, {
+            "id": f"cad_final_{job_id}_{int(job.get('revision_count') or 0)}",
+            "type": "assistant",
+            "sender": "CAD Agent + Reviewer" if review_verdict else "CAD Agent",
+            "tone": "ok" if review_passed else "warn",
+            "text": (
+                f"Parametric CAD ready (Rev #{job.get('revision_count') or 0}). "
+                f"Grade **{deviation['grade']}** · P95 `{deviation['p95_mm']} mm` · "
+                f"{'Watertight & Printable' if cad_qa.get('printable') else 'Check printability'}"
+                + (f" · Review: **{review_verdict}**" if review_verdict else "")
+            ),
+            "artifacts": png_arts_final,
+            "ts": round(time.time(), 3),
+        })
         try:
             from backend import pipelines as _pipelines
 
@@ -4793,6 +5152,9 @@ async def _run_cad_agent_job(
                 else:
                     job["latest_activity"] = f"Retrying CAD script generation (attempt {attempt}/{eff_max_attempts}) after compiler feedback…"
                     job["log"].append(f"Attempt {attempt}/{eff_max_attempts}: sending compiler error back to {ai_provider} ({model}) for self-correction…")
+            steer_block = _drain_pending_user_messages(job)
+            if steer_block:
+                user_prompt = f"{user_prompt}{steer_block}"
             try:
                 ai_text = await _invoke_ai_with_usage(
                     job,

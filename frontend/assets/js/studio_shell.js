@@ -15,7 +15,6 @@
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
  */
 
-import { compactToolSteps } from "./agent_chat_panel.js";
 import { initCollapsibleCards } from "./collapsible_cards.js";
 import { createSetupPanel } from "./setup_panel.js";
 import { createStageView } from "./stage_view.js";
@@ -909,10 +908,8 @@ export function createStudioShell({
     syncBudgetControls();
   }
 
-  /** Before/after thumbnails, the live phase and the agent's latest steps. */
+  /** Before/after thumbnails, 1-line live activity bar, and Open Live Chat launcher. */
   function syncAgentWork() {
-    const box = $("s2VisualWork");
-    if (!box) return;
     const job = lastState.cadJob;
     const phase = describeAgentPhase(job);
     const badge = $("s2PhaseBadge");
@@ -920,12 +917,32 @@ export function createStudioShell({
       badge.className = `badge ${phase.cls}${phase.live ? " cad-rev-pulse-badge" : ""}`;
       badge.textContent = phase.text;
     }
+
+    const bar = $("s2LiveActivityBar");
+    if (bar) {
+      bar.hidden = !job;
+      const actText = $("s2LiveActivityText");
+      if (actText) {
+        const line = String(job?.latest_activity || "").trim() || phase.text || "Ready";
+        actText.textContent = line;
+        actText.title = line;
+      }
+      const unreadEl = $("s2ChatUnreadBadge");
+      if (unreadEl) {
+        const count = Number(agentChat?.getUnreadCount?.() || 0);
+        const chatOpen = Boolean(agentChat?.isOpen?.());
+        unreadEl.hidden = count <= 0 || chatOpen;
+        unreadEl.textContent = count > 99 ? "99+" : String(count);
+      }
+    }
+
+    const box = $("s2VisualWork");
+    if (!box) return;
     const renders = pickAgentRenders(job);
-    const steps = compactToolSteps(job?.log).slice(-6);
-    box.hidden = !renders.length && !steps.length;
+    box.hidden = !renders.length;
     // Renders keep their URL across revisions, so the revision decides when to load them again
     const version = `${job?.id || ""}-${job?.revision_count || 0}-${job?.status || ""}`;
-    const sig = JSON.stringify([version, renders.map((v) => v.url), steps, phase.live]);
+    const sig = JSON.stringify([version, renders.map((v) => v.url), phase.live]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
 
@@ -946,13 +963,8 @@ export function createStudioShell({
     }));
     const list = $("s2StepTimeline");
     if (list) {
-      list.classList.toggle("is-live", phase.live);
-      list.replaceChildren(...steps.map((text, i) => {
-        const li = doc.createElement("li");
-        li.textContent = text;
-        if (i === steps.length - 1) li.className = "is-latest";
-        return li;
-      }));
+      list.hidden = true;
+      list.replaceChildren();
     }
   }
 
@@ -1895,6 +1907,10 @@ export function createStudioShell({
         version.dispatchEvent(new Event("change"));
       }
       $("btnScanBarPrint")?.click();
+    });
+    $("btnS2OpenAgentChat")?.addEventListener("click", () => {
+      agentChat?.setOpen?.(true, { focusInput: false });
+      syncAgentWork();
     });
     $("btnS4DiscussChat")?.addEventListener("click", () => {
       agentChat?.focusComposer?.();

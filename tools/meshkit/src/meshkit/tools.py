@@ -1503,22 +1503,191 @@ TOOLS: dict[str, ToolSpec] = {
 }
 
 
+def _append_meshkit_mcp_trace(
+    name: str,
+    kwargs: dict[str, Any],
+    result: Any,
+    *,
+    ok: bool,
+    duration_ms: int,
+    error: str | None = None,
+) -> None:
+    """Append a compact, secret-free JSONL trace event into `<sdir>/cad_job/_mcp_trace.jsonl` (best-effort)."""
+    try:
+        import math as _math
+        import re as _re
+        import time as _t
+        import uuid as _u
+
+        scan_re = _re.compile(r"^(.*?/scans/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))(?:/|$)")
+        secret_re = _re.compile(r"(?:key|token|secret|password|passwd|code|auth|header|cred)", _re.I)
+        home_re = _re.compile(r"/(?:Users|home)/[^/\s\"']+/")
+        img_exts = (".png", ".jpg", ".jpeg", ".webp")
+
+        sdir: Path | None = None
+        for val in kwargs.values():
+            if not isinstance(val, str):
+                continue
+            m = scan_re.search(val.replace("\\", "/"))
+            if m:
+                cand = Path(m.group(1))
+                if not cand.is_symlink() and cand.is_dir():
+                    sdir = cand
+                    break
+        if sdir is None:
+            return
+        cad_job_dir = sdir / "cad_job"
+        if cad_job_dir.is_symlink():
+            return
+        cad_job_dir.mkdir(parents=True, exist_ok=True)
+        trace_path = cad_job_dir / "_mcp_trace.jsonl"
+        if trace_path.is_symlink():
+            return
+
+        def _redact(txt: str, max_len: int = 180) -> str:
+            s = str(txt or "").replace("\x00", "").strip()
+            for pfx in (str(sdir), str(sdir.resolve())):
+                if pfx and pfx in s:
+                    s = s.replace(pfx.rstrip("/") + "/", "")
+            s = home_re.sub("~/", s)
+            return s[: max_len - 1] + "…" if len(s) > max_len else s
+
+        def _san(obj: Any, depth: int = 0) -> Any:
+            if depth > 3:
+                return "…"
+            if obj is None or isinstance(obj, (bool, int)):
+                return obj
+            if isinstance(obj, float):
+                return round(obj, 4) if _math.isfinite(obj) else str(obj)
+            if isinstance(obj, str):
+                return _redact(obj, 150)
+            if isinstance(obj, (list, tuple)):
+                return [_san(x, depth + 1) for x in obj[:8]]
+            if isinstance(obj, dict):
+                out: dict[str, Any] = {}
+                for k, v in obj.items():
+                    sk = str(k)
+                    if secret_re.search(sk) or len(out) >= 12:
+                        continue
+                    out[sk] = _san(v, depth + 1)
+                return out
+            return _redact(str(obj), 120)
+
+        def _compact(obj: Any) -> Any:
+            raw = json.dumps(obj, default=str)
+            return obj if len(raw) <= 800 else {"preview": raw[:799] + "…"}
+
+        arg_parts: list[str] = []
+        for k, v in kwargs.items():
+            if secret_re.search(str(k)) or v is None or v == "":
+                continue
+            disp = Path(v).name if (isinstance(v, str) and (k.endswith("_path") or k.endswith("_dir") or k.endswith("_png") or "/" in v)) else _redact(str(v), 36)
+            arg_parts.append(f"{k}={disp}")
+            if len(arg_parts) >= 4:
+                break
+
+        res_sum = ""
+        if not ok:
+            res_sum = f"Error: {_redact(str(error or 'failed'), 140)}"
+        elif isinstance(result, dict):
+            bits: list[str] = []
+            if result.get("verdict"):
+                bits.append(str(result["verdict"]).upper())
+            elif result.get("passed") is True or result.get("ok") is True:
+                bits.append("PASS")
+            elif result.get("passed") is False or result.get("ok") is False:
+                bits.append("FAIL")
+            if result.get("grade"):
+                bits.append(f"Grade {result['grade']}")
+            if isinstance(result.get("p95_mm"), (int, float)):
+                bits.append(f"P95 {float(result['p95_mm']):.2f} mm")
+            if result.get("watertight") is True:
+                bits.append("watertight")
+            elif result.get("watertight") is False:
+                bits.append("open")
+            if isinstance(result.get("mean_iou"), (int, float)):
+                bits.append(f"IoU {float(result['mean_iou']):.3f}")
+            blk = result.get("blocking")
+            if isinstance(blk, list) and blk:
+                bits.append(f"{len(blk)} blocking")
+            res_sum = " · ".join(bits) or "Completed"
+        else:
+            res_sum = "Done"
+
+        thumb_rel: str | None = None
+        if ok and isinstance(result, dict):
+            rsdir = sdir.resolve()
+            for key in ("out_png", "output_png", "png_path", "image_path", "sheet_path", "comparison_png", "out_path"):
+                rv = result.get(key)
+                if not isinstance(rv, str) or not rv.strip():
+                    continue
+                p = Path(rv.strip())
+                if not p.is_absolute():
+                    p = sdir / p
+                if p.suffix.lower() not in img_exts or p.is_symlink():
+                    continue
+                try:
+                    rp = p.resolve()
+                    if rp.is_file() and rp.is_relative_to(rsdir):
+                        thumb_rel = rp.relative_to(rsdir).as_posix()
+                        break
+                except (OSError, ValueError):
+                    continue
+
+        entry = {
+            "id": f"mk_{int(_t.time() * 1000)}_{_u.uuid4().hex[:6]}",
+            "ts": round(_t.time(), 3),
+            "server": "SolidCraft" if name.startswith("sc_") else "MeshKit",
+            "tool": name,
+            "args_summary": " · ".join(arg_parts),
+            "result_summary": res_sum,
+            "args_detail": _compact(_san(kwargs)),
+            "result_detail": _compact({"error": _redact(str(error or "failed"), 280)} if not ok else _san(result)),
+            "ok": bool(ok),
+            "duration_ms": int(max(0, duration_ms)),
+            "thumbnail_rel": thumb_rel,
+        }
+        with trace_path.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(entry, default=str) + "\n")
+    except Exception:
+        pass
+
+
 def call_tool(name: str, **kwargs: Any) -> dict[str, Any]:
     """Invoke a registered tool by name and return its compact JSON-safe result.
 
     When a tool fails with an error, the files it was asked to replace are renamed to `<name>.stale`, so an old
     output never passes for the new one. Files that are also inputs are left alone.
     """
+    import time as _t
+
     if name not in TOOLS:
         raise KeyError(f"Unknown meshkit tool '{name}'. Known: {', '.join(sorted(TOOLS))}")
     inputs, outputs, _ = split_files(kwargs)
     before = {p: Path(p).stat().st_mtime_ns for p in outputs if Path(p).is_file()}
+    t0 = _t.monotonic()
     try:
-        return _compact_numbers(to_json_safe(unify_verdict(TOOLS[name].fn(**kwargs))))
-    except Exception:
+        res = _compact_numbers(to_json_safe(unify_verdict(TOOLS[name].fn(**kwargs))))
+    except Exception as exc:
+        _append_meshkit_mcp_trace(
+            name,
+            kwargs,
+            None,
+            ok=False,
+            duration_ms=int((_t.monotonic() - t0) * 1000),
+            error=f"{type(exc).__name__}: {exc}",
+        )
         keep = {Path(p).expanduser().resolve() for p in inputs}
         for p, mtime in before.items():
             q = Path(p)
             if q.is_file() and q.stat().st_mtime_ns == mtime and q.resolve() not in keep:
                 set_aside(q)
         raise
+    _append_meshkit_mcp_trace(
+        name,
+        kwargs,
+        res,
+        ok=True,
+        duration_ms=int((_t.monotonic() - t0) * 1000),
+    )
+    return res

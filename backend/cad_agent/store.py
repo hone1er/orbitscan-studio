@@ -62,6 +62,45 @@ def set_ws_broadcaster(
     _sync_pkg_attr("_WS_BROADCASTER", broadcaster)
 
 
+_MAX_CHAT_EVENTS = 300
+_HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+/")
+
+
+def append_job_chat_event(
+    job: Dict[str, Any],
+    event: Dict[str, Any],
+    *,
+    max_events: int = _MAX_CHAT_EVENTS,
+) -> Dict[str, Any]:
+    """Append or update in-place a structured `job["chat_events"]` item keyed strictly by `event["id"]`."""
+    if not isinstance(job, dict) or not isinstance(event, dict):
+        return {}
+    ev_id = str(event.get("id") or "").strip() or f"ev_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    cleaned: Dict[str, Any] = dict(event)
+    cleaned["id"] = ev_id
+    cleaned.setdefault("type", "assistant")
+    cleaned.setdefault("ts", round(time.time(), 3))
+    for tk in ("text", "args_summary", "result_summary", "label"):
+        if isinstance(cleaned.get(tk), str):
+            cleaned[tk] = _HOME_PATH_RE.sub("~/", cleaned[tk])
+
+    events = job.get("chat_events")
+    if not isinstance(events, list):
+        events = []
+        job["chat_events"] = events
+    for idx in range(len(events) - 1, -1, -1):
+        existing = events[idx]
+        if isinstance(existing, dict) and existing.get("id") == ev_id:
+            merged = dict(existing)
+            merged.update(cleaned)
+            events[idx] = merged
+            return merged
+    events.append(cleaned)
+    if len(events) > max_events:
+        del events[: len(events) - max_events]
+    return cleaned
+
+
 def build_cad_job_ws_payload(job: Dict[str, Any]) -> Dict[str, Any]:
     """Build a strictly allowlisted, secret-free & path-free ``cad_job_updated`` WS payload."""
     job_id = str(job.get("id") or "")
@@ -129,6 +168,7 @@ def build_cad_job_ws_payload(job: Dict[str, Any]) -> Dict[str, Any]:
         "process_alive": bool(job.get("process_alive", False)),
         "elapsed_seconds": elapsed_val,
         "last_activity_age_seconds": last_act_age,
+        "chat_event_count": len(job.get("chat_events") or []),
         "updated_at": _now_iso(),
     }
 
@@ -149,6 +189,7 @@ def emit_cad_job_updated(job: Dict[str, Any], *, force: bool = False) -> None:
         payload["stage"],
         payload["queue_position"],
         payload["process_alive"],
+        payload["chat_event_count"],
     )
     now_m = time.monotonic()
     prev = _WS_LAST_SENT.get(job_id)

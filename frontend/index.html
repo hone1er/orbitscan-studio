@@ -2795,6 +2795,97 @@
       resize: none;
     }
     .agent-chat-send-btn { flex: 0 0 auto; height: 38px; padding: 0 13px; }
+    .agent-chat-filters {
+      display: flex; align-items: center; gap: 5px;
+      padding: 7px 12px; border-bottom: 1px solid var(--border);
+      background: rgba(11, 17, 29, 0.85); flex: 0 0 auto;
+    }
+    .agent-chat-filter-btn {
+      padding: 4px 10px; min-height: 26px; border-radius: 999px;
+      border: 1px solid var(--border); background: transparent; color: var(--muted);
+      font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .agent-chat-filter-btn:hover { color: var(--text); border-color: var(--border-hi); }
+    .agent-chat-filter-btn.active {
+      background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.65); color: #cffafe;
+    }
+    .agent-chat-mcp-card {
+      display: flex; flex-direction: column; gap: 5px;
+      padding: 8px 10px; border-radius: 10px;
+      background: rgba(9, 14, 24, 0.88); border: 1px solid var(--border);
+      font-size: 11.5px; line-height: 1.4; max-width: 100%;
+    }
+    .agent-chat-mcp-card.is-mcp { border-left: 3px solid var(--cyan); }
+    .agent-chat-mcp-card.is-tool { border-left: 3px solid #64748b; }
+    .agent-chat-mcp-card.status-running { border-color: rgba(34, 211, 238, 0.52); }
+    .agent-chat-mcp-card.status-error { border-color: rgba(248, 113, 113, 0.55); border-left-color: #f87171; background: rgba(127, 29, 29, 0.14); }
+    .agent-chat-mcp-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .agent-chat-mcp-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+    .agent-chat-mcp-tool {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+      color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .agent-chat-mcp-status { font-size: 10.5px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .agent-chat-mcp-status.is-ok { color: #34d399; }
+    .agent-chat-mcp-status.is-error { color: #fca5a5; }
+    .agent-chat-mcp-status.is-running { color: var(--cyan); }
+    .agent-chat-mcp-args {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+      color: #94a3b8; overflow-wrap: anywhere;
+    }
+    .agent-chat-mcp-outcome { color: #cbd5e1; font-size: 11.5px; overflow-wrap: anywhere; }
+    .agent-chat-mcp-thumb {
+      align-self: flex-start; padding: 3px; border-radius: 7px;
+      border: 1px solid var(--border-hi); background: #05080d; cursor: pointer;
+    }
+    .agent-chat-mcp-thumb:hover { border-color: var(--cyan); }
+    .agent-chat-mcp-thumb img { display: block; max-width: 110px; max-height: 76px; width: auto; height: auto; object-fit: contain; border-radius: 4px; }
+    .agent-chat-mcp-details {
+      border-top: 1px solid rgba(148, 163, 184, 0.16); padding-top: 4px; margin-top: 2px;
+    }
+    .agent-chat-mcp-details summary { cursor: pointer; font-size: 10.5px; font-weight: 700; color: #94a3b8; }
+    .agent-chat-mcp-details pre {
+      margin: 5px 0 0; padding: 7px 8px; border-radius: 6px;
+      background: #05080d; border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px;
+      color: #cbd5e1; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+    }
+    .agent-chat-md-list { margin: 4px 0 6px; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+    .agent-chat-stage-divider {
+      display: flex; align-items: center; gap: 8px; margin: 4px 0;
+      font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
+    }
+    .agent-chat-stage-divider::before, .agent-chat-stage-divider::after {
+      content: ""; flex: 1 1 auto; height: 1px; background: var(--border);
+    }
+    .agent-chat-live-footer {
+      display: flex; align-items: center; gap: 7px; flex: 0 0 auto;
+      padding: 6px 12px; border-top: 1px solid rgba(34, 211, 238, 0.25);
+      background: rgba(14, 29, 43, 0.72); font-size: 11.5px; color: #a5f3fc;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .agent-chat-live-footer[hidden] { display: none; }
+    .agent-chat-delivery-tag {
+      align-self: flex-end; font-size: 10px; font-weight: 700; color: #67e8f9;
+      opacity: 0.9; margin-top: 2px;
+    }
+    .agent-chat-composer.is-waiting { border-top: 2px solid var(--amber); background: rgba(45, 29, 6, 0.55); }
+    .agent-chat-composer.is-waiting .agent-chat-route-chip { color: #fde68a; background: rgba(245, 158, 11, 0.2); }
+    .agent-chat-composer.is-live-steer { border-top: 2px solid var(--cyan); background: rgba(8, 30, 44, 0.55); }
+    .b-mcp-orbit { background: rgba(34, 211, 238, 0.16); border: 1px solid rgba(34, 211, 238, 0.45); color: #67e8f9; font-size: 10px; }
+    .b-mcp-meshkit { background: rgba(129, 140, 248, 0.18); border: 1px solid rgba(129, 140, 248, 0.48); color: #c7d2fe; font-size: 10px; }
+    .b-mcp-solidcraft { background: rgba(16, 185, 129, 0.18); border: 1px solid rgba(16, 185, 129, 0.48); color: #6ee7b7; font-size: 10px; }
+    .b-mcp-tool { background: rgba(148, 163, 184, 0.14); border: 1px solid rgba(148, 163, 184, 0.35); color: #cbd5e1; font-size: 10px; }
+    .s2-live-activity-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 12px; border-radius: 10px;
+      background: rgba(14, 29, 43, 0.55); border: 1px solid rgba(34, 211, 238, 0.28);
+      font-size: 12px; color: #cbd5e1;
+    }
+    .s2-live-activity-bar[hidden] { display: none; }
+    .s2-live-activity-bar #s2LiveActivityText {
+      flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
 
     /* Slide-Over Drawers (Projects Left, Rig & Defaults Right — Below Top Bar so Stop Rig stays reachable) */
     .studio-drawer-scrim {
@@ -5196,10 +5287,15 @@
               <div class="cad-stage-node" data-stage="export"><span>5</span><span>Verified Export</span></div>
             </div>
 
-            <!-- Before / after thumbnails and the agent's latest steps, instead of a wall of log text -->
+            <div id="s2LiveActivityBar" class="s2-live-activity-bar" data-testid="s2-live-activity-bar" hidden>
+              <span id="s2LiveActivityText">Ready</span>
+              <button type="button" id="btnS2OpenAgentChat" class="sm ghost" data-testid="s2-open-chat-btn">Open Live Chat → <span id="s2ChatUnreadBadge" class="studio-unread-pill" hidden>0</span></button>
+            </div>
+
+            <!-- Before / after thumbnails (full narration & MCP stream lives in Agent Chat) -->
             <div id="s2VisualWork" class="s2-visual-work" data-testid="s2-visual-work" hidden>
               <div id="s2Thumbs" class="s2-thumbs"></div>
-              <ol id="s2StepTimeline" class="s2-step-timeline" data-testid="s2-step-timeline"></ol>
+              <ol id="s2StepTimeline" class="s2-step-timeline" data-testid="s2-step-timeline" hidden></ol>
             </div>
 
             <!-- §3 Unified Calm Next-Action Card (replaces stacked legacy banners/cards) -->
@@ -5294,7 +5390,7 @@
 
             <details id="cadJobLogDrawer" class="drawer subtle">
               <summary style="padding:8px 11px;font-size:12px;color:var(--muted);">
-                <span>Raw agent &amp; tool log</span>
+                <span>Raw debug log</span>
                 <span class="chev">▶</span>
               </summary>
               <div class="drawer-body" style="padding:10px;">

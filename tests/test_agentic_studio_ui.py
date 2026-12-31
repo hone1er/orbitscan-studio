@@ -1825,5 +1825,114 @@ def test_ai_flip_request_banner_and_photo_approval_ui_removed(
         assert st["part_flip_request"]["status"] == "flipped"
 
 
+def test_agent_chat_live_mcp_cards_filters_and_running_steer(
+    live_studio_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agent Chat renders multiple assistant bubbles, color-coded MCP cards, filter pills, and running steer routing."""
+    sid = _seed_scanned_project(live_studio_url, "Live Chat Part", with_cad=True)
+    sdir = server.SCANS_DIR / sid
+    job_id = "cad_live_chat_test"
+    job_dir = sdir / "cad_job" / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    preview_png = sdir / "renders" / "preview_chat.png"
+    preview_png.parent.mkdir(parents=True, exist_ok=True)
+    from PIL import Image
+
+    Image.new("RGB", (64, 48), (20, 120, 160)).save(preview_png, "PNG")
+    job_state = {
+        "id": job_id,
+        "scan_id": sid,
+        "part_name": "Live Chat Part",
+        "status": "running",
+        "stage": "rebuild",
+        "process_alive": True,
+        "created_at": "2026-12-31T04:00:00+00:00",
+        "ai_provider": "claude_code",
+        "cad_adapter": "solidcraft",
+        "latest_activity": "SolidCraft · sc_run",
+        "log": ["[Agent] Inspecting bosses.", "[Agent] Building base flange."],
+        "chat_events": [
+            {"id": "c_m1", "type": "assistant", "sender": "CAD Agent", "text": "Inspecting **mounting bosses** first."},
+            {
+                "id": "c_mcp1",
+                "type": "mcp_call",
+                "server": "OrbitScan MCP",
+                "tool": "fetch_scan_photo",
+                "status": "ok",
+                "ok": True,
+                "duration_ms": 120,
+                "args_summary": "photo #4",
+                "result_summary": "Returned photo #4",
+                "args_detail": {"photo_number": 4},
+                "result_detail": {"ok": True},
+                "thumbnail_url": f"/api/sessions/{sid}/files/renders/preview_chat.png",
+            },
+            {
+                "id": "c_tool1",
+                "type": "tool_call",
+                "server": "Tool",
+                "tool": "Bash",
+                "status": "ok",
+                "ok": True,
+                "duration_ms": 40,
+                "args_summary": "ls work/",
+                "result_summary": "Done",
+            },
+            {"id": "c_m2", "type": "assistant", "sender": "CAD Agent", "text": "Base flange drafted; cutting M4 holes next."},
+        ],
+    }
+    (job_dir / "job_state.json").write_text(json.dumps(job_state), encoding="utf-8")
+    import backend.cad_agent as cad_agent_pkg
+
+    monkeypatch.setitem(cad_agent_pkg._JOBS, job_id, job_state)
+
+    with _open_studio(live_studio_url, width=1440, height=900) as page:
+        _wait_for_meshes(page, cad=True)
+        page.click('[data-testid="stage-tab-2"]')
+
+        # Stage 2 shows compact 1-line live activity bar + Open Live Chat, keeping legacy reply box & timeline hidden
+        bar = page.locator('[data-testid="s2-live-activity-bar"]')
+        bar.wait_for(state="visible", timeout=10000)
+        assert "SolidCraft · sc_run" in bar.inner_text()
+        assert not page.locator("#cadReplyBox").is_visible()
+        assert not page.locator("#s2StepTimeline").is_visible()
+
+        # Clicking Open Live Chat opens Agent Chat panel with rich bubbles + MCP/tool cards
+        page.click('[data-testid="s2-open-chat-btn"]')
+        page.locator("#agentChatPanel.open").wait_for(state="visible", timeout=5000)
+        assert page.locator('[data-testid="chat-msg-assistant"]').count() >= 2
+        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 1
+        assert page.locator('[data-testid="agent-chat-live-footer"]').is_visible()
+
+        # Expanding Args & Result reveals details
+        card = page.locator('[data-testid="chat-mcp-card"]').first
+        card.locator("summary", has_text="Args & Result").click()
+        assert "photo_number" in card.inner_text()
+
+        # Filter pills: Chat & MCP hides raw Bash tool card; Chat only hides MCP without thumbnail while keeping photo card
+        page.click('[data-testid="agent-chat-filter-chat_mcp"]')
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 0
+        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1
+
+        page.click('[data-testid="agent-chat-filter-chat_only"]')
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 0
+        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1  # has thumbnail_url
+        page.click('[data-testid="agent-chat-filter-all"]')
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 1
+
+        # Running steer composer routes to /reply and stamps honest delivery tag
+        assert "Queue Steer" in page.locator('[data-testid="agent-chat-route"]').inner_text()
+        page.fill('[data-testid="agent-chat-input"]', "Keep the back boss flat")
+        page.click('[data-testid="agent-chat-send"]')
+        page.wait_for_function(
+            "() => document.body.innerText.includes('Queued for agent (checked between steps)')",
+            timeout=5000,
+        )
+        assert page.locator('[data-testid="chat-msg-user"]').count() == 1
+        assert (job_dir / "work" / "user_messages.md").is_file()
+
+
+
 
 

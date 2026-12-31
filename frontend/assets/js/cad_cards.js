@@ -511,6 +511,24 @@ export function buildNextActionCardSpec(job, ctx = {}) {
     log: Array.isArray(job?.log) ? job.log.join("\n") : String(job?.log || ""),
   };
 
+  if (String(job?.status || "").toLowerCase() === "waiting_input" && job?.pending_question) {
+    return {
+      uiState,
+      borderVar: "var(--amber)",
+      badgeCls: "b-warn",
+      badgeText: "Input Needed",
+      title: "Agent needs your answer",
+      body: String(job.pending_question),
+      primaryCta: { id: "reply_in_chat", label: "Reply in Agent Chat →", cls: "sm primary" },
+      secondaryCta: null,
+      showProgress: false,
+      showResumeSwitcher: false,
+      telemetryText,
+      capabilities,
+      techDetails,
+    };
+  }
+
   switch (uiState) {
     case "queued":
       return {

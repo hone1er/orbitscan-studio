@@ -5090,7 +5090,7 @@ import {
               cadContextDirty,
               cadConnectorFormDirty,
               resumeUserEdited: Boolean(usageLimitResumeSwitcher?.state?.userEdited),
-              failedResumeUserEdited: Boolean(failedResumeSwitcher?.state?.userEdited),
+              failedResumeUserEdited: false,
             },
             onTelemetryPatch: (patch) => {
               if (lastDisplayedCadJob && lastDisplayedCadJob.id === patch.id) {
@@ -12991,6 +12991,8 @@ import {
         const step = arts.find(a => /\.(step|3mf|stl)$/i.test(String(a?.name || "")));
         if (step?.url) clickHiddenLink(step.url, step.name);
         else printCurrentModel();
+      } else if (actionId === "reply_in_chat") {
+        agentChatRef?.focusComposer?.();
       } else if (actionId === "refresh") {
         selectCadAgentJob(job.id);
       }
@@ -13123,14 +13125,10 @@ import {
       agentChatRef?.syncFromCadJob?.(job);
       syncStudioShellState();
 
+      // Keep legacy inline reply box hidden in unified Studio mode; Agent Chat is the single home for replies
       const replyBox = document.getElementById("cadReplyBox");
       if (replyBox) {
-        if (String(job.status || "").toLowerCase() === "waiting_input" && job.pending_question) {
-          replyBox.style.display = "flex";
-          document.getElementById("cadReplyQuestion").textContent = job.pending_question;
-        } else {
-          replyBox.style.display = "none";
-        }
+        replyBox.style.display = "none";
       }
 
       const t3Box = document.getElementById("cadT3DetailBox");
@@ -16543,21 +16541,33 @@ import {
       onQuickAction: (act) => {
         if (act?.id === "pipe_approve") document.getElementById("btnPipeApproveGate")?.click();
         else if (act?.id === "pipe_reject") document.getElementById("btnPipeRejectGate")?.click();
+        else if (act?.id === "start_cad_build") {
+          switchTab("cad-agent");
+          document.getElementById("btnRunCadAgent")?.click();
+        }
       },
-      onSendMessage: async ({ text, instructions, pins, route }) => {
-        if (route.kind === "cad_reply" && route.jobId) {
+      onSendMessage: async ({ text, instructions, pins, route, messageId, updateMessage }) => {
+        if (
+          (route.kind === "cad_reply" || route.kind === "cad_live_steer" || route.kind === "cad_queue_steer")
+          && route.jobId
+        ) {
           const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(route.jobId)}/reply`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: text }),
+            body: JSON.stringify({ message: instructions || text, pins, client_message_id: messageId }),
           });
           if (res.ok) {
             const out = await res.json().catch(() => ({}));
+            const fallbackTag = route.kind === "cad_reply"
+              ? "Reply sent · Resuming"
+              : (route.kind === "cad_live_steer" ? "Sent to live thread (next turn)" : "Queued for agent (checked between steps)");
+            updateMessage?.({ delivery_tag: out.delivery_tag || fallbackTag });
+            if (pins?.length) pinManagerRef?.clearAllPins?.({ silent: true });
             if (out.job) renderCadJobDetail(out.job);
-            agentChatRef?.addMessage({ role: "assistant", sender: "CAD Agent", tone: "ok", text: "Reply delivered — resuming CAD rebuild." });
           } else {
             const err = await res.json().catch(() => ({ detail: res.statusText }));
-            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Reply failed: ${err.detail || res.statusText}` });
+            updateMessage?.({ tone: "warn", delivery_tag: "Delivery failed" });
+            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Message failed: ${err.detail || res.statusText}` });
           }
           return;
         }
@@ -16565,12 +16575,14 @@ import {
           const inp = document.getElementById("pipeResumeReplyInput");
           if (inp) inp.value = text;
           document.getElementById("btnPipeResumeRun")?.click();
+          updateMessage?.({ delivery_tag: "Sent to pipeline gate" });
           agentChatRef?.addMessage({ role: "assistant", sender: "Extensions Pipeline", tone: "ok", text: "Sent gate response to paused extension step." });
           return;
         }
         if (route.kind === "cad_revision" && route.jobId) {
           const ok = await submitSurfacePinsRevision(text);
           if (ok) {
+            updateMessage?.({ delivery_tag: pins?.length ? `Started revision (${pins.length} pin${pins.length === 1 ? "" : "s"})` : "Started revision" });
             agentChatRef?.addMessage({
               role: "assistant",
               sender: "CAD Agent",
@@ -16579,18 +16591,25 @@ import {
                 ? `Revision queued with ${pins.length} pinned 3D callout${pins.length === 1 ? "" : "s"}.`
                 : "Revision queued — updating CAD solid & renders.",
             });
+          } else {
+            updateMessage?.({ tone: "warn", delivery_tag: "Revision failed" });
           }
           return;
         }
-        // Default: attach cleanly to CAD brief notes
+        // Default: attach cleanly to CAD brief notes (never auto-launch CAD builds)
         setProjectNotes([projectNotesValue().trim(), instructions || text].filter(Boolean).join("\n"));
         persistAutopilotSettings();
+        updateMessage?.({ delivery_tag: "Saved to Run Brief" });
+        const hasScanMesh = Boolean(currentSession?.metrology || scanViewport?.hasMesh?.());
         agentChatRef?.addMessage({
           role: "assistant",
           sender: "CAD Agent",
           text: route.kind === "extensions_note"
             ? "Context noted. Select an extension or pipeline in Stage 4 to run, or open a paused gate to approve/reject."
             : "Added to your run brief. Open AI → CAD and click ✨ AI Mesh → CAD when ready.",
+          actions: (route.kind !== "extensions_note" && hasScanMesh)
+            ? [{ id: "start_cad_build", label: "✨ Start CAD Build", cls: "primary" }]
+            : [],
         });
       },
     });

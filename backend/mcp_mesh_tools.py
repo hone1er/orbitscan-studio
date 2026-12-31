@@ -5088,12 +5088,276 @@ def export_tool_schemas(fmt: str = "mcp") -> List[Dict[str, Any]]:
     raise ValueError(f"Unsupported tool schema format: {fmt}")
 
 
+_MCP_TRACE_SECRET_KEY_RE = re.compile(r"(?:key|token|secret|password|passwd|code|auth|header|cred)", re.I)
+_MCP_TRACE_HOME_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+/")
+_MCP_TRACE_SCAN_PATH_RE = re.compile(r"/scans/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:/|$)")
+_MCP_TRACE_MAX_DETAIL_CHARS = 800
+_MCP_TRACE_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def _mcp_trace_redact_text(text: str, *, sdir: Optional[Path] = None, max_len: int = 240) -> str:
+    clean = str(text or "").replace("\x00", "").strip()
+    if sdir is not None:
+        for prefix in (str(sdir), str(sdir.resolve())):
+            if prefix and prefix in clean:
+                clean = clean.replace(prefix.rstrip("/") + "/", "")
+    clean = _MCP_TRACE_HOME_RE.sub("~/", clean)
+    if len(clean) > max_len:
+        clean = clean[: max_len - 1] + "…"
+    return clean
+
+
+def _mcp_trace_sanitize_obj(obj: Any, *, sdir: Optional[Path] = None, depth: int = 0) -> Any:
+    if depth > 3:
+        return "…"
+    if obj is None or isinstance(obj, (bool, int)):
+        return obj
+    if isinstance(obj, float):
+        return round(obj, 4) if math.isfinite(obj) else str(obj)
+    if isinstance(obj, str):
+        return _mcp_trace_redact_text(obj, sdir=sdir, max_len=160)
+    if isinstance(obj, (list, tuple)):
+        return [_mcp_trace_sanitize_obj(x, sdir=sdir, depth=depth + 1) for x in obj[:8]]
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            sk = str(k)
+            if sk == "_mcp_image_content" or _MCP_TRACE_SECRET_KEY_RE.search(sk):
+                continue
+            if len(out) >= 12:
+                break
+            out[sk] = _mcp_trace_sanitize_obj(v, sdir=sdir, depth=depth + 1)
+        return out
+    return _mcp_trace_redact_text(str(obj), sdir=sdir, max_len=120)
+
+
+def _mcp_trace_compact_json(obj: Any) -> Any:
+    try:
+        raw = json.dumps(obj, default=str)
+        if len(raw) <= _MCP_TRACE_MAX_DETAIL_CHARS:
+            return obj
+        return {"preview": raw[: _MCP_TRACE_MAX_DETAIL_CHARS - 1] + "…"}
+    except Exception:
+        return {"preview": str(obj)[:200]}
+
+
+def _mcp_trace_resolve_session(args: Dict[str, Any]) -> Tuple[Optional[str], Optional[Path]]:
+    raw_sid = args.get("session_id") or args.get("scan_id")
+    scans_dir = _mcp_scans_dir()
+    if isinstance(raw_sid, str) and raw_sid.strip():
+        try:
+            sid = _validate_active_vision_session_id(raw_sid)
+            sdir = scans_dir / sid
+            if not scans_dir.is_symlink() and not sdir.is_symlink() and sdir.is_dir():
+                return sid, sdir
+        except Exception:
+            pass
+    for val in args.values():
+        if not isinstance(val, str):
+            continue
+        m = _MCP_TRACE_SCAN_PATH_RE.search(val.replace("\\", "/"))
+        if m:
+            try:
+                sid = _validate_active_vision_session_id(m.group(1))
+                sdir = scans_dir / sid
+                if not scans_dir.is_symlink() and not sdir.is_symlink() and sdir.is_dir():
+                    return sid, sdir
+            except Exception:
+                continue
+    return None, None
+
+
+def _mcp_trace_summarize_args(tool_name: str, args: Dict[str, Any], sdir: Optional[Path]) -> str:
+    parts: List[str] = []
+    if tool_name == "fetch_scan_photo":
+        if args.get("photo_number") is not None:
+            parts.append(f"photo #{args['photo_number']}")
+        elif args.get("filename"):
+            parts.append(Path(str(args["filename"])).name)
+        elif args.get("target_azimuth_deg") is not None or args.get("target_elevation_deg") is not None:
+            az = args.get("target_azimuth_deg")
+            el = args.get("target_elevation_deg")
+            parts.append(f"az {az}° el {el}°")
+        if args.get("source") and args.get("source") != "scan_frames":
+            parts.append(str(args["source"]))
+    elif tool_name == "capture_active_closeup":
+        if args.get("arm_deg") is not None:
+            parts.append(f"arm {args['arm_deg']}°")
+        if args.get("turntable_deg") is not None:
+            parts.append(f"pan {args['turntable_deg']}°")
+        if args.get("target_xyz_mm") is not None:
+            parts.append(f"target {args['target_xyz_mm']}")
+        if args.get("zoom_factor") is not None:
+            parts.append(f"{args['zoom_factor']}×")
+        if args.get("torch"):
+            parts.append("torch")
+    elif tool_name == "request_part_flip":
+        if args.get("reason"):
+            parts.append(_mcp_trace_redact_text(str(args["reason"]), sdir=sdir, max_len=70))
+    else:
+        for k in ("mesh_path", "cad_mesh_path", "axis", "source", "scan_pass", "verdict", "max_views", "job_id"):
+            if args.get(k) is not None and args.get(k) != "":
+                val = args[k]
+                if k.endswith("_path"):
+                    val = Path(str(val)).name
+                parts.append(f"{k.replace('_path', '')}={_mcp_trace_redact_text(str(val), sdir=sdir, max_len=40)}")
+            if len(parts) >= 4:
+                break
+    if not parts:
+        for k, v in args.items():
+            if k in ("session_id", "scan_id") or _MCP_TRACE_SECRET_KEY_RE.search(str(k)):
+                continue
+            parts.append(f"{k}={_mcp_trace_redact_text(str(v), sdir=sdir, max_len=32)}")
+            if len(parts) >= 3:
+                break
+    return " · ".join(parts)
+
+
+def _mcp_trace_summarize_result(tool_name: str, result: Any, *, ok: bool, error: Optional[str], sdir: Optional[Path]) -> str:
+    if not ok:
+        return f"Error: {_mcp_trace_redact_text(str(error or 'failed'), sdir=sdir, max_len=140)}"
+    if not isinstance(result, dict):
+        return _mcp_trace_redact_text(str(result), sdir=sdir, max_len=140)
+    if tool_name == "inspect_scan_mesh":
+        wt = "Watertight" if result.get("watertight") else "Open mesh"
+        ext = result.get("extents_mm") or {}
+        if isinstance(ext, dict) and all(isinstance(ext.get(ax), (int, float)) for ax in ("x", "y", "z")):
+            return f"{wt} · {ext['x']:.1f}×{ext['y']:.1f}×{ext['z']:.1f} mm"
+        return wt
+    if tool_name == "compare_cad_to_scan":
+        bits = []
+        if isinstance(result.get("p95_mm"), (int, float)):
+            bits.append(f"P95 {float(result['p95_mm']):.2f} mm")
+        if result.get("grade"):
+            bits.append(str(result["grade"]))
+        return " · ".join(bits) or "Comparison complete"
+    if tool_name == "qa_printability":
+        bits = ["Printable" if result.get("printable") else "QA issues"]
+        if result.get("watertight") is True:
+            bits.append("watertight")
+        elif result.get("watertight") is False:
+            bits.append("open")
+        return " · ".join(bits)
+    if tool_name == "list_scan_photos":
+        cnt = result.get("returned_count", result.get("total_matched"))
+        return f"{cnt} photo{'s' if cnt != 1 else ''} matched"
+    if tool_name == "fetch_scan_photo":
+        fname = result.get("orig_filename") or Path(str(result.get("saved_path") or "")).name
+        return f"Fetched {fname}" if fname else "Fetched photo"
+    if tool_name == "capture_active_closeup":
+        zf = (result.get("optics") or {}).get("zoom_factor") if isinstance(result.get("optics"), dict) else None
+        return f"Captured {zf}× closeup" if zf else "Captured closeup"
+    if tool_name == "request_part_flip":
+        return "Flip requested · user notified"
+    if result.get("ok") is True and result.get("message"):
+        return _mcp_trace_redact_text(str(result["message"]), sdir=sdir, max_len=140)
+    if result.get("grade"):
+        return f"Grade {result['grade']}"
+    if result.get("ok") is True:
+        return "Completed"
+    return "Done"
+
+
+def _mcp_trace_extract_thumbnail_rel(result: Any, sdir: Optional[Path]) -> Optional[str]:
+    if not isinstance(result, dict) or sdir is None:
+        return None
+    try:
+        resolved_sdir = sdir.resolve()
+    except OSError:
+        return None
+    for key in ("jpg_saved_path", "saved_path", "out_png_path", "out_png", "comparison_png", "sheet_path"):
+        raw = result.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        p = Path(raw.strip())
+        if not p.is_absolute():
+            p = sdir / p
+        if p.suffix.lower() not in _MCP_TRACE_IMG_EXTS or p.is_symlink():
+            continue
+        try:
+            rp = p.resolve()
+            if rp.is_file() and rp.is_relative_to(resolved_sdir):
+                return rp.relative_to(resolved_sdir).as_posix()
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _record_mcp_trace_event(
+    tool_name: str,
+    args: Dict[str, Any],
+    result: Any,
+    *,
+    ok: bool,
+    duration_ms: int,
+    error: Optional[str] = None,
+) -> None:
+    try:
+        import time as _t
+        import uuid as _u
+
+        _, sdir = _mcp_trace_resolve_session(args)
+        if sdir is None:
+            return
+        cad_job_dir = sdir / "cad_job"
+        if sdir.is_symlink() or cad_job_dir.is_symlink():
+            return
+        cad_job_dir.mkdir(parents=True, exist_ok=True)
+        trace_path = cad_job_dir / "_mcp_trace.jsonl"
+        if trace_path.is_symlink():
+            return
+        entry = {
+            "id": f"mcp_{int(_t.time() * 1000)}_{_u.uuid4().hex[:6]}",
+            "ts": round(_t.time(), 3),
+            "server": "OrbitScan MCP",
+            "tool": str(tool_name),
+            "args_summary": _mcp_trace_summarize_args(tool_name, args, sdir),
+            "result_summary": _mcp_trace_summarize_result(tool_name, result, ok=ok, error=error, sdir=sdir),
+            "args_detail": _mcp_trace_compact_json(_mcp_trace_sanitize_obj(args, sdir=sdir)),
+            "result_detail": _mcp_trace_compact_json(
+                {"error": _mcp_trace_redact_text(str(error or "failed"), sdir=sdir, max_len=300)}
+                if not ok
+                else _mcp_trace_sanitize_obj(result, sdir=sdir)
+            ),
+            "ok": bool(ok),
+            "duration_ms": int(max(0, duration_ms)),
+            "thumbnail_rel": _mcp_trace_extract_thumbnail_rel(result, sdir) if ok else None,
+        }
+        with trace_path.open("a", encoding="utf-8") as fp:
+            fp.write(json.dumps(entry, default=str) + "\n")
+    except Exception:
+        pass
+
+
 def dispatch_tool(name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    fn = TOOL_FUNCTIONS.get(str(name or "").strip())
+    import time as _t
+
+    clean_name = str(name or "").strip()
+    fn = TOOL_FUNCTIONS.get(clean_name)
     if fn is None:
         raise ValueError(f"Unknown tool: {name}")
     kwargs = dict(arguments or {})
-    return fn(**kwargs)
+    t0 = _t.monotonic()
+    try:
+        res = fn(**kwargs)
+    except Exception as exc:
+        _record_mcp_trace_event(
+            clean_name,
+            kwargs,
+            None,
+            ok=False,
+            duration_ms=int((_t.monotonic() - t0) * 1000),
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise
+    _record_mcp_trace_event(
+        clean_name,
+        kwargs,
+        res,
+        ok=True,
+        duration_ms=int((_t.monotonic() - t0) * 1000),
+    )
+    return res
 
 
 # ---------------------------------------------------------------------------

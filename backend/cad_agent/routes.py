@@ -1438,34 +1438,149 @@ async def api_cad_agent_job_detail(job_id: str) -> Dict[str, Any]:
     response_model_exclude_unset=True,
 )
 async def api_cad_agent_job_reply(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
-    """Send an interactive reply to a waiting T3 Code CAD thread directly from OrbitScan Studio."""
-    job = _get_or_load_job(job_id)
+    """Send a live message/steer/reply to a CAD agent job at any time.
+
+    - Path A (T3 Code thread): delivers immediately via `t3 thread send` (answering `waiting_input` or
+      steering a busy thread on its next turn without interrupting).
+    - Path B (active non-T3 job): queues into `job["pending_user_messages"]` and appends atomically to
+      `{job_dir}/work/user_messages.md` so the runner injects/reads it between steps.
+    - Path C (inactive non-T3 job): returns HTTP 400 instructing callers to use `/request-changes`.
+    """
+    from backend.cad_agent.store import append_job_chat_event, emit_cad_job_updated
+
+    clean_id = _safe_scan_id(job_id)
+    job = _get_or_load_job(clean_id)
     if job is None:
         raise HTTPException(status_code=404, detail="CAD Agent job not found")
-    thread_id = str(job.get("thread_id") or "").strip()
-    if not thread_id:
-        raise HTTPException(status_code=400, detail="This CAD job does not have an active T3 Code thread.")
-    message = str(payload.get("message") or "").strip()
-    if not message:
+    message = str(payload.get("message") or "").strip()[:3000]
+    raw_pins = payload.get("pins")
+    pins: list[Dict[str, Any]] = []
+    if isinstance(raw_pins, list):
+        for p in raw_pins[:20]:
+            if isinstance(p, dict):
+                pins.append({
+                    "seq": p.get("seq"),
+                    "face_label": str(p.get("face_label") or p.get("faceLabel") or "")[:40],
+                    "stl_point_mm": p.get("stl_point_mm") or p.get("stlPoint"),
+                    "note": str(p.get("note") or "")[:240],
+                })
+    if not message and not pins:
         raise HTTPException(status_code=400, detail="Reply message cannot be empty.")
-    t3_bin = _find_t3_bin()
-    if not t3_bin:
-        raise HTTPException(status_code=400, detail="T3 Code CLI ('t3') not found.")
-    proc = await asyncio.to_thread(
-        process_launcher.run_cmd,
-        [t3_bin, "thread", "send", "--", thread_id, message],
-        cwd=str(ROOT_DIR),
-        env=_t3_subprocess_env(),
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    if proc.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"Failed to send reply to T3 thread: {(proc.stderr or proc.stdout)[:240]}")
-    job["status"] = "running"
-    job["pending_question"] = None
-    job["log"].append(f"[User Reply] {message[:200]}")
-    return {"ok": True, "job": _enrich_job_live_timings(job)}
+
+    pin_lines = []
+    for p in pins:
+        pt = p.get("stl_point_mm")
+        pt_str = f" @ [{pt[0]:.1f}, {pt[1]:.1f}, {pt[2]:.1f}] mm" if isinstance(pt, list) and len(pt) == 3 and all(isinstance(x, (int, float)) for x in pt) else ""
+        pin_lines.append(f"- Pin #{p.get('seq') or '?'} ({p.get('face_label') or 'face'}{pt_str}): {p.get('note') or 'inspect this area'}")
+    full_message = message if not pin_lines else "\n".join([message or "See pinned 3D locations:", *pin_lines])
+
+    scan_id = _safe_scan_id(str(job.get("scan_id") or ""))
+    sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / scan_id)
+    job_dir = ensure_within_dir(SCANS_DIR, sdir / "cad_job" / clean_id)
+    st_low = str(job.get("status") or "").lower()
+    thread_id = str(job.get("thread_id") or "").strip()
+
+    if thread_id:
+        t3_bin = _find_t3_bin()
+        if not t3_bin:
+            raise HTTPException(status_code=400, detail="T3 Code CLI ('t3') not found.")
+        proc = await asyncio.to_thread(
+            process_launcher.run_cmd,
+            [t3_bin, "thread", "send", "--", thread_id, full_message],
+            cwd=str(ROOT_DIR),
+            env=_t3_subprocess_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed to send reply to T3 thread: {(proc.stderr or proc.stdout)[:240]}",
+            )
+        was_waiting = st_low == "waiting_input"
+        if was_waiting:
+            job["status"] = "running"
+            job["pending_question"] = None
+            delivery_mode = "reply_resuming"
+            delivery_tag = "Reply sent · Resuming"
+        else:
+            delivery_mode = "live_thread"
+            delivery_tag = "Sent to live thread (next turn)"
+    elif st_low in ("running", "queued", "waiting_input"):
+        msg_id = f"usr_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        pending = job.get("pending_user_messages")
+        if not isinstance(pending, list):
+            pending = []
+            job["pending_user_messages"] = pending
+        pending.append({
+            "id": msg_id,
+            "text": full_message,
+            "pins": pins,
+            "ts": round(time.time(), 3),
+            "delivered": False,
+        })
+        if len(pending) > 50:
+            del pending[:-50]
+        try:
+            cad_job_root = sdir / "cad_job"
+            work_dir = ensure_within_dir(job_dir, job_dir / "work")
+            if (
+                not SCANS_DIR.is_symlink()
+                and not sdir.is_symlink()
+                and not cad_job_root.is_symlink()
+                and not job_dir.is_symlink()
+                and not work_dir.is_symlink()
+            ):
+                work_dir.mkdir(parents=True, exist_ok=True)
+                um_path = ensure_within_dir(work_dir, work_dir / "user_messages.md")
+                if not um_path.is_symlink():
+                    existing = um_path.read_text(encoding="utf-8") if um_path.is_file() else "# Live User Steering Messages\n\n"
+                    block = f"## {_now_iso()}\n{full_message}\n\n"
+                    tmp = um_path.with_name(f".user_messages.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+                    tmp.write_text(existing + block, encoding="utf-8")
+                    os.replace(tmp, um_path)
+        except Exception:
+            pass
+        delivery_mode = "queued_between_steps"
+        delivery_tag = "Queued for agent (checked between steps)"
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="This inactive job has no live T3 thread. Use /request-changes to start a follow-up revision.",
+        )
+
+    raw_cid = str(payload.get("client_message_id") or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", raw_cid):
+        ev_id = raw_cid
+    else:
+        ev_id = f"usr_reply_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    append_job_chat_event(job, {
+        "id": ev_id,
+        "type": "user",
+        "sender": "You",
+        "text": message or full_message,
+        "pins": pins,
+        "delivery_mode": delivery_mode,
+        "delivery_tag": delivery_tag,
+        "ts": round(time.time(), 3),
+    })
+    job.setdefault("log", []).append(f"[User Reply] {full_message[:200]}")
+    if (
+        not SCANS_DIR.is_symlink()
+        and not sdir.is_symlink()
+        and not (sdir / "cad_job").is_symlink()
+        and not job_dir.is_symlink()
+        and job_dir.is_dir()
+    ):
+        _save_job_state(job_dir, job)
+    emit_cad_job_updated(job, force=True)
+    return {
+        "ok": True,
+        "delivery_mode": delivery_mode,
+        "delivery_tag": delivery_tag,
+        "job": _enrich_job_live_timings(job),
+    }
 
 
 @router.post(
