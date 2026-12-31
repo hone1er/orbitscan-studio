@@ -86,6 +86,8 @@ def make_scan(
     painted_below: Tuple[float, Color] = (0.0, BLACK),
     slope: Optional[m3d.Manifold] = None,
     slope_rgb: Optional[Color] = None,
+    edge_mm: float = EDGE_MM,
+    noise_mm: float = 0.05,
     seed: int = 0,
 ) -> Scan:
     """`painted_below`: below this height the part itself has another color.
@@ -102,7 +104,7 @@ def make_scan(
     skin = solids[0]
     for solid in solids[1:]:
         skin = skin + solid
-    mesh = skin.refine_to_length(EDGE_MM).to_mesh()
+    mesh = skin.refine_to_length(edge_mm).to_mesh()
     verts = np.asarray(mesh.vert_properties, dtype=np.float64)[:, :3]
     faces = np.asarray(mesh.tri_verts, dtype=np.int64)
     owner = np.zeros(len(faces), dtype=np.int64)
@@ -119,7 +121,7 @@ def make_scan(
     stretch = (platter_radius - FINE_RADIUS_MM) / (DISC_RADIUS_MM - FINE_RADIUS_MM)
     grow[outer] = (FINE_RADIUS_MM + (r[outer] - FINE_RADIUS_MM) * stretch) / r[outer]
     verts[:, :2] *= grow[:, None]
-    verts += rng.normal(0.0, 0.05, verts.shape)
+    verts += rng.normal(0.0, noise_mm, verts.shape)
 
     # Tops are the brightest, and every spot of 8 mm is a little lighter or darker than the next
     tri = verts[faces]

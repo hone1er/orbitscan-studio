@@ -14,9 +14,9 @@ from tests import under_part_scenes as scenes
 from tests.under_part_scenes import PART, PLATTER, SLOPE, UNDER, Scan, block, housing, make_scan, roll
 
 
-def _find(scan: Scan, notes: Optional[Dict[str, Any]] = None) -> Optional[UnderPart]:
+def _find(scan: Scan, notes: Optional[Dict[str, Any]] = None, radius: float = 222.0) -> Optional[UnderPart]:
     return find_under_part(
-        scan.verts, scan.faces, scan.lab, part_radius_mm=222.0, platter_lab=scan.lab_of(PLATTER), notes=notes
+        scan.verts, scan.faces, scan.lab, part_radius_mm=radius, platter_lab=scan.lab_of(PLATTER), notes=notes
     )
 
 
@@ -65,6 +65,23 @@ def test_a_plain_support_is_found_and_taken_out(scan: Scan, starts_at: float, pa
     low, high = np.array(part.bounding_box()).reshape(2, 3)
     assert alone.extents == pytest.approx(high - low, abs=0.6)
     assert alone.volume == pytest.approx(part.volume(), rel=0.03)
+
+
+@pytest.mark.parametrize("edge", [scenes.EDGE_MM, 0.7])
+def test_a_scan_with_far_more_triangles_gives_the_same_answer(edge: float) -> None:
+    """The colors of a scan run past the fold where two things touch. Tiny triangles next to the border then don't show it."""
+    scan = make_scan(roll(40, 32), housing(32), edge_mm=edge)
+    center = scan.verts[scan.faces].mean(axis=1)
+    beside = (scan.owner == PART) & (np.hypot(center[:, 0], center[:, 1]) < 21.5) & (np.abs(center[:, 2] - 32.0) < 0.5)
+    scan.color_of[beside] = scan.color_of[scan.owner == UNDER][0]
+
+    found = _find(scan, radius=100.0)
+    assert found is not None and found.sure and found.info["clues"]["crease"] > 0.9
+    assert found.cut_z == pytest.approx(32.0, abs=0.25)
+    assert found.info["size_mm"] == pytest.approx([41, 41], abs=2.0)
+    assert len(found.faces) == len(found.part) == len(scan.faces)
+    assert _share(scan, found, UNDER, above=1.0) > 0.95 and _share(scan, found, PART) < 0.01
+    assert not (found.faces & found.part).any()
 
 
 @pytest.mark.parametrize(("thick", "color", "sure"), [(0.3, scenes.PAPER, True), (3.5, scenes.CARDBOARD, False)])

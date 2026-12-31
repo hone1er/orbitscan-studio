@@ -20,7 +20,7 @@ offer a way to put it back.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
@@ -46,7 +46,7 @@ MAX_PART_ON_PLATTER = 0.02  # share of the part that may reach down to the platt
 MAX_FOOTPRINT_OVERLAP = 0.70  # 1.0 = same outline seen from above
 MAX_BORDER_RAGGEDNESS = 2.0  # length of the color border / shortest line around it
 MAX_MIXED_COLOR = 0.12  # share of one side that has the color of the other side
-MIN_CREASE = 0.2  # share of the border where two things visibly touch
+MIN_CREASE = 0.15  # share of the border where two things visibly touch. Paint: 0.0, putty in real scans: 0.2 to 0.3
 THIN_SHEET_MM = 1.0  # paper, thin card
 MAX_SHEET_MM = 5.0  # corrugated cardboard
 CUT_ABOVE_EDGE_MM = 0.6
@@ -75,7 +75,7 @@ class _Skin:
     normal: np.ndarray
     area: np.ndarray
     lab: np.ndarray
-    patch_of: np.ndarray  # patch of every face, -1 outside
+    patch_of: np.ndarray  # patch of every face
     edge: Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]  # face, neighbor, shared length, folds inwards
     edge_ends: np.ndarray  # the two points of every shared edge
     p_area: np.ndarray
@@ -100,45 +100,48 @@ def _same_material_in_other_light(lab: np.ndarray, ref: np.ndarray, *, brighter:
     return (off < tint) & (lab[:, 0] < ref[0] + brighter)
 
 
-def _build_skin(verts: np.ndarray, faces: np.ndarray, lab: np.ndarray, zone: np.ndarray) -> _Skin:
-    # Texture seams split points that lie at the same place: join them, or neighbors get lost.
-    _, first, inverse = np.unique(np.round(verts, 4), axis=0, return_index=True, return_inverse=True)
-    verts, faces = verts[first], inverse.reshape(-1)[faces]
+def _joined(verts: np.ndarray, faces: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Texture seams split points that lie at the same place: join them, or neighbors get lost."""
+    used, faces = np.unique(faces, return_inverse=True)
+    place = np.round(verts[used] * 1000.0).astype(np.int64)
+    place -= place.min(axis=0)
+    size = place.max(axis=0) + 1
+    _, first, same = np.unique((place[:, 0] * size[1] + place[:, 1]) * size[2] + place[:, 2], return_index=True, return_inverse=True)
+    return verts[used[first]], same.reshape(-1)[faces.reshape(-1, 3)]
+
+
+def _build_skin(verts: np.ndarray, faces: np.ndarray, lab: np.ndarray) -> _Skin:
+    verts, faces = _joined(verts, faces)
     tri = verts[faces]
     normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     double = np.linalg.norm(normal, axis=1)
     normal = normal / np.maximum(double, 1e-12)[:, None]
     area, center = double / 2.0, tri.mean(axis=1)
-
-    idx = np.flatnonzero(zone)
-    side = np.where(normal[idx, 2] > 0.6, UP, np.where(normal[idx, 2] < -0.6, DOWN, SIDE))
-    cell = np.floor((center[idx] + [0.0, 0.0, PATCH_MM / 2.0]) / PATCH_MM).astype(np.int64)
+    side = np.where(normal[:, 2] > 0.6, UP, np.where(normal[:, 2] < -0.6, DOWN, SIDE))
+    cell = np.floor((center + [0.0, 0.0, PATCH_MM / 2.0]) / PATCH_MM).astype(np.int64)
     _, patch = np.unique(np.column_stack([cell, side]), axis=0, return_inverse=True)
     patch = patch.reshape(-1)
-    n = int(patch.max()) + 1 if len(patch) else 0
-    weight = area[idx] + 1e-9
+    n = int(patch.max()) + 1
+    weight = area + 1e-9
     p_area = np.bincount(patch, weight, n)
 
     def mean(values: np.ndarray) -> np.ndarray:
         return np.column_stack([np.bincount(patch, weight * values[:, k], n) / p_area for k in range(values.shape[1])])
 
-    patch_of = np.full(len(faces), -1, dtype=np.int64)
-    patch_of[idx] = patch
-
     # Pairs of faces that share an edge
     ends = np.sort(np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]]), axis=1).astype(np.int64)
-    owner = np.tile(np.arange(len(faces)), 3)
     key = ends[:, 0] * (len(verts) + 1) + ends[:, 1]
     order = np.argsort(key, kind="stable")
-    twin = np.flatnonzero(key[order][1:] == key[order][:-1])
-    a, b, e = owner[order][twin], owner[order][twin + 1], ends[order][twin]
+    key = key[order]
+    twin = np.flatnonzero(key[1:] == key[:-1])
+    a, b, e = order[twin] % len(faces), order[twin + 1] % len(faces), ends[order[twin]]
     length = np.linalg.norm(verts[e[:, 0]] - verts[e[:, 1]], axis=1)
     step = center[b] - center[a]
     step /= np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None]
     inward = np.einsum("ij,ij->i", step, normal[a] - normal[b]) / 2.0 > 0.15
 
-    pa, pb = patch_of[a], patch_of[b]
-    k = (pa >= 0) & (pb >= 0) & (pa != pb)
+    pa, pb = patch[a], patch[b]
+    k = pa != pb
 
     def graph(values: np.ndarray) -> csr_matrix:
         return coo_matrix(
@@ -148,8 +151,8 @@ def _build_skin(verts: np.ndarray, faces: np.ndarray, lab: np.ndarray, zone: np.
     p_side = np.zeros(n, dtype=np.int64)
     p_side[patch] = side
     return _Skin(
-        verts, faces, center, normal, area, lab, patch_of, (a, b, length, inward), e, p_area, mean(center[idx]), mean(lab[idx]), p_side,
-        mean(normal[idx, 2:])[:, 0], graph(length + 1e-6), graph(length * np.where(inward, FOLD, 1.0) + 1e-6),
+        verts, faces, center, normal, area, lab, patch, (a, b, length, inward), e, p_area, mean(center), mean(lab), p_side,
+        mean(normal[:, 2:])[:, 0], graph(length + 1e-6), graph(length * np.where(inward, FOLD, 1.0) + 1e-6),
     )
 
 
@@ -385,14 +388,19 @@ def _crease(skin: _Skin, under: np.ndarray, part: np.ndarray, ends: np.ndarray, 
     middle = skin.verts[ends].mean(axis=1)
     sides = []
     for group in (under, part):
-        ids = np.flatnonzero(group)
-        near = cKDTree(skin.center[ids]).query(middle, k=list(range(1, 13)), distance_upper_bound=reach)
-        found = np.isfinite(near[0])
-        weight = np.where(found, skin.area[ids][np.where(found, near[1], 0)], 0.0)
-        pick = ids[np.where(found, near[1], 0)]
-        total = np.maximum(weight.sum(axis=1), 1e-9)[:, None]
-        normal = (skin.normal[pick] * weight[..., None]).sum(axis=1)
-        sides.append((normal / np.maximum(np.linalg.norm(normal, axis=1), 1e-9)[:, None], (skin.center[pick] * weight[..., None]).sum(axis=1) / total))
+        # Colors run past the fold by a millimeter. So this looks a few millimeters far to both sides, and small
+        # faces are joined first: the nearest ones could all lie on the same side of the fold.
+        cell = np.unique(np.floor(skin.center[group] / (PATCH_MM / 2.0)).astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1)
+        area = np.bincount(cell, skin.area[group] + 1e-9)
+        normals, centers = (
+            np.column_stack([np.bincount(cell, (skin.area[group] + 1e-9) * v[group, k]) for k in range(3)]) for v in (skin.normal, skin.center)
+        )
+        away, near = cKDTree(centers / area[:, None]).query(middle, k=list(range(1, 13)), distance_upper_bound=reach)
+        found = np.isfinite(away)
+        near = np.where(found, near, 0)
+        normal, center = ((v[near] * found[..., None]).sum(axis=1) for v in (normals, centers))
+        total = np.maximum((area[near] * found).sum(axis=1), 1e-9)
+        sides.append((normal / np.maximum(np.linalg.norm(normal, axis=1), 1e-9)[:, None], center / total[:, None]))
     (n_under, c_under), (n_part, c_part) = sides
     step = c_part - c_under
     step /= np.maximum(np.linalg.norm(step, axis=1), 1e-9)[:, None]
@@ -702,10 +710,7 @@ def _find_stand(skin: _Skin, on_platter: np.ndarray) -> UnderPart:
 
 
 def _faces_of(skin: _Skin, patches: np.ndarray) -> np.ndarray:
-    out = np.zeros(len(skin.faces), dtype=bool)
-    inside = skin.patch_of >= 0
-    out[inside] = patches[skin.patch_of[inside]]
-    return out
+    return patches[skin.patch_of]
 
 
 def find_under_part(
@@ -723,19 +728,26 @@ def find_under_part(
     """
     if face_lab is None or len(faces) == 0:
         return None
-    lab, platter = _cielab(face_lab), _cielab(np.asarray(platter_lab, dtype=np.float64).reshape(1, 3))[0]
-    center = np.asarray(verts_mm, dtype=np.float64)[faces].mean(axis=1)
-    zone = (np.hypot(center[:, 0], center[:, 1]) <= part_radius_mm) & (center[:, 2] > -2.5)
-    if int(zone.sum()) < 200:
+    verts, faces = np.asarray(verts_mm, dtype=np.float64), np.asarray(faces, dtype=np.int64)
+    x, y, height = (verts[faces, k].mean(axis=1) for k in range(3))
+    zone = np.flatnonzero((np.hypot(x, y) <= part_radius_mm) & (height > -2.5))
+    if len(zone) < 200:
         return None
-    skin = _build_skin(np.asarray(verts_mm, dtype=np.float64), np.asarray(faces, dtype=np.int64), lab, zone)
+    platter = _cielab(np.asarray(platter_lab, dtype=np.float64).reshape(1, 3))[0]
+    skin = _build_skin(verts, faces[zone], _cielab(np.asarray(face_lab)[zone]))
+
+    def on_scan(marked: np.ndarray) -> np.ndarray:
+        out = np.zeros(len(faces), dtype=bool)
+        out[zone] = marked
+        return out
+
     z, far = skin.p_center[:, 2], np.hypot(skin.p_center[:, 0], skin.p_center[:, 1]) > 0.8 * part_radius_mm
     # The platter is the low, flat area in its color that reaches outwards. The flat top of a thin part does not.
     flat = _regions(skin, (skin.p_side == UP) & (z < 3.0) & _same_material_in_other_light(skin.p_lab, platter))
     on_platter = (flat >= 0) & np.isin(flat, np.unique(flat[far]))
     for name, found in (("sheet", _find_sheet(skin, on_platter, platter)), ("stand", _find_stand(skin, on_platter))):
         if found.kind != "none":
-            return found
+            return replace(found, faces=on_scan(found.faces), part=on_scan(found.part))
         if notes is not None:
             notes[name] = found.info
     return None
