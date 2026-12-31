@@ -88,7 +88,7 @@ void run(double ms) {
   for (double t = 0.0; t < ms; t += 5.0) {
     knobButton(knobIsDown);
     if (rig.moving && rig.movingUntilMs > 0.0 && fakeMs >= rig.movingUntilMs) rig.moving = false;
-    if (!rig.moving) knobService();
+    knobService();
     const int writes = Wire.writes;
     lcdService(rig.apMode, rig.connected, httpApiCurrentIpString().c_str(), httpApiWifiSsid().c_str());
     assert(!rig.moving || Wire.writes == writes);

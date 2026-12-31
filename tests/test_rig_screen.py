@@ -95,6 +95,13 @@ def test_screen_pins_are_free_on_a_nema_17_build() -> None:
     assert motor_setup.index("lcdStopScreen();") < pins_set < motor_setup.index("lcdStartScreen(g_motorType == 1);")
 
 
+def test_the_knob_is_served_while_a_motor_moves_but_the_displays_are_not() -> None:
+    """Turns that the screen cannot answer would otherwise count when the motor stops (tests/rig_screen/menu.cpp)."""
+    main = (SRC_DIR / "main.cpp").read_text(encoding="utf-8")
+    loop = main.split("void loop() {", 1)[1]
+    assert loop.index("knobService();") < loop.index("if (!motionActive) {") < loop.index("lcdService(")
+
+
 def test_only_the_display_code_draws() -> None:
     for path in sorted(SRC_DIR.glob("*.cpp")):
         source = path.read_text(encoding="utf-8")

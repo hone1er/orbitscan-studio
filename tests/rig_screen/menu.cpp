@@ -224,10 +224,14 @@ void motorsScenario() {
   assert(rig.did("table to 425"));
   run(500.0);
   assert(set("65.0 deg") && !rig.moving);
-  turn(-1);
-  run(500.0);
-  assert(rig.did("table to 420") && set("60.0 deg"));
+  turnContacts(-4);
+  run(20.0);
+  turnContacts(-12);
   press();
+  assert(rig.moving && rig.did("table to 420"));
+  run(500.0);
+  assert(!rig.moving && rig.done.empty());  // Pressing ends the setting on the way too, and nothing moves any further
+  assert(!menu.setting && on("Turn table") && set("60.0 deg"));
 
   // The arm only moves after it has been to its switch
   turnTo("Tilt arm");
@@ -238,21 +242,35 @@ void motorsScenario() {
   assert(page.hint1 == std::string("Arm and table move"));
   press();
   assert(rig.did("start position"));
+  press();
+  assert(rig.moving && rig.done.empty());  // It is on its way. Starting over would also restart the limit of the homing
+  turn(-2);
   run(500.0);
+  assert(!rig.moving && on("Go to start"));  // Nothing was drawn meanwhile, so those turns do not count later
   choose("Tilt arm");
   assert(menu.setting && set("20.0 deg") && menu.level == 100);
   turnContacts(-32);
   run(500.0);
   assert(rig.did("arm to 15") && set("15.0 deg") && menu.level == 0);
 
-  // Holding stops everything at any time, also while a motor moves
+  // The arm can lose its place meanwhile, for example when Studio changes its gear
+  g_interlock.armHomed = false;
+  press();
+  assert(!menu.setting && on("Tilt arm") && set("not ready"));
+  g_interlock.armHomed = true;
+  press();
+  assert(menu.setting);
+
+  // Holding stops everything at any time, also while a motor moves. Clicks that were still waiting start nothing again.
   turnContacts(4);
   run(20.0);
   assert(rig.moving && rig.did("arm to 16"));
   rig.movingUntilMs = 0.0;
+  turnContacts(12);
   press(1600.0);
   assert(rig.did("stop") && !rig.moving && !menu.open && serialScreen.shows("STOPPED!"));
   run(5000.0);
+  assert(!rig.moving && rig.done.empty() && !menu.open);
 
   // Changing the direction of its motor lets the arm go, so that needs a yes
   g_interlock.elevEnHigh = false;
@@ -265,7 +283,14 @@ void motorsScenario() {
   assert(in("Rig") && on("Reverse arm") && rig.done.empty());
   press();
   rig.saves = 0;
-  choose("Yes");
+  turnTo("Yes");
+  startTurntableMove(360.0f);  // By Studio. Changing the direction now would drop a moving arm
+  assert(rig.did("table to 360"));
+  press();
+  assert(rig.moving && rig.done.empty() && rig.saves == 0);
+  run(500.0);
+  assert(!rig.moving && in("Reverse arm?") && on("Yes"));
+  press();
   assert(rig.did("arm reversed") && in("Rig") && set("on") && rig.saves == 1 && g_interlock.elevDirInvert);
   press();
   assert(in("Reverse arm?") && hints("Turn: choose", "Press: select"));  // Nothing holds it any more
@@ -285,6 +310,13 @@ void motorsScenario() {
   choose("Yes");
   assert(rig.did("restart into setup"));
   run(6000.0);
+
+  // Turning the knob while something moves does not open the menu afterwards
+  startTurntableMove(0.0f);
+  assert(rig.did("table to 0"));
+  turn(3);
+  run(500.0);
+  assert(!rig.moving && !menu.open);
 
   // A servo has no direction to choose
   g_interlock.elevMode = 0;

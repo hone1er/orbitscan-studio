@@ -28,7 +28,7 @@ bool knobTurns();   // Turning is connected and works
 long knobCounts();  // Changes of the turning contacts so far, to check the wiring from afar: 4 per click
 
 void knobButton(bool down);  // Debounced, in every round of loop(), so that holding stops the motors at any time
-void knobService();          // Turning, and saving what was set. From loop(), but only while no motor moves
+void knobService();          // Turning, and saving what was set. Also while a motor moves, to know which turns to drop
 
 bool menuIsOpen();
 void menuClose();

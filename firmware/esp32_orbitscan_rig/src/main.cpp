@@ -101,14 +101,16 @@ void loop() {
   updateMotion();
   updateStatusBlink();
 
-  // Never perform I2C LCD writes while steppers or homing are actively stepping
   const bool motionActive = isMotionActive();
-  if (!motionActive && static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
+  if (static_cast<unsigned long>(millis() - lastDisplayMs) >= DISPLAY_SERVICE_MS) {
     lastDisplayMs = millis();
-    String ipStr = httpApiCurrentIpString();
-    String ssidStr = httpApiWifiSsid();
     knobService();
-    lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
+    // Never perform I2C LCD writes while steppers or homing are actively stepping
+    if (!motionActive) {
+      String ipStr = httpApiCurrentIpString();
+      String ssidStr = httpApiWifiSsid();
+      lcdService(httpApiIsApMode(), WiFi.status() == WL_CONNECTED, ipStr.c_str(), ssidStr.c_str());
+    }
   }
 
   // Throttle WebServer handleClient() to ~250 Hz (4 ms) during active stepping

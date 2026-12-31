@@ -171,7 +171,7 @@ The rig can also use the color screen of a **Creality Ender 3 V2**. It shows how
 - **Only with a NEMA 17 turntable.** On Compact Standard the ULN2003 needs `GPIO 32` and `GPIO 33`.
 - **The menu or a `1602A`.** Both use `GPIO 4` and `GPIO 5`, so a rig has one or the other.
 - **Knob:** press to start a scan, hold to stop the motors, turn to open the menu.
-- **Menu:** start a scan, set the number of photos, move the table and the arm, switch the light ring, and change the settings of the screen, the arm motor and the Wi-Fi.
+- **Menu:** start a scan, set the number of photos, move the table and the arm, switch the light ring, and change the settings of the screen, the arm motor and the Wi-Fi. While a motor moves the menu waits, but holding the knob always stops the motors.
 - **Number of photos:** counts for scans you start at the rig. When you move the arm by hand, Studio's own setting counts.
 - **Privacy:** the Wi-Fi name, the address and the setup password stay hidden until you press the knob twice. You can turn this off in the menu or in Studio, next to the choice of the screen.
 - **Remote API:** `GET /status` shows the screen under `"display"` (`type`, `answered`, `privacy_mode`, `knob_counts`) and the number of photos as `"scan_photos"` (`0` means as set in Studio).

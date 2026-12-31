@@ -171,8 +171,13 @@ static void run(MenuItem item) {
 
 void knobService() {
   const unsigned long now = millis();
-  const int clicks = readClicks(now);
+  if (isMotionActive()) {
+    // The screen stands still, so only a value that is being set can wait for its clicks. Any other turn is dropped.
+    if (!g_menu.setting()) readClicks(now);
+    return;
+  }
 
+  const int clicks = readClicks(now);
   g_menu.leaveOut(MENU_REVERSE_ARM, g_interlock.elevMode != 1);
   g_menu.closeIfForgotten(static_cast<uint32_t>(now));
   if (!lcdMenuAllowed()) g_menu.close();
@@ -201,9 +206,14 @@ void menuClose() { g_menu.close(); }
 static void pressOnce(uint32_t heldMs) {
   if (!g_menu.isOpen()) {
     startScanAtRig(heldMs);
-  } else if (g_menu.line(g_menu.chosen()).item != MENU_ARM || armCanMove()) {  // The hint says what to do first
-    run(g_menu.press(static_cast<uint32_t>(millis())));
+    return;
   }
+  if (!g_menu.setting()) {  // Pressing always ends that
+    // "Go to start" would begin the homing again, with its limit, and "Reverse arm" would let go of a moving arm
+    if (isMotionActive()) return;
+    if (g_menu.line(g_menu.chosen()).item == MENU_ARM && !armCanMove()) return;  // The hint says what to do first
+  }
+  run(g_menu.press(static_cast<uint32_t>(millis())));
 }
 
 void knobButton(bool down) {
@@ -319,7 +329,7 @@ void menuShow(ScreenPage& page) {
   shown.setting = g_menu.setting();
   shown.level = shown.setting ? levelOf(chosen) : -1;
   shown.chosen = g_menu.chosen();
-  shown.count = g_menu.count();
+  shown.count = min(g_menu.count(), static_cast<int>(ScreenMenu::LINES));
   snprintf(shown.title, sizeof(shown.title), "%s%s", g_menu.title(), g_menu.asking() ? "?" : "");
   for (int i = 0; i < shown.count; i++) {
     const MenuLine& line = g_menu.line(i);

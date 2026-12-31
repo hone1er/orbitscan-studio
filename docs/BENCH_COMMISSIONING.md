@@ -78,6 +78,7 @@ Verify with a multimeter in continuity (`Ω`) mode before powering on, then conf
 - Connect only `5V` and `GND` first. `DOUT`, `ENT`, `A` and `B` must not show 5 V against `GND`. Then connect them through `1 kΩ` each.
 - After power-up the screen must change from its own logo to OrbitScan, and `GET /status` must show `"display": {"answered": true, ...}`.
 - Turn the knob: the menu opens. Hold the knob while the table moves: the table stops.
+- In the menu, choose **Move**, then **Go to start**. Press and turn the knob while the rig moves: nothing happens, and the menu has not moved on when the rig stops.
 
 ---
 
