@@ -116,6 +116,7 @@ class _Studio:
 
     def connect(self, token: Optional[str] = OWNER, path: str = "/api/rig/connect") -> Optional[bool]:
         """Returns whether pairing at the rig is allowed then."""
+        hub.rig._client = self.rig  # type: ignore[assignment]  # Disconnecting closes it
         reply = self.call(path, {"url": f"http://{RIG_IP}"}, token)
         assert reply.status_code == 200, reply.text
         return reply.json().get("rig", reply.json())["pairing_allowed"]
@@ -303,6 +304,34 @@ def test_switched_off_stays_off_and_on_stays_on(studio: _Studio) -> None:
     assert hub.rig.pairing_allowed is True
 
 
+@pytest.mark.parametrize("and_back", [False, True])
+@pytest.mark.parametrize("way", ["switched off", "disconnected"])
+def test_switching_it_off_ends_the_code_on_the_screen(studio: _Studio, way: str, and_back: bool) -> None:
+    studio.connect()
+    code = _fields(studio.choose_pair_phone())["pair"]
+    if way == "switched off":
+        assert studio.allow(False) is False
+        assert not and_back or studio.allow(True) is True
+    else:
+        assert studio.call("/api/rig/disconnect", {}).status_code == 200
+        assert not and_back or studio.connect() is True
+    assert studio.pair(code).status_code == 401
+    assert server._load_paired_devices_locked() == []
+
+
+@pytest.mark.parametrize("other", ["another rig", "the simulator"])
+def test_a_code_opens_nothing_while_something_else_is_connected(studio: _Studio, other: str) -> None:
+    studio.connect()
+    code = _fields(studio.choose_pair_phone())["pair"]
+    if other == "another rig":
+        studio.rig = _Rig()
+        assert studio.connect() is False
+    else:
+        assert studio.call("/api/rig/connect", {"url": "mock://simulator"}).status_code == 200
+    assert studio.pair(code).status_code == 401
+    assert server._load_paired_devices_locked() == []
+
+
 def test_somebody_else_with_the_address_of_the_rig_gets_no_code(studio: _Studio) -> None:
     studio.connect()
     studio.rig = _Rig()
@@ -361,11 +390,20 @@ def test_wrong_requests(studio: _Studio) -> None:
         assert studio.choose_pair_phone() is None
 
 
-@pytest.mark.parametrize("trouble", ["off", "nobody waits"])
+@pytest.mark.parametrize("trouble", ["off", "nobody waits", "a key that fits nothing"])
 def test_a_rig_that_does_not_take_the_answer(studio: _Studio, trouble: str, caplog: pytest.LogCaptureFixture) -> None:
+    key = studio.rig.status["pairing_key"]
+    if trouble == "a key that fits nothing":
+        studio.rig.status["pairing_key"] = "0" * 64
     studio.connect()
     studio.rig.trouble = trouble
     assert studio.choose_pair_phone() is None
     assert "The rig did not take the answer to its pairing request" in caplog.text
+    assert server._PAIR_CODES == {}  # Nobody can see that code, so it must not work either
+
     studio.rig.trouble = None
+    studio.rig.status["pairing_key"] = key
+    studio.connect()
+    studio.allow(True)
     assert "pair" in _fields(studio.choose_pair_phone())
+    assert len(server._PAIR_CODES) == 1

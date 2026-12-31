@@ -1072,21 +1072,31 @@ class HubState:
         for sid in targets:
             await self.broadcast(sid, alert)
 
+    def end_rig_pair_code(self) -> None:
+        """The code on the rig's screen, if there is one, opens nothing any more."""
+        _consume_pair_code(self.rig_pair_code)
+        self.rig_pair_code = ""
+
     async def _show_pairing_code_at_rig(self, request: int) -> None:
         """Someone chose "Pair phone" at the rig. SECURITY.md describes who can do that, and what protects the code."""
+        await asyncio.to_thread(self.refresh_network_state)  # The address may have changed since a page was open
         if not self.rig.pairing_allowed:
             await self.rig.answer_pairing_request(request, {"line1": "Allow this first in", "line2": "OrbitScan Studio."})
             return
-        _consume_pair_code(self.rig_pair_code)  # Only the newest one works
-        self.rig_pair_code, seconds = _create_pair_code() if get_api_token() else ("", int(_PAIR_CODE_TTL_S))
-        await asyncio.to_thread(self.refresh_network_state)  # The address may have changed since a page was open
         host = self.lan_ip if (self.lan_ip and self.lan_ip != "127.0.0.1") else _mdns_hostname()
         page = f"{self.protocol}://{host}:{self.port}/phone"
-        # Without the other addresses of Studio, so that the code stays small. The phone asks for them later.
-        link = _append_qr_fragment(page, primary_host=host, pair_code=self.rig_pair_code, with_alternatives=False)
-        key, sealed = seal_for_rig(link, self.rig.pairing_key, request)
-        # The rig counts from when it gets the code, and must not show it any longer than it works
-        await self.rig.answer_pairing_request(request, {"key": key, "sealed": sealed, "expires_in_s": seconds - 3})
+        self.end_rig_pair_code()  # Only the newest one works
+        code, seconds = _create_pair_code() if get_api_token() else ("", int(_PAIR_CODE_TTL_S))
+        self.rig_pair_code = code
+        try:
+            # Without the other addresses of Studio, so that the code stays small. The phone asks for them later.
+            link = _append_qr_fragment(page, primary_host=host, pair_code=code, with_alternatives=False)
+            key, sealed = seal_for_rig(link, self.rig.pairing_key, request)
+            # The rig counts from when it gets the code, and must not show it any longer than it works
+            await self.rig.answer_pairing_request(request, {"key": key, "sealed": sealed, "expires_in_s": seconds - 3})
+        except Exception:
+            _consume_pair_code(code)  # Nobody can see it
+            raise
 
     async def _on_rig_button_event(self, event: Dict) -> None:
         action = str(event.get("action") or "").strip().lower()
@@ -2651,7 +2661,9 @@ async def exchange_ephemeral_pair_code(
 
     body = payload or {}
     code = str(body.get("code") or "").strip()
-    if not _consume_pair_code(code):
+    valid = _consume_pair_code(code)
+    from_rig = valid and code == hub.rig_pair_code
+    if not valid or (from_rig and not hub.rig.pairing_allowed):  # Only while that rig is connected and may show codes
         _record_pair_exchange_failure(client_ip)
         raise HTTPException(status_code=401, detail="Invalid or expired pairing code")
 
@@ -2674,7 +2686,7 @@ async def exchange_ephemeral_pair_code(
         )
         _save_paired_devices_locked(devices)
 
-    if code == hub.rig_pair_code:
+    if from_rig:
         _push_rig_lcd("Phone Paired!", "Ready to scan", ttl_s=8.0)
         for sid in list(hub.clients.keys()):
             await hub.broadcast(sid, {"type": "paired_at_rig", "device_name": clean_name}, roles={"studio"})
@@ -7538,6 +7550,7 @@ async def rig_allow_pairing(payload: Optional[Dict] = Body(default=None)) -> Dic
         hub.rig.allow_pairing(allow)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    hub.end_rig_pair_code()  # Also one that someone has just taken a picture of
     st = hub.rig.status_dict()
     await _broadcast_rig_updated(st)
     return st
@@ -7815,6 +7828,7 @@ async def rig_events_sse(request: Request, once: bool = Query(False)) -> Streami
 @app.post("/api/rig/disconnect")
 async def rig_disconnect() -> Dict:
     st = await hub.rig.disconnect(user_initiated=True)
+    hub.end_rig_pair_code()
     await _broadcast_rig_updated(st)
     return st
 
