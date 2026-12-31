@@ -836,11 +836,13 @@ void codeScenario() {
   assert(closed() && home());
   g_menuSettings.darkAfterMin = 0;
 
-  // A phone has used it: Studio's message comes instead. One that can wait does not close it.
+  // A phone has used it: Studio's message comes instead. One that can wait does not close it. And when Studio has
+  // switched the light of the screen off, the code is still bright enough to read.
   assert(studioSends(pairPhone(), LINK, 118));
-  studioSays("OrbitScan Studio", "Connected");
+  char clean[2][17];
+  lcdSetOverride("OrbitScan Studio", "Connected", false, 0.0f, clean[0], clean[1]);
   run(1000.0);
-  assert(shownAsCode(LINK));
+  assert(shownAsCode(LINK) && page.light == 100);
   studioSays("Phone Paired!", "Ready to scan", 8.0f);
   run(100.0);
   assert(closed() && serialScreen.shows("Phone Paired!") && buttons("Start scan", "Menu"));

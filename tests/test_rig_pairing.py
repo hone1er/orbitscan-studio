@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
@@ -28,6 +29,7 @@ OWNER = "owner-token-for-the-pairing-tests"
 STUDIO_IP = "192.0.2.50"
 RIG_IP = "192.0.2.44"
 ALLOW_FIRST = ["Allow this first in", "OrbitScan Studio."]
+RIG_HTTP = Path(__file__).resolve().parent.parent / "firmware/esp32_orbitscan_rig/src/http_api.cpp"
 
 
 class _Rig:
@@ -49,6 +51,7 @@ class _Rig:
         }
         self.shows: List[Any] = []  # A link for each code, and two lines for each explanation
         self.shown_for_s: List[int] = []
+        self.got: Set[str] = set()  # Names in what Studio has sent
         self.display: List[str] = []
         self.trouble: Optional[str] = None
 
@@ -63,6 +66,7 @@ class _Rig:
         if url.endswith("/pairing-code"):
             assert url == f"http://{RIG_IP}/pairing-code"
             assert json["request"] == self.status["button_trigger_seq"]
+            self.got |= json.keys()
             self.shows.append(self.open(json) if "sealed" in json else [json["line1"], json["line2"]])
             if "sealed" in json:
                 self.shown_for_s.append(json["expires_in_s"])
@@ -145,7 +149,10 @@ def studio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Studio]
     monkeypatch.setattr(server, "_PAIR_CODES", {})
     monkeypatch.setattr(server, "_PAIR_EXCHANGE_FAILS", {})
     monkeypatch.setattr(server, "_PAIRED_DEVICES_CACHE", None)
-    for name, value in (("rig_pair_code", ""), ("protocol", "https"), ("lan_ip", STUDIO_IP), ("port", 8443)):
+    monkeypatch.setattr(server, "detect_network_interfaces", lambda: {"lan_ip": STUDIO_IP})
+    for name, value in (("rig_pair_code", ""), ("protocol", "https"), ("port", 8443), ("lan_ip", "192.0.2.9")):
+        monkeypatch.setattr(hub, name, value)  # The address is from before, and Studio has another one now
+    for name, value in (("usb_ip", None), ("all_local_ips", []), ("interfaces", []), ("_net_cache_at", None)):
         monkeypatch.setattr(hub, name, value)
     ensure_tls_certificate(server.CERTS_DIR, lan_ip=STUDIO_IP)
     with TestClient(server.app, client=(STUDIO_IP, 50000)) as page:
@@ -305,6 +312,18 @@ def test_somebody_else_with_the_address_of_the_rig_gets_no_code(studio: _Studio)
     assert studio.connect() is False  # Nor after connecting again, until the owner allows this one too
     assert studio.allow(True) is True
     assert "pair" in _fields(studio.choose_pair_phone())
+
+
+def test_the_rig_reads_what_studio_sends(studio: _Studio) -> None:
+    studio.connect()
+    studio.choose_pair_phone()
+    studio.allow(False)
+    studio.choose_pair_phone()
+    source = RIG_HTTP.read_text(encoding="utf-8")
+    handler = source[source.index("static void handlePairingCode() {") :]
+    assert studio.rig.got == set(re.findall(r'doc\["(\w+)"\]', handler[: handler.index("\n}\n")]))
+    assert 'server.on("/pairing-code", HTTP_POST, handlePairingCode);' in source
+    assert 'doc["pairing_key"] = codePagePublicKey();' in source
 
 
 def test_the_explanation_fits_the_screen_of_the_rig(studio: _Studio) -> None:

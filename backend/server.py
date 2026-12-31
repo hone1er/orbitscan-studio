@@ -1079,6 +1079,7 @@ class HubState:
             return
         _consume_pair_code(self.rig_pair_code)  # Only the newest one works
         self.rig_pair_code, seconds = _create_pair_code() if get_api_token() else ("", int(_PAIR_CODE_TTL_S))
+        await asyncio.to_thread(self.refresh_network_state)  # The address may have changed since a page was open
         host = self.lan_ip if (self.lan_ip and self.lan_ip != "127.0.0.1") else _mdns_hostname()
         page = f"{self.protocol}://{host}:{self.port}/phone"
         # Without the other addresses of Studio, so that the code stays small. The phone asks for them later.

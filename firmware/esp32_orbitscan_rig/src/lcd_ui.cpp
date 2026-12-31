@@ -174,11 +174,12 @@ orbitscan::HomeSituation lcdSituation() {
 
 static bool screenIsDark() {
   const unsigned long after = static_cast<unsigned long>(g_menuSettings.darkAfterMin) * 60000UL;
-  if (after == 0UL || !g_screens.ready() || codePageIsOpen()) return false;  // Someone is pointing a phone at that
+  if (after == 0UL || !g_screens.ready() || codePageIsOpen()) return false;
   return static_cast<unsigned long>(millis() - g_screenUsedMs) >= after;
 }
 
 static int screenLight() {
+  if (codePageIsOpen()) return g_menuSettings.brightness;  // Someone is pointing a phone at that
   if (screenIsDark()) return 0;
   const bool dim = g_lcdOverrideActive && !g_lcdOverrideBacklight && !g_lcdBannerActive;
   return dim ? min(SCREEN_DIM, g_menuSettings.brightness) : g_menuSettings.brightness;
