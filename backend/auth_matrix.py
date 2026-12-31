@@ -101,6 +101,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/cad-agent/models", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/execution-consent", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/ai-rig-control-consent", TIER_MASTER),
+    RoutePolicy("POST", "/api/rig/pairing", TIER_MASTER),
     RoutePolicy("POST", "/api/cad-agent/test-connection", TIER_MASTER),
     RoutePolicy("GET", "/api/cad-agent/mcp-config", TIER_MASTER),
     RoutePolicy("GET", "/api/notifications/config", TIER_MASTER),

@@ -931,9 +931,9 @@ void codeScenario() {
 
   // Studio says why there is none
   request = pairPhone();
-  assert(codePageExplain(request, "In OrbitScan Studio,", "connect the rig again"));
+  assert(codePageExplain(request, "Allow this first in", "OrbitScan Studio."));
   run(20000.0);
-  assert(explains("In OrbitScan Studio,", "connect the rig again"));
+  assert(explains("Allow this first in", "OrbitScan Studio."));
   run(11000.0);
   assert(closed());
 

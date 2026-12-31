@@ -12,6 +12,7 @@ Features:
 - Physical Start Scan push-button support (GPIO 27): receives ESP32 push webhooks
   AND polls `/status` `button_trigger_seq` / `pending_action` with `POST /button/ack`
   and sequence deduplication so one press never triggers twice.
+- Pairing a phone with a code on the rig's screen, once the owner of Studio allows it
 """
 
 from __future__ import annotations
@@ -35,10 +36,14 @@ import weakref
 
 import httpx
 
+from backend.rig_pairing import rig_key_from_status
 from backend.security import get_rig_token, validate_outbound_url
 from backend.tls_certs import detect_lan_ip
 
 logger = logging.getLogger(__name__)
+
+# What someone can ask Studio for at the rig
+_RIG_ACTIONS = ("start_scan", "abort_scan", "pair_phone")
 
 
 def _format_exc_detail(exc: BaseException) -> str:
@@ -161,6 +166,8 @@ class RigController:
         self.sweep_supported: bool = False
         self.led_sequence_supported: bool = False
         self.led_quadrants: int = 0
+        self.pairing_key: str = ""  # Of the connected rig, or "" when its software cannot show a pairing code
+        self.trusted_pairing_key: Optional[str] = None  # The owner's choice: this key, "" for none, None for not asked yet
         self._status_epoch: str = uuid.uuid4().hex[:8]
         self._status_seq: int = 0
 
@@ -201,18 +208,17 @@ class RigController:
             return self._state_path_getter()
         return Path(__file__).resolve().parent.parent / "scans" / "_rig_state.json"
 
+    def _read_rig_state(self) -> Dict[str, Any]:
+        try:
+            data = json.loads(self._state_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def load_saved_state(self) -> Dict[str, Optional[str]]:
         """Load the last real rig's non-secret endpoint metadata (`url`, `ip`, `hostname`)."""
         with self._state_lock:
-            path = self._state_path()
-            data: Dict[str, Any] = {}
-            try:
-                if path.is_file():
-                    raw = json.loads(path.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        data = raw
-            except Exception:
-                data = {}
+            data = self._read_rig_state()
         clean_url = str(data.get("url") or "").strip() or None
         if clean_url and clean_url.startswith("mock://"):
             clean_url = None
@@ -231,13 +237,13 @@ class RigController:
             return
         if self.url and self.url.startswith("mock://"):
             return
-        payload = {
-            "url": self.url,
-            "ip": self.ip,
-            "hostname": self.hostname,
-        }
         with self._state_lock:
             path = self._state_path()
+            payload = {**self._read_rig_state(), "url": self.url, "ip": self.ip, "hostname": self.hostname}
+            if self.trusted_pairing_key is None:
+                self.trusted_pairing_key = payload.get("pairing_key")
+            else:
+                payload["pairing_key"] = self.trusted_pairing_key
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = path.parent / f".rig_state.{uuid.uuid4().hex[:8]}.tmp"
@@ -453,6 +459,7 @@ class RigController:
             "sweep_supported": self.sweep_supported,
             "led_sequence_supported": self.led_sequence_supported,
             "led_quadrants": 4 if (self.led_quadrants >= 4 or self.led_sequence_supported) else int(self.led_quadrants),
+            "pairing_allowed": self.pairing_allowed,
             "capabilities": {
                 "led_quadrants": bool(self.led_quadrants >= 4 or self.led_sequence_supported),
                 "led_sequence_supported": bool(self.led_sequence_supported),
@@ -531,6 +538,7 @@ class RigController:
             self.sweep_supported = False
             self.led_sequence_supported = False
             self.led_quadrants = 0
+            self.pairing_key = ""
             self.name = self._lookup_saved_rig_name(is_simulated=True)
             await self._emit_status_update()
             return self.status_dict()
@@ -623,6 +631,7 @@ class RigController:
             self.sweep_supported = False
             self.led_sequence_supported = False
             self.led_quadrants = 0
+            self.pairing_key = ""
             self.name = None
             self._apply_remote_status(data)
             self.saved_url = clean
@@ -689,6 +698,7 @@ class RigController:
         self.sweep_supported = False
         self.led_sequence_supported = False
         self.led_quadrants = 0
+        self.pairing_key = ""
         self._stop_requested = True
         await self._close_client()
         await self._emit_status_update()
@@ -785,7 +795,9 @@ class RigController:
                 pass
         if "pending_action" in data:
             pa = data["pending_action"]
-            self.pending_action = str(pa) if pa in ("start_scan", "abort_scan") else None
+            self.pending_action = str(pa) if pa in _RIG_ACTIONS else None
+        if "pairing_key" in data:
+            self.pairing_key = rig_key_from_status(data)
         if "studio_callback_url" in data and data["studio_callback_url"]:
             self.studio_callback_url = str(data["studio_callback_url"])
         if "sweep_active" in data:
@@ -891,6 +903,24 @@ class RigController:
         self._apply_remote_status(resp.json())
         await self._emit_status_update()
         return self.status_dict()
+
+    @property
+    def pairing_allowed(self) -> Optional[bool]:
+        """Whether a phone can be paired at the connected rig. None when its software cannot do that."""
+        return self.pairing_key == self.trusted_pairing_key if self.pairing_key else None
+
+    def allow_pairing(self, allow: bool) -> None:
+        """The owner's choice, for this one rig. Another rig, or somebody who pretends to be this one, has another key."""
+        if not self.pairing_key:
+            raise ValueError("Connect a rig that can show a pairing code first. Older rig software cannot.")
+        self.trusted_pairing_key = self.pairing_key if allow else ""
+        self._save_rig_state()
+
+    async def answer_pairing_request(self, request: int, answer: Dict[str, Any]) -> None:
+        """What the rig shows after someone chose "Pair phone" there: a sealed code, or two lines about why there is none."""
+        body = {"request": request, **answer}
+        resp = await self._get_client().post(f"{self.url}/pairing-code", json=body, headers=self._headers(self.url), timeout=3.0)
+        resp.raise_for_status()
 
     async def rename(self, name: str) -> Dict[str, Any]:
         """Set or clear a friendly display name (persisted in Studio and pushed best-effort to ESP32 NVS)."""
@@ -1071,10 +1101,10 @@ class RigController:
     ) -> Tuple[bool, Dict[str, Any]]:
         """Process a physical (or simulated) Start Scan button event with sequence deduplication.
 
-        `photos` is the number set in the menu of the rig, if it has one.
+        `photos` is the number set in the menu of the rig, if it has one. Only a real rig can ask for a pairing code.
         """
         clean_action = str(action or "").strip().lower()
-        if clean_action not in ("start_scan", "abort_scan"):
+        if clean_action not in _RIG_ACTIONS or (clean_action == "pair_phone" and source == "simulated"):
             raise ValueError("action must be 'start_scan' or 'abort_scan'")
 
         if source == "simulated":
@@ -1190,10 +1220,7 @@ class RigController:
             ):
                 await self._emit_status_update()
 
-            if (
-                self.pending_action in ("start_scan", "abort_scan")
-                and self.button_trigger_seq > self._last_handled_seq
-            ):
+            if self.pending_action and self.button_trigger_seq > self._last_handled_seq:
                 seq = self.button_trigger_seq
                 action = self.pending_action
                 deduped, event = await self.handle_button_trigger(

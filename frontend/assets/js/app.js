@@ -4855,6 +4855,9 @@ import {
           fetchPipelines().catch(() => {});
         } else if (msg.type === "rig_button" && msg.event) {
           handleRigButtonEvent(msg.event);
+        } else if (msg.type === "paired_at_rig") {
+          showToast("Phone paired at the rig", `${msg.device_name} can use your Studio now. You can revoke that in the list of paired devices.`, "info", 8000);
+          refreshPairedDevices();
         } else if (msg.type === "autoscan_update") {
           renderRigState(msg.rig, msg.auto_scan);
         } else if (msg.type === "frame_added") {
@@ -5970,6 +5973,9 @@ import {
       if (select && document.activeElement !== select) fillRigScreenSelect(select, info.screen);
       const privacy = document.getElementById("chkRigPrivacy");
       if (privacy) privacy.checked = info.privacy_mode !== false;
+      show("rigPairingRow", Boolean(info.title) && typeof rig.pairing_allowed === "boolean");
+      const pairing = document.getElementById("chkRigPairing");
+      if (pairing) pairing.checked = rig.pairing_allowed === true;
     }
 
     function fillRigScreenSelect(select, chosen) {
@@ -5995,9 +6001,9 @@ import {
       }
     }
 
-    async function saveRigScreen(change, message) {
+    async function saveRigScreen(change, message, path = "/api/rig/screens") {
       try {
-        const res = await fetch("/api/rig/screens", {
+        const res = await fetch(path, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(change),
@@ -6005,9 +6011,9 @@ import {
         const out = await res.json().catch(() => ({ detail: res.statusText }));
         if (!res.ok) throw new Error(out.detail || res.statusText);
         renderRigState(out, null);
-        showToast("Saved on the rig", message, "ok");
+        showToast("Saved", message, "ok");
       } catch (err) {
-        showToast("The rig did not take the change", err.message, "error");
+        showToast("Not changed", err.message, "error");
         renderRigScreen(lastRigSnapshot);
       }
     }
@@ -6023,8 +6029,13 @@ import {
       const hide = e.currentTarget.checked;
       saveRigScreen(
         { privacy_mode: hide },
-        hide ? "Two quick presses on the knob show the details for 20 seconds." : "The Wi-Fi name and address are always visible."
+        hide ? "Choosing the Wi-Fi box at the rig shows the details for 20 seconds." : "The Wi-Fi name and address are always visible."
       );
+    });
+    document.getElementById("chkRigPairing")?.addEventListener("change", (e) => {
+      const allow = e.currentTarget.checked;
+      const message = allow ? "“Pair phone” in the menu of the rig shows a code." : "The rig no longer shows pairing codes.";
+      saveRigScreen({ allow }, message, "/api/rig/pairing");
     });
 
     let rigLcdBacklightOn = true;

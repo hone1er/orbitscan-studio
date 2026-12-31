@@ -3874,7 +3874,11 @@
               <select id="rigScreenSelect" style="width:100%;"></select>
               <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;">
                 <input type="checkbox" id="chkRigPrivacy" style="width:auto;" />
-                Hide Wi-Fi details on it until someone presses the knob twice
+                Hide Wi-Fi details on it until someone asks for them
+              </label>
+              <label id="rigPairingRow" style="display:none;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;" title="“Pair phone” in the menu of the rig then shows a QR code. Switch this off where people use the rig who should not get into your Studio.">
+                <input type="checkbox" id="chkRigPairing" style="width:auto;" />
+                Allow pairing a phone with a code on it
               </label>
             </div>
             <div id="rigControlsBox" style="display:none;flex-direction:column;gap:12px;border-top:1px solid var(--border);padding-top:12px;">

@@ -862,7 +862,7 @@ def test_flow_10_mobile_375px_one_handed_zero_horizontal_overflow(
 def pretend_rig() -> Iterator[Dict[str, Any]]:
     """A rig on this computer that knows two screens and remembers what it is told."""
     display = {"detected": True, "type": "screen-one", "title": "Screen one", "screen": "auto", "privacy_mode": True}
-    rig: Dict[str, Any] = {"display": display, "changes": [], "refuse": False}
+    rig: Dict[str, Any] = {"display": display, "changes": [], "refuse": False, "pairing_key": "5e" * 32}
 
     class Rig(BaseHTTPRequestHandler):
         def _answer(self, body: Dict[str, Any], status: int = 200) -> None:
@@ -874,7 +874,8 @@ def pretend_rig() -> Iterator[Dict[str, Any]]:
             self.wfile.write(data)
 
         def _status(self) -> Dict[str, Any]:
-            return {"online": True, "firmware": "9.9.9", "turntable_deg": 0.0, "arm_deg": 20.0, "display": display}
+            pose = {"turntable_deg": 0.0, "arm_deg": 20.0}
+            return {"online": True, "firmware": "9.9.9", **pose, "display": display, "pairing_key": rig["pairing_key"]}
 
         def do_GET(self) -> None:  # noqa: N802
             if self.path == "/screens":
@@ -906,6 +907,11 @@ def pretend_rig() -> Iterator[Dict[str, Any]]:
 def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any, pretend_rig: Dict[str, Any]) -> None:
     """The rig card lists the screens the rig knows, and passes the choice and the privacy switch on to it."""
     ctx, page, console_errors, page_errors, _blocked = _open_offline_context(browser)
+
+    def _wait_for_message(title: str, text: str) -> None:
+        shown = "([title, text]) => document.querySelector(`#toastStack [data-toast-title='${title}']`)?.textContent.includes(text)"
+        page.wait_for_function(shown, arg=[title, text], timeout=5000)
+
     try:
         page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
         assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["connected"] is True
@@ -921,27 +927,71 @@ def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any,
         ]
         assert page.eval_on_selector("#rigScreenSelect", "s => s.value") == "auto"
         assert page.eval_on_selector("#chkRigPrivacy", "c => c.checked") is True
+        assert page.eval_on_selector("#chkRigPairing", "c => c.checked") is True
+        assert page.eval_on_selector("#rigPairingRow", "row => row.style.display") == "flex"
         assert page.eval_on_selector("#rigSideLcdBadge", "b => b.textContent + ' / ' + b.title") == "Screen ✓ / Screen one"
 
         choose = "([id, value]) => { const s = document.getElementById(id); if (s.type === 'checkbox') s.checked = value; else s.value = value; s.dispatchEvent(new Event('change', {bubbles: true})); }"
         page.evaluate(choose, ["rigScreenSelect", "screen-two"])
-        page.wait_for_function("() => document.body.textContent.includes('Saved on the rig')", timeout=5000)
+        _wait_for_message("Saved", "Screen: Screen <b>two</b>")
         page.evaluate(choose, ["chkRigPrivacy", False])
         deadline = time.monotonic() + 5
         while len(pretend_rig["changes"]) < 2 and time.monotonic() < deadline:
             page.wait_for_timeout(50)
         assert pretend_rig["changes"] == [{"screen": "screen-two"}, {"privacy_mode": False}]
+        _wait_for_message("Saved", "The Wi-Fi name and address are always visible.")
+
+        # Whether a phone can be paired there is not up to the rig
+        page.evaluate(choose, ["chkRigPairing", False])
+        _wait_for_message("Saved", "The rig no longer shows pairing codes.")
+        assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["pairing_allowed"] is False
+        assert len(pretend_rig["changes"]) == 2
 
         # A rig that says no: the list goes back to what the rig really uses
         pretend_rig["state"]["refuse"] = True
         page.evaluate(choose, ["rigScreenSelect", "off"])
-        page.wait_for_function("() => document.body.textContent.includes('The rig did not take the change')", timeout=5000)
+        _wait_for_message("Not changed", "")
         assert page.eval_on_selector("#rigScreenSelect", "s => s.value") == "screen-two"
+
+        pretend_rig["state"]["pairing_key"] = None  # Older software, which cannot show a code
+        assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["pairing_allowed"] is None
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("() => document.querySelectorAll('#rigScreenSelect option').length === 4", timeout=10000)
+        assert page.eval_on_selector("#rigPairingRow", "row => row.style.display") == "none"
         assert page_errors == []
         assert [e for e in console_errors if "400" not in e] == []
     finally:
         page.unroute_all(behavior="ignoreErrors")
         _post(live_server, "/api/rig/disconnect")
+        ctx.close()
+
+
+def test_studio_says_when_a_phone_was_paired_at_the_rig(live_server: Dict[str, Any], browser: Any) -> None:
+    _create_project_api(live_server["base_url"], "Pairing Bracket")
+    ctx, page, _console_errors, page_errors, _blocked = _open_offline_context(browser)
+    sockets: List[Any] = []
+    asked_for_devices: List[str] = []
+
+    def _listen(socket_of_page: Any) -> None:
+        socket_of_page.connect_to_server()
+        sockets.append(socket_of_page)
+
+    page.route_web_socket(lambda url: "/ws/" in url, _listen)
+    page.on("request", lambda r: asked_for_devices.append(r.url) if r.url.endswith("/api/auth/devices") else None)
+    try:
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        deadline = time.monotonic() + 10
+        while not sockets and time.monotonic() < deadline:  # Until the project is open
+            page.wait_for_timeout(50)
+        before = len(asked_for_devices)
+        sockets[-1].send(json.dumps({"type": "paired_at_rig", "device_name": "Bench <b>phone</b>"}))
+        toast = page.locator("#toastStack [data-toast-title='Phone paired at the rig']")
+        toast.wait_for(state="visible", timeout=5000)
+        assert "Bench <b>phone</b> can use your Studio now." in toast.text_content()
+        assert len(asked_for_devices) == before + 1
+        assert page_errors == []
+    finally:
+        page.unroute_all(behavior="ignoreErrors")
         ctx.close()
 
 
