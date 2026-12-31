@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
   const struct { const char* name; void (*play)(); } SCENARIOS[] = {
       {"privacy", privacy}, {"page", page}, {"choice", choice}, {"small motor", smallMotor},
       {"menu", menuScenario}, {"settings", settingsScenario}, {"motors", motorsScenario}, {"menu limits", menuLimitsScenario},
+      {"anything", randomScenario},
   };
   for (const auto& s : SCENARIOS) {
     if (argc != 2 || strcmp(argv[1], s.name) != 0) continue;

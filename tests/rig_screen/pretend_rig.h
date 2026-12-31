@@ -30,6 +30,8 @@ struct Rig {
   bool apMode = false, connected = false;
   bool moving = false;         // Some motor steps
   double movingUntilMs = 0.0;  // 0 while a test moves it by hand
+  double motionMs = 400.0;     // How long the next motion takes
+  bool byStudio = false;       // It is Studio that acts. Only that may start a motion on top of another.
   float tableDeg = 405.0f, armTargetDeg = 0.0f;
   int saves = 0;
   std::vector<std::string> done;  // What the knob made the rig do
@@ -102,3 +104,4 @@ void menuScenario();
 void settingsScenario();
 void motorsScenario();
 void menuLimitsScenario();
+void randomScenario();

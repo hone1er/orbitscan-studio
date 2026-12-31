@@ -29,9 +29,10 @@ void saveConfigToNvs() {
 void applyLedMask(uint8_t mask) { g_ledMask = mask; }
 void stopLedSequenceAndLedsOff() { g_ledMask = 0; }
 static void startMotion() {
+  assert(!rig.moving || rig.byStudio);
   lcdPrepareForMotion();
   rig.moving = true;
-  rig.movingUntilMs = fakeMs + 400.0;
+  rig.movingUntilMs = fakeMs + rig.motionMs;
 }
 void startTurntableMove(float deg) {
   startMotion();
@@ -53,6 +54,7 @@ void goToStart() {
   rig.done.push_back("start position");
 }
 void changeElevationDrive(int mode, float ratio, bool invert) {
+  assert(!rig.moving);  // It lets go of the arm
   g_interlock.elevMode = mode;
   g_interlock.elevationGearRatio = ratio;
   g_interlock.elevDirInvert = invert;
@@ -69,7 +71,10 @@ void stopAtRig(uint32_t) {
   rig.done.push_back("stop");
   lcdTriggerBanner("STOPPED!", "Btn Abort Scan", 4000UL, true);
 }
-void httpApiRestart(bool intoSetup) { rig.done.push_back(intoSetup ? "restart into setup" : "restart"); }
+void httpApiRestart(bool intoSetup) {
+  assert(!rig.moving);
+  rig.done.push_back(intoSetup ? "restart into setup" : "restart");
+}
 
 static orbitscan::ScreenDriver& serialDriver() { return serialScreen; }
 static orbitscan::ScreenDriver& spiDriver() { return spiScreen; }

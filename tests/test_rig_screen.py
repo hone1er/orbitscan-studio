@@ -66,7 +66,7 @@ def displays(screens_library: Path, tmp_path_factory: pytest.TempPathFactory) ->
     return binary
 
 
-@pytest.mark.parametrize("scenario", ["privacy", "page", "choice", "small motor", "menu", "settings", "motors", "menu limits"])
+@pytest.mark.parametrize("scenario", ["privacy", "page", "choice", "small motor", "menu", "settings", "motors", "menu limits", "anything"])
 def test_displays(displays: Path, scenario: str) -> None:
     result = subprocess.run([str(displays), scenario], capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr
