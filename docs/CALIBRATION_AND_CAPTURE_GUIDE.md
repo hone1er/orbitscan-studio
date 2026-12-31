@@ -34,6 +34,16 @@ Smooth, single-color plastic parts (for example matte yellow, white, or black 3D
 > 2. If you do not want to spray the part, start with **`front_truedepth_ir`** at **`20–40 cm`** (or **`two_pass_lidar_macro`** with crisp side-lighting).
 > 3. For embossed logos or fine surface steps on smooth parts, add the **`photometric_4led`** pass once your 4-LED ring is commissioned.
 
+### Putting Something Under the Part
+
+A black part on a black platter, a part that wobbles, or one that should stand higher can lie on paper, cardboard, a block, a roll or a few dots of putty. This works with a marker mat or platter, not for handheld scans without markers and not with HyperMesh.
+
+- **Pick a color that clearly differs from the part.** Studio tells both apart by color and shape. Cardboard under a black part is ideal, a gray block under a gray part is not.
+- **Make it clearly smaller than the part, or a sheet that is larger.** With the same outline it looks like a part in two colors.
+- **Plain cases are left out right away.** The card under the 3D view shows what Studio removed. When it isn't sure, everything stays in the model and the card asks.
+- **Nothing is lost.** Studio keeps the part with and without it, and one click exchanges both. Your answer also counts for the next build of the project.
+- **The side that lay on it can't be seen**, so Studio closes it flat. For its real shape, turn the part over and scan that side too (**Dual-pass flip**).
+
 ---
 
 ## 3. Honest 16 GB Apple Silicon (RackMac) Performance & Memory Notes

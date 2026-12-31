@@ -3122,8 +3122,12 @@
         const btnBuildNow = document.getElementById("btnDoneBuildNow");
         if (btnBuildNow) btnBuildNow.style.display = "none";
         document.getElementById("phoneBgBanner")?.classList.remove("show");
+        const under = msg.metrology?.under_part;
+        const underTxt = !under?.other || under.decided ? ""
+          : under.left_out ? " Studio left out what your part was standing on."
+          : " Studio has a question about what lies under your part.";
         doneTitle.textContent = "3D Model Ready on Mac!";
-        doneDesc.textContent = `${dimTxt}${rmsTxt}. Open Studio on your Mac or tap below to inspect & export.`;
+        doneDesc.textContent = `${dimTxt}${rmsTxt}.${underTxt} Open Studio on your Mac or tap below to inspect & export.`;
         showBuildProgress(100, "3D Model Ready on Mac!", `${dimTxt}${rmsTxt}`, "done");
         doneOverlay.classList.add("show");
         playShutterClick(true);

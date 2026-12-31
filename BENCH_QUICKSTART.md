@@ -36,6 +36,7 @@
   - **Printed the built-in multi-color platter?** Skip the paper mat. The markers are already in the platter.
 - **Glossy, clear, or pitch-black plastic?** Give it a quick light mist of washable dry shampoo (or AESUB Blue vanishing spray) so reflections disappear.
 - Stick the base down lightly with **blue painter's tape** or **Blu-Tack** so it never shifts while spinning.
+- **Part hard to see or unsteady?** Put paper, cardboard, a block or a roll under it, in a color that clearly differs from the part. Studio leaves it out of the model, or asks when it isn't sure.
 - Turn on the **cross-polarized LED ring light** (make sure the clip-on 52 mm CPL filter on your iPhone is rotated 90° so glossy glare vanishes).
 
 ### Step 2 · Open OrbitScan on Your iPhone (10 seconds)

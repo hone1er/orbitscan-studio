@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Put something under the part.** Paper, cardboard, a block, a roll or putty can hold or raise a part during a scan on the marker mat or platter. Studio recognizes it by color and shape and leaves it out of the model. When it isn't sure, everything stays in and a card under the 3D view asks. Both versions are kept: one click exchanges them, in every open window, and the answer counts for the next build. See [Putting Something Under the Part](docs/CALIBRATION_AND_CAPTURE_GUIDE.md#putting-something-under-the-part).
+
+---
+
 ## [0.3.0] - 2026-12-29 — AI-First Active Vision, Agentic 4-Stage Studio UX & Hardened CAD Pipeline
 
 > **Hardware Status:** **AutoRig XL (450 mm motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has now been **physically built and bench-tested** as an early prototype (v2 stability/keyway/direct-drive refinements in progress). **AutoRig Compact (202 mm)** and the optional **4-LED photometric stereo ring** remain **CAD & simulation-verified, not yet physically bench-tested**. See [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md), [`docs/PHOTOMETRIC_4LED_GUIDE.md`](docs/PHOTOMETRIC_4LED_GUIDE.md), and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before applying motor power or flashing OTA.
