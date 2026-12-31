@@ -1456,6 +1456,7 @@ void connectWifiOrPortal(bool forcePortal) {
 
   g_apMode = false;
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);  // Always listen. With power saving, some routers lose most messages that go to the rig.
   WiFi.setAutoReconnect(true);
   WiFi.setHostname(g_hostname.c_str());
   WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
