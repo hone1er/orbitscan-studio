@@ -36,6 +36,7 @@ _EXPECTED_WS_KEYS = frozenset({
     "process_alive",
     "elapsed_seconds",
     "last_activity_age_seconds",
+    "chat_event_count",
     "updated_at",
 })
 

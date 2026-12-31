@@ -1251,7 +1251,7 @@ import {
       }
     }
 
-    async function printCurrentModel(ev) {
+    async function printCurrentModel(ev = null) {
       const s = currentSession;
       if (!s) return;
       if (needsRealSize(s)) {
@@ -1259,11 +1259,15 @@ import {
         showToast("Set the real size first", "Measure one side of the part and enter it here, then print.", "warn");
         return;
       }
-      const btn = ev.currentTarget;
+      const btn = ev?.currentTarget || null;
       const sel = document.getElementById("scanPrintVersion");
-      const version = btn.id === "btnScanBarPrint" && sel.style.display !== "none" && sel.value ? sel.value : undefined;
-      const fileUrl = version ? printVersions(s).find(v => v.value === version)?.url : s.pipeline_handoff?.best_stl?.url;
-      btn.disabled = true;
+      const version = (ev && typeof ev.version === "string" && ev.version)
+        ? ev.version
+        : (btn?.id === "btnScanBarPrint" && sel && sel.style.display !== "none" && sel.value ? sel.value : undefined);
+      const fileUrl = (version ? printVersions(s).find(v => v.value === version)?.url : s.pipeline_handoff?.best_stl?.url)
+        || ev?.fallbackUrl
+        || null;
+      if (btn) btn.disabled = true;
       try {
         const res = await projectFetch(`/api/sessions/${encodeURIComponent(s.id)}/open-in-slicer`, {
           method: "POST",
@@ -1276,7 +1280,7 @@ import {
           return;
         }
         const stlUrl = data.stl_url || fileUrl;
-        if ((res.ok || res.status === 403) && stlUrl) {
+        if (((res.ok || res.status === 403) && stlUrl) || (res.status === 404 && ev?.fallbackUrl)) {
           // No slicer on the Mac, or Studio is open on another device: hand over the file instead.
           triggerDownload(stlUrl);
           showToast("STL downloaded", "Open it in your slicer to print.", "ok");
@@ -1286,7 +1290,7 @@ import {
       } catch (err) {
         showToast("Couldn't open the model", String(err?.message || err), "error");
       } finally {
-        btn.disabled = false;
+        if (btn) btn.disabled = false;
       }
     }
 
@@ -6858,6 +6862,7 @@ import {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         extensionsList = Array.isArray(data.extensions) ? data.extensions : [];
+        extensionsStudioAgent = (data.studio_agent && typeof data.studio_agent === "object") ? data.studio_agent : null;
         const connectedCount = extensionsList.filter(e => e.connected).length;
 
         if (pill) {
@@ -6942,6 +6947,24 @@ import {
       });
     }
 
+    function applyAgentFieldVisibility(containerEl, agentModeValue) {
+      const showOverride = String(agentModeValue || "inherit_studio") === "custom_override";
+      containerEl.querySelectorAll("[data-agent-override-wrap='1']").forEach(node => {
+        node.style.display = showOverride ? "" : "none";
+      });
+    }
+
+    function formatStudioAgentHint() {
+      if (!extensionsStudioAgent) return "Studio active agent: loaded when extensions refresh.";
+      const pName = extensionsStudioAgent.provider_name || extensionsStudioAgent.ai_provider || "Not configured";
+      const model = extensionsStudioAgent.model ? ` · ${extensionsStudioAgent.model}` : "";
+      const isHarness = ["claude_code", "opencode", "t3_code"].includes(extensionsStudioAgent.ai_provider);
+      const execNote = (isHarness && !extensionsStudioAgent.local_exec_enabled)
+        ? " (local CLI exec is off — enable in AI settings or pick a direct API/Ollama override)"
+        : "";
+      return `Inherits Studio agent: ${pName}${model}${execNote}`;
+    }
+
     function renderExtensionFields(ext) {
       const grid = document.getElementById("extDynamicFields");
       if (!grid) return;
@@ -6952,6 +6975,7 @@ import {
         return;
       }
       grid.style.display = "grid";
+      let agentModeCtrl = null;
       fields.forEach((f, idx) => {
         const fname = String(f.name || `field_${idx}`);
         const fid = `extField_${idx}_${fname.replace(/[^A-Za-z0-9_-]/g, "_")}`;
@@ -6959,6 +6983,7 @@ import {
         const wrap = document.createElement("div");
         wrap.className = "field";
         if (ftype === "textarea") wrap.style.gridColumn = "1 / -1";
+        if (fname === "ai_provider" || fname === "ai_model") wrap.dataset.agentOverrideWrap = "1";
 
         if (ftype === "checkbox") {
           const lbl = document.createElement("label");
@@ -6981,6 +7006,9 @@ import {
           let ctrl;
           if (ftype === "select" && Array.isArray(f.options)) {
             ctrl = document.createElement("select");
+            const readyMap = new Map(
+              (extensionsStudioAgent?.available_providers || []).map(p => [String(p.id), p])
+            );
             f.options.forEach(optVal => {
               const opt = document.createElement("option");
               if (optVal && typeof optVal === "object") {
@@ -6989,6 +7017,10 @@ import {
               } else {
                 opt.value = String(optVal);
                 opt.textContent = String(optVal);
+              }
+              if (fname === "ai_provider" && opt.value && readyMap.has(opt.value)) {
+                const pInfo = readyMap.get(opt.value);
+                if (!pInfo.ready) opt.textContent += " (not configured)";
               }
               if (f.default != null && opt.value === String(f.default)) opt.selected = true;
               ctrl.appendChild(opt);
@@ -7009,9 +7041,18 @@ import {
           ctrl.dataset.extType = ftype;
           if (f.required) ctrl.required = true;
           wrap.appendChild(ctrl);
+          if (fname === "agent_mode") {
+            agentModeCtrl = ctrl;
+            const hint = document.createElement("div");
+            hint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
+            hint.textContent = formatStudioAgentHint();
+            wrap.appendChild(hint);
+            ctrl.addEventListener("change", () => applyAgentFieldVisibility(grid, ctrl.value));
+          }
         }
         grid.appendChild(wrap);
       });
+      if (agentModeCtrl) applyAgentFieldVisibility(grid, agentModeCtrl.value);
     }
 
     async function selectExtension(extId, userClicked = false) {
@@ -7391,6 +7432,40 @@ import {
     const extStoreModal = document.getElementById("extStoreModal");
     let extStoreItems = [];
     let extStoreFilter = "all";
+    let extensionsStudioAgent = null;
+
+    const EXT_CAPABILITY_LABELS = {
+      can_control_printer: "🖨️ Printer Control",
+      uses_ai_agent: "🤖 Uses AI Agent",
+      runs_local_slicer: "🔪 Local Slicer",
+      requires_network: "🌐 Network",
+      modifies_files: "📁 Files",
+      controls_rig: "⚙️ Rig Control",
+      publishes_storefront: "🛍️ Storefront",
+    };
+
+    function applyStoreRegistryMeta(data) {
+      const reg = data?.registry || {};
+      const statusEl = document.getElementById("extStoreRegistryStatus");
+      const toggleEl = document.getElementById("extStoreRemoteEnabled");
+      const submitEl = document.getElementById("extStoreSubmitLink");
+      if (toggleEl) toggleEl.checked = Boolean(reg.remote_enabled);
+      if (statusEl) {
+        if (reg.source === "remote_cached") {
+          statusEl.textContent = `Catalog: Official Remote${reg.synced_at ? ` · synced ${reg.synced_at}` : ""}`;
+          statusEl.className = "badge b-pass";
+        } else if (reg.remote_enabled) {
+          statusEl.textContent = "Catalog: Bundled (click Sync to update)";
+          statusEl.className = "badge b-a";
+        } else {
+          statusEl.textContent = "Catalog: Bundled (offline-safe)";
+          statusEl.className = "badge b-muted";
+        }
+      }
+      if (submitEl && data?.submit_url && /^https:\/\//i.test(data.submit_url)) {
+        submitEl.href = data.submit_url;
+      }
+    }
 
     function closeExtStoreModal() {
       closeModal(extStoreModal);
@@ -7404,6 +7479,7 @@ import {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         extStoreItems = Array.isArray(data.extensions) ? data.extensions : [];
+        applyStoreRegistryMeta(data);
         if (badge) {
           badge.textContent = `${data.installed_count || 0} installed · ${data.connected_count || 0} live`;
           badge.className = "badge " + ((data.connected_count || 0) > 0 ? "b-pass" : "b-a");
@@ -7440,6 +7516,7 @@ import {
         }
         if (data.store && Array.isArray(data.store.extensions)) {
           extStoreItems = data.store.extensions;
+          applyStoreRegistryMeta(data.store);
           const badge = document.getElementById("extStoreSummaryBadge");
           if (badge) {
             badge.textContent = `${data.store.installed_count || 0} installed · ${data.store.connected_count || 0} live`;
@@ -7451,8 +7528,10 @@ import {
         await fetchPipelines();
         const liveTxt = data.connected ? "Connected live ✓" : "Added (start its HTTP server to go live)";
         if (msgEl) {
-          msgEl.style.color = "var(--green)";
-          msgEl.textContent = `${data.id}: ${liveTxt}`;
+          msgEl.style.color = data.unverified_warning ? "#fbbf24" : "var(--green)";
+          msgEl.textContent = data.unverified_warning
+            ? `${data.id}: ${liveTxt} — ${data.unverified_warning}`
+            : `${data.id}: ${liveTxt}`;
         }
         showToast("Extension added", `${data.id} — ${liveTxt}`, "ok");
         return true;
@@ -7500,12 +7579,14 @@ import {
       const q = (document.getElementById("extStoreSearch")?.value || "").trim().toLowerCase();
       const filtered = extStoreItems.filter(item => {
         if (extStoreFilter === "official" && item.tier !== "official") return false;
-        if (extStoreFilter === "community" && item.tier !== "community" && item.tier !== "custom") return false;
+        if (extStoreFilter === "community" && item.tier !== "community" && item.trust_tier !== "verified_community") return false;
+        if (extStoreFilter === "custom" && item.tier !== "custom" && item.trust_tier !== "custom_unverified") return false;
         if (extStoreFilter === "installed" && !item.installed) return false;
         if (!q) return true;
         const hay = [
           item.id, item.name, item.description, item.author, item.category,
           ...(Array.isArray(item.tags) ? item.tags : []),
+          ...(Array.isArray(item.capabilities) ? item.capabilities : []),
         ].join(" ").toLowerCase();
         return hay.includes(q);
       });
@@ -7519,8 +7600,13 @@ import {
       filtered.forEach(item => {
         const card = document.createElement("div");
         card.className = "ext-store-card" + (item.installed ? " installed" : "");
-        const tierLabel = item.tier === "official" ? "★ Official" : (item.tier === "custom" ? "🔌 Custom" : "🌐 Community");
-        const tierClass = item.tier === "official" ? "b-a" : (item.tier === "custom" ? "b-muted" : "b-warn");
+        const trustTier = item.trust_tier || (
+          item.tier === "official" ? "official" : (item.tier === "custom" ? "custom_unverified" : "verified_community")
+        );
+        const tierLabel = trustTier === "official"
+          ? "★ Official"
+          : (trustTier === "verified_community" ? "✓ Verified Community" : "⚠ Custom · Unverified");
+        const tierClass = trustTier === "official" ? "b-a" : (trustTier === "verified_community" ? "b-pass" : "b-warn");
         const statusLabel = item.connected ? "● Live" : (item.installed ? "Added · Offline" : "Available");
         const statusClass = item.connected ? "b-pass" : (item.installed ? "b-warn" : "b-muted");
         const tagsHtml = (item.tags || []).slice(0, 5).map(t => `<span class="ext-store-tag">#${escHtml(t)}</span>`).join("");
@@ -7561,6 +7647,20 @@ import {
         `;
 
         const actionsEl = card.querySelector("[data-store-actions]");
+        const capsList = Array.isArray(item.capabilities) ? item.capabilities : [];
+        if (capsList.length) {
+          const capWrap = document.createElement("div");
+          capWrap.className = "ext-store-tags";
+          capWrap.style.marginTop = "2px";
+          capsList.forEach(cap => {
+            const chip = document.createElement("span");
+            chip.className = "badge " + (cap === "can_control_printer" || cap === "controls_rig" ? "b-warn" : "b-muted");
+            chip.style.fontSize = "10.5px";
+            chip.textContent = EXT_CAPABILITY_LABELS[cap] || cap;
+            capWrap.appendChild(chip);
+          });
+          card.firstElementChild?.appendChild(capWrap);
+        }
         if (item.installed) {
           if (item.removable === false) {
             const envTag = document.createElement("span");
@@ -7608,6 +7708,56 @@ import {
     document.getElementById("btnCloseExtStore")?.addEventListener("click", closeExtStoreModal);
     document.getElementById("btnRefreshExtStore")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Refreshing…", fetchExtStoreCatalog));
+    document.getElementById("extStoreRemoteEnabled")?.addEventListener("change", async (e) => {
+      const checked = Boolean(e.currentTarget.checked);
+      try {
+        const res = await fetch("/api/extensions/store/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ remote_registry_enabled: checked }),
+        });
+        const data = await res.json().catch(() => ({ detail: res.statusText }));
+        if (!res.ok) throw new Error(data.detail || res.statusText);
+        if (data.store && Array.isArray(data.store.extensions)) {
+          extStoreItems = data.store.extensions;
+          applyStoreRegistryMeta(data.store);
+          renderExtStoreGrid();
+        }
+        showToast(
+          "Registry preference saved",
+          checked ? "Official remote registry enabled (click Sync to fetch updates)." : "Switched to offline-safe bundled catalog.",
+          "ok"
+        );
+      } catch (err) {
+        showToast("Settings update failed", err.message, "error");
+        e.currentTarget.checked = !checked;
+      }
+    });
+    document.getElementById("btnSyncExtRegistry")?.addEventListener("click", (e) =>
+      withButtonBusy(e.currentTarget, "Syncing…", async () => {
+        try {
+          const res = await fetch("/api/extensions/store/sync", { method: "POST" });
+          const data = await res.json().catch(() => ({ detail: res.statusText }));
+          if (!res.ok) throw new Error(data.detail || res.statusText);
+          if (data.store && Array.isArray(data.store.extensions)) {
+            extStoreItems = data.store.extensions;
+            applyStoreRegistryMeta(data.store);
+            const badge = document.getElementById("extStoreSummaryBadge");
+            if (badge) {
+              badge.textContent = `${data.store.installed_count || 0} installed · ${data.store.connected_count || 0} live`;
+              badge.className = "badge " + ((data.store.connected_count || 0) > 0 ? "b-pass" : "b-a");
+            }
+            renderExtStoreGrid();
+          }
+          showToast(
+            data.not_modified ? "Registry up to date" : "Official registry synced",
+            `${data.entry_count || 0} curated entries verified.`,
+            "ok"
+          );
+        } catch (err) {
+          showToast("Registry sync failed", err.message, "error");
+        }
+      }));
     extStoreModal?.addEventListener("click", (e) => {
       if (e.target === extStoreModal) closeExtStoreModal();
     });
@@ -7694,7 +7844,59 @@ import {
     }
 
     function applyPipelineTemplate(kind) {
-      if (kind === "dfm-quote-bambu") {
+      if (kind === "print-prep-bambu") {
+        activePipelineDraft = {
+          id: "",
+          name: "CAD Delivery → Print Prep & Simulation → Bambu Auto-Print",
+          description: "Auto-orient parts off visible faces, stabilize tall parts, simulate printability, and dispatch verified settings to Bambu Lab.",
+          trigger: { type: "on_cad_complete" },
+          steps: [
+            {
+              ...makeBlankStep(0, "print-prep"),
+              step_id: "step_1",
+              trigger_on: "pipeline_start",
+              include_session_stl: true,
+              include_photos: true,
+              forward_upstream_artifacts: false,
+              promote_upstream_mesh: false,
+              fields: {
+                printer_preset: "Bambu Lab H2D / H2C (325x320)",
+                material: "PETG",
+                quality_goal: "max_quality",
+                visible_faces: "auto",
+                nozzle_mm: "0.4",
+                simulate_print: true,
+                pause_on_warn: false,
+                agent_mode: "inherit_studio",
+                ai_provider: "",
+                ai_model: "",
+              },
+              input_mappings: [],
+            },
+            {
+              ...makeBlankStep(1, "bambu-studio"),
+              step_id: "step_2",
+              trigger_on: "prev_artifact_ready",
+              artifact_filter: [".3mf", ".stl"],
+              include_session_stl: false,
+              forward_upstream_artifacts: true,
+              promote_upstream_mesh: true,
+              fields: { slicer: "auto", action: "upload_and_print", printer_preset: "Bambu Lab H2D / H2C (325x320)", bed_clear_confirmed: false },
+              input_mappings: [
+                { source: "prev.outputs.material", target_field: "material", mode: "field" },
+                { source: "prev.outputs.layer_height_mm", target_field: "layer_height_mm", mode: "field" },
+                { source: "prev.outputs.walls", target_field: "walls", mode: "field" },
+                { source: "prev.outputs.infill_pct", target_field: "infill_pct", mode: "field" },
+                { source: "prev.outputs.infill_pattern", target_field: "infill_pattern", mode: "field" },
+                { source: "prev.outputs.support_type", target_field: "support_type", mode: "field" },
+                { source: "prev.outputs.brim_mm", target_field: "brim_mm", mode: "field" },
+                { source: "prev.outputs.readiness_verdict", target_field: "readiness_verdict", mode: "field" },
+                { source: "prev.outputs.summary_text", target_field: "notes", mode: "field" },
+              ],
+            },
+          ],
+        };
+      } else if (kind === "dfm-quote-bambu") {
         activePipelineDraft = {
           id: "",
           name: "DFM Audit → Cost Quote → Bambu Slicer",
@@ -8218,9 +8420,11 @@ import {
           if (!step.fields || typeof step.fields !== "object") step.fields = {};
 
           const isCncProcess = String(step.fields.process || "").toLowerCase().includes("cnc");
+          const stepAgentMode = String(step.fields.agent_mode || "inherit_studio");
           extFields.forEach((f, fIdx) => {
             const fname = String(f.name || `field_${fIdx}`);
             if (isCncProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) return;
+            if ((fname === "ai_provider" || fname === "ai_model") && stepAgentMode !== "custom_override") return;
             const ftype = String(f.type || "text").toLowerCase();
             const fWrap = document.createElement("div");
             fWrap.className = "field";
@@ -8248,6 +8452,9 @@ import {
               let ctrl;
               if (ftype === "select" && Array.isArray(f.options)) {
                 ctrl = document.createElement("select");
+                const readyMap = new Map(
+                  (extensionsStudioAgent?.available_providers || []).map(p => [String(p.id), p])
+                );
                 f.options.forEach(ov => {
                   const opt = document.createElement("option");
                   if (ov && typeof ov === "object") {
@@ -8257,13 +8464,16 @@ import {
                     opt.value = String(ov);
                     opt.textContent = String(ov);
                   }
+                  if (fname === "ai_provider" && opt.value && readyMap.has(opt.value) && !readyMap.get(opt.value).ready) {
+                    opt.textContent += " (not configured)";
+                  }
                   ctrl.appendChild(opt);
                 });
                 ctrl.value = curVal != null ? String(curVal) : (ctrl.options[0]?.value || "");
                 step.fields[fname] = ctrl.value;
                 ctrl.addEventListener("change", () => {
                   step.fields[fname] = ctrl.value;
-                  if (fname === "process") renderPipelineSteps();
+                  if (fname === "process" || fname === "agent_mode") renderPipelineSteps();
                 });
               } else if (ftype === "textarea") {
                 ctrl = document.createElement("textarea");
@@ -8284,6 +8494,12 @@ import {
               ctrl.id = fieldDomId;
               ctrl.setAttribute("aria-label", `${f.label || fname} (Step ${idx + 1})`);
               fWrap.appendChild(ctrl);
+              if (fname === "agent_mode") {
+                const hint = document.createElement("div");
+                hint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
+                hint.textContent = formatStudioAgentHint();
+                fWrap.appendChild(hint);
+              }
             }
             fieldsGrid.appendChild(fWrap);
           });
@@ -8531,6 +8747,7 @@ import {
       activePipelineDraft = makeBlankPipeline();
       renderPipelineEditor();
     });
+    document.getElementById("btnPipeTplPrintPrepBambu")?.addEventListener("click", () => applyPipelineTemplate("print-prep-bambu"));
     document.getElementById("btnPipeTplDfmQuoteBambu")?.addEventListener("click", () => applyPipelineTemplate("dfm-quote-bambu"));
     document.getElementById("btnPipeTplDfmBatchBambu")?.addEventListener("click", () => applyPipelineTemplate("dfm-batch-bambu"));
     document.getElementById("btnPipeTplDfmCncQuote")?.addEventListener("click", () => applyPipelineTemplate("dfm-cnc-quote"));
@@ -12979,18 +13196,22 @@ import {
       } else if (actionId === "refine_missed" || actionId === "request_changes") {
         openCadFailureAnnotate(job, guidance);
       } else if (actionId === "print_raw_scan") {
-        printCurrentModel();
+        printCurrentModel({ version: "scan" });
       } else if (actionId === "start_new" || actionId === "retry") {
         await restartCadJobWithCurrentSettings(job);
       } else if (actionId === "open_setup") {
         openCadConnectSettings();
       } else if (actionId === "open_slicer") {
-        printCurrentModel();
+        const cadUrl = job?.rebuilt_stl_url || currentSession?.cad_rebuild?.stl_url || undefined;
+        printCurrentModel({
+          version: currentSession?.cad_rebuild?.promoted !== false && cadUrl ? "cad" : undefined,
+          fallbackUrl: cadUrl,
+        });
       } else if (actionId === "download_step") {
         const arts = Array.isArray(job.artifacts) ? job.artifacts : [];
         const step = arts.find(a => /\.(step|3mf|stl)$/i.test(String(a?.name || "")));
         if (step?.url) clickHiddenLink(step.url, step.name);
-        else printCurrentModel();
+        else printCurrentModel({ fallbackUrl: job?.rebuilt_stl_url || undefined });
       } else if (actionId === "reply_in_chat") {
         agentChatRef?.focusComposer?.();
       } else if (actionId === "refresh") {

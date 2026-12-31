@@ -144,6 +144,7 @@ from backend.mesh_preview import (
 )
 from backend.dual_pass_stitch import stitch_dual_pass_meshes
 from backend import extensions
+from backend import extensions_advisor
 from backend.extensions import (
     parse_inline_query_param,
     router as extensions_router,
@@ -2402,7 +2403,17 @@ async def security_and_auth_middleware(request: Request, call_next):
             and _is_direct_local_request(request)
             and not _offers_login(request)
         )
-        if policy_tier != TIER_PUBLIC and not local_drain_check:
+        local_extension_advisor_call = (
+            policy_tier == TIER_LOOPBACK_OR_MASTER
+            and request.method == "POST"
+            and path == "/api/extensions/internal/agent-advise"
+            and _is_direct_local_request(request)
+            and not _offers_login(request)
+            and extensions_advisor.peek_advisor_token(
+                request.headers.get("x-orbitscan-advisor-token") or ""
+            )
+        )
+        if policy_tier != TIER_PUBLIC and not local_drain_check and not local_extension_advisor_call:
             allowed, is_master, auth_device_id = _resolve_request_auth(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()
@@ -8265,7 +8276,7 @@ _MODEL_VERSIONS = {
 
 
 @app.post("/api/sessions/{session_id}/open-in-slicer", dependencies=[Depends(_require_cad_agent_mutation_gate)])
-async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...)) -> Dict:
+async def open_session_model_in_slicer(request: Request, session_id: str, payload: Dict = Body(...)) -> Dict:
     """Open one `version` of this project's model in the user's slicer.
 
     Without a version it is the best model: accepted CAD if there is one, otherwise the scan.
@@ -8300,12 +8311,22 @@ async def open_session_model_in_slicer(session_id: str, payload: Dict = Body(...
         raise HTTPException(
             status_code=409, detail="This scan has no real size yet. Set one known dimension first, or it will print at the wrong size."
         )
+    stl_url = f"/api/sessions/{session_id}/artifacts/{filename}"
+    if not _is_loopback_client(request):
+        return {
+            "ok": True,
+            "launched": False,
+            "reason": "remote_client",
+            "filename": filename,
+            "stl_url": stl_url,
+            "source": source,
+        }
     result = await asyncio.to_thread(
         launch_3mf_in_slicer,
         safe_stl,
         slicer_id=str(payload.get("slicer") or "auto"),
     )
-    return {**result, "stl_url": f"/api/sessions/{session_id}/artifacts/{filename}", "source": source}
+    return {**result, "stl_url": stl_url, "source": source}
 
 
 async def _clean_up_model(session_id: str, input_name: str = "calibrated_part_mm.stl", **options: Any) -> Dict:

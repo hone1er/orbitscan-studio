@@ -8,6 +8,7 @@
   "url": "http://127.0.0.1:8520",
   "standalone_url": "http://127.0.0.1:8520",
   "supports_reply": true,
+  "capabilities": ["can_control_printer", "runs_local_slicer", "modifies_files"],
   "inputs": [
     {
       "name": "model_base64",
@@ -53,11 +54,27 @@
       "name": "launched",
       "type": "boolean",
       "description": "Whether a local slicer GUI process was launched"
+    },
+    {
+      "name": "uploaded",
+      "type": "boolean",
+      "description": "Whether the sliced file was uploaded to a configured LAN printer"
+    },
+    {
+      "name": "print_started",
+      "type": "boolean",
+      "description": "Whether a LAN print job was started on the printer"
+    },
+    {
+      "name": "printer_name",
+      "type": "string",
+      "description": "Target connected printer name when dispatched over LAN"
     }
   ],
   "events": [
     "job.completed",
-    "job.staged"
+    "job.staged",
+    "job.waiting_input"
   ],
   "fields": [
     {
@@ -103,16 +120,50 @@
     },
     {
       "name": "infill_pct",
-      "label": "Gyroid Infill (%)",
+      "label": "Infill (%)",
       "type": "select",
-      "options": ["20", "15", "25", "40", "100"],
+      "options": ["20", "15", "25", "35", "40", "100"],
       "default": "20"
+    },
+    {
+      "name": "infill_pattern",
+      "label": "Infill Pattern",
+      "type": "select",
+      "options": ["gyroid", "cubic", "adaptive_cubic", "rectilinear"],
+      "default": "gyroid"
+    },
+    {
+      "name": "support_type",
+      "label": "Support Type",
+      "type": "select",
+      "options": ["none", "tree_slim", "tree_auto", "tree_strong", "normal_snug"],
+      "default": "tree_slim"
+    },
+    {
+      "name": "brim_mm",
+      "label": "Brim Width (mm)",
+      "type": "select",
+      "options": ["0", "4", "6", "8", "10"],
+      "default": "4"
+    },
+    {
+      "name": "readiness_verdict",
+      "label": "Upstream Print Readiness Verdict",
+      "type": "select",
+      "options": ["", "PASS", "WARN", "FAIL"],
+      "default": ""
+    },
+    {
+      "name": "bed_clear_confirmed",
+      "label": "Confirm printer bed is clear before auto-printing",
+      "type": "checkbox",
+      "default": false
     },
     {
       "name": "action",
       "label": "Dispatch Action",
       "type": "select",
-      "options": ["open_in_slicer", "stage_only"],
+      "options": ["open_in_slicer", "stage_only", "upload_only", "upload_and_print"],
       "default": "open_in_slicer"
     },
     {

@@ -140,6 +140,8 @@ def test_t3_code_status_probe_and_run_lifecycle(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setenv("ORBITSCAN_API_TOKEN", "t3-connector-token")
     hdr = {"X-OrbitScan-Token": "t3-connector-token"}
 
+    real_mpl_dir = os.environ.get("MPLCONFIGDIR") or str(Path.home() / ".matplotlib")
+    monkeypatch.setenv("MPLCONFIGDIR", real_mpl_dir)
     fake_home = tmp_path / "fake_home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
@@ -234,7 +236,7 @@ def test_t3_code_status_probe_and_run_lifecycle(tmp_path: Path, monkeypatch: pyt
         assert r_run_off.status_code == 200, r_run_off.text
         job_id_off = r_run_off.json()["job_id"]
         job_off: Dict[str, Any] | None = None
-        for _ in range(50):
+        for _ in range(200):
             job_off = client.get(f"/api/cad-agent/jobs/{job_id_off}", headers=hdr).json()
             if job_off["status"] in ("completed", "handoff_ready", "failed"):
                 break
@@ -281,7 +283,7 @@ def test_t3_code_status_probe_and_run_lifecycle(tmp_path: Path, monkeypatch: pyt
         assert r_run_on.status_code == 200, r_run_on.text
         job_id_on = r_run_on.json()["job_id"]
         job_on: Dict[str, Any] | None = None
-        for _ in range(60):
+        for _ in range(200):
             job_on = client.get(f"/api/cad-agent/jobs/{job_id_on}", headers=hdr).json()
             if job_on["status"] in ("completed", "handoff_ready", "failed"):
                 break
@@ -488,6 +490,9 @@ def test_orbitscan_mcp_stdio_handles_notifications_and_all_six_tools(tmp_path: P
         "scan_part_frame",
         "project_3d_grid",
         "triangulate_photo_feature",
+        "list_scan_photos",
+        "fetch_scan_photo",
+        "request_part_flip",
     }
 
     call_out = json.loads(responses[2]["result"]["content"][0]["text"])

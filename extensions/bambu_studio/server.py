@@ -193,6 +193,89 @@ def launch_in_local_slicer(model_path: Path, requested_slicer: str = "auto") -> 
         }
 
 
+def _load_printer_bridge():
+    """Import `backend.printer_bridge` lazily so standalone runs from extensions/ also work."""
+    repo_root = str(HERE.parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from backend import printer_bridge
+
+    return printer_bridge
+
+
+async def _dispatch_to_lan_printer(
+    model_path: Path,
+    jdir: Path,
+    *,
+    profile: Dict[str, Any],
+    start_print: bool,
+) -> Dict[str, Any]:
+    """Slice (if needed) and upload/start on the active configured LAN printer via printer_bridge."""
+    pb = _load_printer_bridge()
+    conn = pb.get_active_connection_raw()
+    if conn is None:
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": None,
+            "message": "No connected LAN printer configured in Rig & Defaults → Printers. Add your printer, then reply 'approve'.",
+        }
+    printer_name = str(conn.get("name") or conn.get("id") or "LAN Printer")
+    # Use per-job overrides when supplied by upstream Print Prep
+    eff_conn = dict(conn)
+    if profile.get("layer_height_mm"):
+        eff_conn["layer_height_mm"] = str(profile["layer_height_mm"])
+    if profile.get("material"):
+        eff_conn["material_override"] = str(profile["material"]).lower()
+
+    if start_print:
+        status = await pb.probe_printer_status(eff_conn, timeout_s=8.0)
+        if not status.get("connected") or not status.get("printer_idle"):
+            state_lbl = status.get("state") or "offline/busy"
+            return {
+                "ok": False,
+                "waiting_input": True,
+                "uploaded": False,
+                "print_started": False,
+                "printer_name": printer_name,
+                "message": f"Printer '{printer_name}' is not verified idle ({state_lbl}). Clear/ready the printer, then reply 'approve'.",
+            }
+
+    file_to_send = model_path
+    if not str(model_path.name).lower().endswith(".gcode.3mf"):
+        slice_res = await pb.slice_model_for_printer(
+            model_path,
+            jdir / "_sliced",
+            eff_conn,
+            session_material=str(profile.get("material") or "PETG"),
+        )
+        if slice_res.get("sliced") and slice_res.get("output_path"):
+            file_to_send = Path(str(slice_res["output_path"]))
+        elif start_print:
+            reason = str(slice_res.get("fallback_reason") or "Local slicer CLI unavailable.")
+            return {
+                "ok": False,
+                "waiting_input": True,
+                "uploaded": False,
+                "print_started": False,
+                "printer_name": printer_name,
+                "message": f"Cannot auto-print unsliced mesh ({reason}). Slice manually or reply 'approve' to retry.",
+            }
+
+    upload_res = await pb.upload_to_printer(eff_conn, file_to_send, start_print=start_print)
+    return {
+        "ok": True,
+        "waiting_input": False,
+        "uploaded": True,
+        "print_started": bool(upload_res.get("print_started", False)),
+        "printer_name": printer_name,
+        "remote_filename": upload_res.get("remote_filename"),
+        "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
+    }
+
+
 def _bambu_lan_status() -> Dict[str, Any]:
     host = os.environ.get("BAMBU_LAN_HOST", "").strip()
     serial = os.environ.get("BAMBU_LAN_SERIAL", "").strip()
@@ -336,6 +419,11 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "layer_height_mm": str(fields.get("layer_height_mm") or "0.20"),
         "walls": str(fields.get("walls") or "4"),
         "infill_pct": str(fields.get("infill_pct") or "20"),
+        "infill_pattern": str(fields.get("infill_pattern") or "gyroid"),
+        "support_type": str(fields.get("support_type") or "tree_slim"),
+        "brim_mm": str(fields.get("brim_mm") if fields.get("brim_mm") is not None else "4"),
+        "readiness_verdict": str(fields.get("readiness_verdict") or upstream_outputs.get("readiness_verdict") or "").strip().upper(),
+        "bed_clear_confirmed": bool(fields.get("bed_clear_confirmed", False)),
         "dimensions_mm": payload.get("dimensions_mm"),
         "slicer_requested": str(fields.get("slicer") or "auto"),
     }
@@ -363,8 +451,50 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
 
     action = str(fields.get("action") or "open_in_slicer").strip().lower()
     launch_info: Dict[str, Any] = {"launched": False, "message": "Staged model only (stage_only selected)."}
+    dispatch_info: Dict[str, Any] = {"uploaded": False, "print_started": False, "printer_name": None}
+    job_status = "completed"
+    needs_reply = False
+    open_questions: List[str] = []
+
     if staged_model is not None and action == "open_in_slicer":
         launch_info = launch_in_local_slicer(staged_model, profile["slicer_requested"])
+    elif staged_model is not None and action in ("upload_only", "upload_and_print"):
+        if action == "upload_and_print" and profile["readiness_verdict"] == "FAIL":
+            job_status = "waiting_input"
+            needs_reply = True
+            msg = "Auto-print blocked because upstream print readiness verdict is FAIL. Fix the orientation/issues or reply 'approve' to override."
+            open_questions.append(msg)
+            launch_info = {"launched": False, "message": msg}
+        elif action == "upload_and_print" and not profile["bed_clear_confirmed"]:
+            job_status = "waiting_input"
+            needs_reply = True
+            msg = "Confirm the printer bed is clear before heating & starting the print. Reply 'bed clear' or 'approve' to proceed."
+            open_questions.append(msg)
+            launch_info = {"launched": False, "message": msg}
+        else:
+            try:
+                dispatch_info = await _dispatch_to_lan_printer(
+                    staged_model,
+                    jdir,
+                    profile=profile,
+                    start_print=(action == "upload_and_print"),
+                )
+                launch_info = {"launched": False, "message": dispatch_info["message"]}
+                if dispatch_info.get("waiting_input"):
+                    job_status = "waiting_input"
+                    needs_reply = True
+                    open_questions.append(dispatch_info["message"])
+            except Exception as exc:
+                job_status = "waiting_input"
+                needs_reply = True
+                err_msg = f"Printer dispatch failed: {exc}"
+                open_questions.append(err_msg)
+                launch_info = {"launched": False, "message": err_msg}
+    elif staged_model is None and action in ("upload_only", "upload_and_print"):
+        job_status = "waiting_input"
+        needs_reply = True
+        open_questions.append("No 3D mesh was provided to upload/print.")
+        launch_info = {"launched": False, "message": open_questions[0]}
 
     notes_lines = [
         f"OrbitScan -> Bambu Studio / Slicer Job ({job_id})",
@@ -372,10 +502,13 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         f"Printer: {profile['printer_preset']}",
         (
             f"Recommended Settings: {profile['material']} · {profile['layer_height_mm']} mm layer · "
-            f"{profile['walls']} walls · {profile['infill_pct']}% gyroid infill"
+            f"{profile['walls']} walls · {profile['infill_pct']}% {profile['infill_pattern']} infill · "
+            f"supports={profile['support_type']} · brim={profile['brim_mm']} mm"
         ),
         f"Dispatch: {launch_info.get('message')}",
     ]
+    if profile["readiness_verdict"]:
+        notes_lines.append(f"Readiness Verdict: {profile['readiness_verdict']}")
     if field_notes:
         notes_lines.append(f"Notes: {field_notes}")
     if upstream:
@@ -404,38 +537,56 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "print_notes": "PRINT_NOTES.txt",
         "slicer_used": slicer_used,
         "launched": bool(launch_info.get("launched", False)),
+        "uploaded": bool(dispatch_info.get("uploaded", False)),
+        "print_started": bool(dispatch_info.get("print_started", False)),
+        "printer_name": dispatch_info.get("printer_name"),
     }
 
-    stage_label = f"Opened in {launch_info['slicer']}" if launch_info.get("launched") else "Staged for Slicer"
+    if dispatch_info.get("print_started"):
+        stage_label = f"Printing on {dispatch_info.get('printer_name')}"
+    elif dispatch_info.get("uploaded"):
+        stage_label = f"Uploaded to {dispatch_info.get('printer_name')}"
+    elif job_status == "waiting_input":
+        stage_label = "Awaiting Confirmation"
+    else:
+        stage_label = f"Opened in {launch_info['slicer']}" if launch_info.get("launched") else "Staged for Slicer"
+
     job = {
         "job_id": job_id,
         "title": title,
-        "status": "completed",
+        "status": job_status,
         "stage": stage_label,
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
         "message": str(launch_info.get("message") or f"Staged {len(artifacts)} artifact(s)."),
-        "needs_reply": False,
+        "needs_reply": needs_reply,
+        "open_questions": open_questions,
         "launch": launch_info,
+        "dispatch": dispatch_info,
         "profile": profile,
         "outputs": outputs,
         "messages": [{"role": "assistant", "text": notes_txt.strip()}],
         "artifacts": artifacts,
+        "_action": action,
+        "_staged_model_name": staged_model.name if staged_model else None,
     }
     _JOBS[job_id] = job
     return {
         "ok": True,
         "job_id": job_id,
-        "status": "completed",
+        "status": job["status"],
         "message": job["message"],
+        "needs_reply": needs_reply,
+        "open_questions": open_questions,
         "outputs": outputs,
-        "job": job,
+        "job": {k: v for k, v in job.items() if not k.startswith("_")},
     }
 
 
 @app.get("/jobs")
 async def list_jobs() -> Dict[str, Any]:
-    return {"jobs": list(reversed(list(_JOBS.values()))), "count": len(_JOBS)}
+    public = [{k: v for k, v in j.items() if not k.startswith("_")} for j in reversed(list(_JOBS.values()))]
+    return {"jobs": public, "count": len(public)}
 
 
 @app.get("/jobs/{job_id}")
@@ -443,7 +594,7 @@ async def get_job(job_id: str) -> Dict[str, Any]:
     job = _JOBS.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    return job
+    return {k: v for k, v in job.items() if not k.startswith("_")}
 
 
 @app.post("/jobs/{job_id}/reply")
@@ -452,11 +603,51 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     msg = str(payload.get("message") or "").strip()
-    if not msg:
+    decision = str(payload.get("decision") or "").strip().lower()
+    if not msg and not decision:
         raise HTTPException(status_code=400, detail="message required")
-    job["messages"].append({"role": "user", "text": msg})
+    job["messages"].append({"role": "user", "text": msg or decision})
     job["updated_at"] = _now_iso()
-    return {"ok": True, "job_id": job_id, "message_sent": msg}
+
+    confirmed = decision in ("approve", "approved") or any(
+        tok in msg.lower() for tok in ("approve", "bed clear", "clear", "proceed", "print")
+    )
+    if job.get("status") == "waiting_input" and confirmed and job.get("_staged_model_name"):
+        jdir = _safe_within(JOBS_DIR, JOBS_DIR / job_id)
+        model_path = _safe_within(jdir, jdir / str(job["_staged_model_name"]))
+        action = str(job.get("_action") or "upload_and_print")
+        try:
+            dispatch_info = await _dispatch_to_lan_printer(
+                model_path,
+                jdir,
+                profile=dict(job.get("profile") or {}),
+                start_print=(action == "upload_and_print"),
+            )
+            job["dispatch"] = dispatch_info
+            job["outputs"]["uploaded"] = bool(dispatch_info.get("uploaded", False))
+            job["outputs"]["print_started"] = bool(dispatch_info.get("print_started", False))
+            job["outputs"]["printer_name"] = dispatch_info.get("printer_name")
+            job["message"] = dispatch_info["message"]
+            if dispatch_info.get("waiting_input"):
+                job["status"] = "waiting_input"
+                job["needs_reply"] = True
+                job["open_questions"] = [dispatch_info["message"]]
+            else:
+                job["status"] = "completed"
+                job["needs_reply"] = False
+                job["open_questions"] = []
+                job["stage"] = (
+                    f"Printing on {dispatch_info.get('printer_name')}"
+                    if dispatch_info.get("print_started")
+                    else f"Uploaded to {dispatch_info.get('printer_name')}"
+                )
+        except Exception as exc:
+            job["status"] = "waiting_input"
+            job["needs_reply"] = True
+            job["message"] = f"Printer dispatch failed: {exc}"
+            job["open_questions"] = [job["message"]]
+        return {"ok": True, "job_id": job_id, "status": job["status"], "message_sent": msg, "outputs": job["outputs"]}
+    return {"ok": True, "job_id": job_id, "status": job["status"], "message_sent": msg}
 
 
 @app.get("/jobs/{job_id}/artifacts/{name}")

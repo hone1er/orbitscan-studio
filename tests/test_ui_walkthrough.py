@@ -1472,6 +1472,13 @@ const scan = best("metrology", "calibrated_part_mm.stl"), cleaned = best("cad_cl
   // The button shown after a failed CAD job has no picker, so it prints the best version
   assert.deepStrictEqual(await print({ id: "btnCadFailedPrint" }), { slicer: "auto" });
   assert.strictEqual(downloads.at(-1), art("print_ready_cad_mm.stl"));
+
+  // Programmatic calls from handleCadNextAction (no DOM event, or version hint) must never throw
+  reply = { ok: true, status: 200, json: async () => ({ launched: true, slicer: "Bambu Studio" }) };
+  await printCurrentModel();
+  assert.deepStrictEqual(sent.at(-1)[1], { slicer: "auto" });
+  await printCurrentModel({ version: "cad" });
+  assert.deepStrictEqual(sent.at(-1)[1], { slicer: "auto", version: "cad" });
 })().catch((err) => { console.error(err); process.exit(1); });
 """)
 

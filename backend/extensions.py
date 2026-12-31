@@ -23,16 +23,19 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import urllib.parse
 from typing import Any, Dict, List, Optional, Union
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 import httpx
 
+from backend import extensions_advisor
+from backend.http_client import build_hardened_async_client, read_bounded_json, validate_outbound_url
 from backend.part_models import model_dimensions, pick_part_model
-from backend.security import ensure_within_dir, validate_outbound_url
+from backend.security import ensure_within_dir
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SCANS_DIR = ROOT_DIR / "scans"
@@ -42,6 +45,27 @@ MAX_EXTENSIONS = 16
 MAX_REF_PHOTOS = 4
 MAX_STL_EMBED_BYTES = 80 * 1024 * 1024
 MAX_PIPELINE_ARTIFACTS_BYTES = 80 * 1024 * 1024
+MAX_CATALOG_BYTES = 1 * 1024 * 1024
+
+DEFAULT_REMOTE_REGISTRY_URL = (
+    "https://raw.githubusercontent.com/hone1er/orbitscan-extensions-registry/main/catalog.json"
+)
+DEFAULT_REGISTRY_REPO_URL = "https://github.com/hone1er/orbitscan-extensions-registry"
+TRUST_TIER_OFFICIAL = "official"
+TRUST_TIER_VERIFIED_COMMUNITY = "verified_community"
+TRUST_TIER_CUSTOM_UNVERIFIED = "custom_unverified"
+ALLOWED_EXTENSION_CAPABILITIES = frozenset({
+    "can_control_printer",
+    "uses_ai_agent",
+    "runs_local_slicer",
+    "requires_network",
+    "modifies_files",
+    "controls_rig",
+    "publishes_storefront",
+})
+_RESERVED_EXTENSION_IDS = frozenset({"store", "internal"})
+_CATALOG_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
+_PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
 SAFE_ARTIFACT_CONTENT_TYPES = frozenset({
     "model/stl",
     "application/octet-stream",
@@ -216,10 +240,40 @@ def _registry_path() -> Path:
     return SCANS_DIR / "_extensions_registry.json"
 
 
+def _catalog_cache_path() -> Path:
+    return SCANS_DIR / "_extensions_catalog_cache.json"
+
+
+def _sanitize_capabilities(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        cap = str(item or "").strip().lower()
+        if cap in ALLOWED_EXTENSION_CAPABILITIES and cap not in seen:
+            seen.add(cap)
+            out.append(cap)
+    return out
+
+
+def _resolve_remote_registry_url() -> Optional[str]:
+    raw = os.environ.get("ORBITSCAN_EXTENSION_REGISTRY_URL", "").strip()
+    if raw.lower() in ("off", "disabled", "none", "0"):
+        return None
+    target = raw or DEFAULT_REMOTE_REGISTRY_URL
+    valid = validate_outbound_url(target, allow_loopback=False, require_https=True)
+    return valid
+
+
 def _load_registry() -> Dict[str, Any]:
     path = _registry_path()
-    default: Dict[str, Any] = {"disabled_bundled": [], "custom_extensions": []}
-    if not path.is_file():
+    default: Dict[str, Any] = {
+        "disabled_bundled": [],
+        "custom_extensions": [],
+        "remote_registry_enabled": False,
+    }
+    if not path.is_file() or path.is_symlink():
         return default
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -235,7 +289,11 @@ def _load_registry() -> Dict[str, Any]:
             for item in (data.get("custom_extensions") or [])
             if isinstance(item, dict) and item.get("id") and item.get("url")
         ]
-        return {"disabled_bundled": list(dict.fromkeys(disabled)), "custom_extensions": custom}
+        return {
+            "disabled_bundled": list(dict.fromkeys(disabled)),
+            "custom_extensions": custom,
+            "remote_registry_enabled": bool(data.get("remote_registry_enabled", False)),
+        }
     except Exception:
         return default
 
@@ -252,17 +310,268 @@ def _save_registry(reg: Dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _load_store_catalog() -> Dict[str, Any]:
-    cat_path = EXTENSIONS_DIR / "catalog.json"
-    if not cat_path.is_file():
-        return {"schema_version": 1, "catalog_name": "OrbitScan Extension Store", "extensions": []}
+def _validate_catalog_entry(raw: Any, *, bundled_ids: set[str]) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    eid = str(raw.get("id") or "").strip().lower()
+    if not eid or eid in _RESERVED_EXTENSION_IDS or not _CATALOG_ID_RE.match(eid):
+        return None
+    raw_tier = str(raw.get("tier") or "community").strip().lower()
+    if raw_tier not in ("official", "community"):
+        return None
+    is_bundled = eid in bundled_ids
+
+    default_url_raw = str(raw.get("default_url") or raw.get("url") or "").strip().rstrip("/")
+    valid_default_url: Optional[str] = None
+    if default_url_raw:
+        try:
+            valid_default_url = validate_outbound_url(default_url_raw, allow_loopback=True).rstrip("/")
+        except ValueError:
+            return None
+    elif not is_bundled:
+        return None
+
+    repo_url_raw = str(raw.get("repo_url") or "").strip()
+    valid_repo_url: Optional[str] = None
+    if repo_url_raw:
+        try:
+            valid_repo_url = validate_outbound_url(repo_url_raw, allow_loopback=False, require_https=True)
+        except ValueError:
+            return None
+        if not is_bundled and "docs/EXTENSIONS.md" in valid_repo_url:
+            return None
+    elif not is_bundled:
+        return None
+
+    caps = _sanitize_capabilities(raw.get("capabilities"))
+    tags = [str(t).strip()[:32] for t in (raw.get("tags") or []) if str(t).strip()][:10]
+    trust_tier = TRUST_TIER_OFFICIAL if raw_tier == "official" else TRUST_TIER_VERIFIED_COMMUNITY
+    return {
+        "id": eid,
+        "name": str(raw.get("name") or eid).strip()[:100],
+        "version": str(raw.get("version") or "1.0.0").strip()[:32],
+        "tier": raw_tier,
+        "trust_tier": trust_tier,
+        "verified": True,
+        "bundled": is_bundled,
+        "author": str(raw.get("author") or ("OrbitScan Studio" if raw_tier == "official" else "OrbitScan Community")).strip()[:80],
+        "license": str(raw.get("license") or "AGPL-3.0-or-later").strip()[:48],
+        "category": str(raw.get("category") or "general").strip()[:32],
+        "icon": str(raw.get("icon") or "🔌").strip()[:8],
+        "default_url": valid_default_url,
+        "description": str(raw.get("description") or "").strip()[:500],
+        "tags": tags,
+        "capabilities": caps,
+        "pinned_ref": str(raw.get("pinned_ref") or "main").strip()[:64],
+        "min_studio_version": str(raw.get("min_studio_version") or "0.3.0").strip()[:32],
+        "repo_url": valid_repo_url,
+        "launch_cmd": str(raw.get("launch_cmd") or "").strip()[:240] or None,
+    }
+
+
+def _load_remote_catalog_cache() -> Optional[Dict[str, Any]]:
+    path = _catalog_cache_path()
+    if not path.is_file() or path.is_symlink():
+        return None
     try:
-        data = json.loads(cat_path.read_text(encoding="utf-8"))
+        if path.stat().st_size > MAX_CATALOG_BYTES + 65536:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("extensions"), list):
             return data
     except Exception:
+        return None
+    return None
+
+
+def _write_remote_catalog_cache(data: Dict[str, Any]) -> None:
+    SCANS_DIR.mkdir(parents=True, exist_ok=True)
+    path = _catalog_cache_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
         pass
-    return {"schema_version": 1, "catalog_name": "OrbitScan Extension Store", "extensions": []}
+    tmp.replace(path)
+
+
+def _load_store_catalog() -> Dict[str, Any]:
+    cat_path = EXTENSIONS_DIR / "catalog.json"
+    baseline: Dict[str, Any] = {
+        "schema_version": 2,
+        "catalog_name": "OrbitScan Official Extension Store",
+        "registry_repo": DEFAULT_REGISTRY_REPO_URL,
+        "submit_url": f"{DEFAULT_REGISTRY_REPO_URL}#submitting-an-extension",
+        "extensions": [],
+    }
+    if cat_path.is_file() and not cat_path.is_symlink():
+        try:
+            data = json.loads(cat_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("extensions"), list):
+                baseline = data
+        except Exception:
+            pass
+
+    reg = _load_registry()
+    remote_enabled = bool(reg.get("remote_registry_enabled", False))
+    try:
+        remote_url = _resolve_remote_registry_url()
+    except ValueError:
+        remote_url = None
+    registry_meta: Dict[str, Any] = {
+        "source": "bundled",
+        "remote_enabled": remote_enabled,
+        "remote_url": remote_url,
+        "registry_repo": str(baseline.get("registry_repo") or DEFAULT_REGISTRY_REPO_URL),
+        "synced_at": None,
+    }
+
+    if not remote_enabled:
+        return {**baseline, "_registry_meta": registry_meta}
+
+    cached = _load_remote_catalog_cache()
+    if cached is None:
+        return {**baseline, "_registry_meta": registry_meta}
+
+    bundled_ids = {str(m.get("id") or "").strip().lower() for m in _load_local_manifests()}
+    merged_by_id: Dict[str, Dict[str, Any]] = {}
+    order: List[str] = []
+    for raw_b in baseline.get("extensions") or []:
+        if isinstance(raw_b, dict) and raw_b.get("id"):
+            eid = str(raw_b["id"]).strip().lower()
+            merged_by_id[eid] = raw_b
+            order.append(eid)
+
+    remote_applied = 0
+    for raw_r in cached.get("extensions") or []:
+        validated = _validate_catalog_entry(raw_r, bundled_ids=bundled_ids)
+        if validated is None:
+            continue
+        eid = validated["id"]
+        if eid in bundled_ids:
+            # Preserve local bundled manifests/URLs; allow remote catalog to enrich tags/capabilities only.
+            continue
+        if eid not in merged_by_id:
+            order.append(eid)
+        merged_by_id[eid] = validated
+        remote_applied += 1
+
+    if remote_applied > 0:
+        registry_meta["source"] = "remote_cached"
+        registry_meta["synced_at"] = cached.get("synced_at") or cached.get("checked_at")
+        if isinstance(cached.get("registry_repo"), str) and cached["registry_repo"].startswith("https://"):
+            registry_meta["registry_repo"] = cached["registry_repo"]
+
+    return {
+        **baseline,
+        "submit_url": str(cached.get("submit_url") or baseline.get("submit_url") or f"{DEFAULT_REGISTRY_REPO_URL}#submitting-an-extension"),
+        "extensions": [merged_by_id[eid] for eid in order if eid in merged_by_id],
+        "_registry_meta": registry_meta,
+    }
+
+
+async def sync_remote_store_catalog() -> Dict[str, Any]:
+    """Fetch, validate, and cache the curated remote Extension Store catalog (HTTPS-only, bounded)."""
+    try:
+        target_url = _resolve_remote_registry_url()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid ORBITSCAN_EXTENSION_REGISTRY_URL: {exc}") from exc
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Remote Extension Store registry is disabled by environment configuration.")
+
+    cached = _load_remote_catalog_cache()
+    headers: Dict[str, str] = {"Accept": "application/json"}
+    if cached and isinstance(cached.get("etag"), str) and cached["etag"].strip() and cached.get("url") == target_url:
+        headers["If-None-Match"] = cached["etag"].strip()
+
+    try:
+        async with build_hardened_async_client(connect_timeout=4.0, read_timeout=10.0) as client:
+            async with client.stream("GET", target_url, headers=headers) as resp:
+                if resp.status_code == 304 and cached is not None:
+                    now_iso = datetime.now().isoformat(timespec="seconds")
+                    cached["checked_at"] = now_iso
+                    _write_remote_catalog_cache(cached)
+                    reg = _load_registry()
+                    reg["remote_registry_enabled"] = True
+                    _save_registry(reg)
+                    return {
+                        "ok": True,
+                        "not_modified": True,
+                        "synced_at": cached.get("synced_at") or now_iso,
+                        "entry_count": len(cached.get("extensions") or []),
+                        "store": await build_store_catalog_payload(),
+                    }
+                if resp.status_code != 200:
+                    raise HTTPException(
+                        status_code=502,
+                        detail=f"Remote registry returned HTTP {resp.status_code}.",
+                    )
+                payload = await read_bounded_json(resp, max_bytes=MAX_CATALOG_BYTES)
+                etag = (resp.headers.get("etag") or "").strip() or None
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to sync remote extension registry: {exc}") from exc
+
+    if not isinstance(payload, dict) or not isinstance(payload.get("extensions"), list):
+        raise HTTPException(status_code=502, detail="Remote registry JSON must contain an 'extensions' list.")
+    schema_ver = payload.get("schema_version")
+    if schema_ver not in (1, 2):
+        raise HTTPException(status_code=502, detail=f"Unsupported remote registry schema_version: {schema_ver!r}")
+
+    bundled_ids = {str(m.get("id") or "").strip().lower() for m in _load_local_manifests()}
+    valid_entries: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for raw_entry in payload["extensions"]:
+        validated = _validate_catalog_entry(raw_entry, bundled_ids=bundled_ids)
+        if validated is None or validated["id"] in seen_ids:
+            continue
+        seen_ids.add(validated["id"])
+        valid_entries.append(validated)
+
+    if not valid_entries:
+        raise HTTPException(status_code=502, detail="Remote registry contained zero valid extension entries.")
+
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    cache_doc: Dict[str, Any] = {
+        "schema_version": int(schema_ver),
+        "url": target_url,
+        "etag": etag,
+        "synced_at": now_iso,
+        "checked_at": now_iso,
+        "catalog_name": str(payload.get("catalog_name") or "OrbitScan Official Extension Store")[:100],
+        "registry_repo": str(payload.get("registry_repo") or DEFAULT_REGISTRY_REPO_URL)[:200],
+        "submit_url": str(payload.get("submit_url") or f"{DEFAULT_REGISTRY_REPO_URL}#submitting-an-extension")[:240],
+        "extensions": valid_entries,
+    }
+    _write_remote_catalog_cache(cache_doc)
+
+    reg = _load_registry()
+    reg["remote_registry_enabled"] = True
+    _save_registry(reg)
+    return {
+        "ok": True,
+        "not_modified": False,
+        "synced_at": now_iso,
+        "entry_count": len(valid_entries),
+        "store": await build_store_catalog_payload(),
+    }
+
+
+async def update_store_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Update Extension Store registry settings (e.g. opt-in remote registry sync)."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Store settings payload must be a JSON object.")
+    reg = _load_registry()
+    if "remote_registry_enabled" in payload:
+        reg["remote_registry_enabled"] = bool(payload["remote_registry_enabled"])
+    _save_registry(reg)
+    return {
+        "ok": True,
+        "remote_registry_enabled": bool(reg["remote_registry_enabled"]),
+        "store": await build_store_catalog_payload(),
+    }
 
 
 def _load_local_manifests() -> List[Dict[str, Any]]:
@@ -308,6 +617,7 @@ def _normalize_manifest(raw: Dict[str, Any], *, url: Optional[str], connected: b
         "inputs": inputs,
         "outputs": outputs,
         "events": events,
+        "capabilities": _sanitize_capabilities(raw.get("capabilities")),
     }
 
 
@@ -455,18 +765,35 @@ async def build_store_catalog_payload() -> Dict[str, Any]:
             or (custom_rec.get("url") if custom_rec else None)
             or raw.get("default_url")
         )
+        raw_tier = "official" if is_bundled else str(raw.get("tier") or "community").strip().lower()
+        if raw_tier not in ("official", "community"):
+            raw_tier = "community"
+        trust_tier = (
+            TRUST_TIER_OFFICIAL
+            if raw_tier == "official"
+            else TRUST_TIER_VERIFIED_COMMUNITY
+        )
+        caps = _sanitize_capabilities(
+            list(raw.get("capabilities") or [])
+            + list((active_rec or {}).get("capabilities") or [])
+        )
         items.append({
             "id": eid,
             "name": str(raw.get("name") or eid),
             "version": str((active_rec or raw).get("version") or "1.0.0"),
-            "tier": "official" if is_bundled else str(raw.get("tier") or "community"),
+            "tier": raw_tier,
+            "trust_tier": trust_tier,
+            "verified": True,
             "bundled": is_bundled,
-            "author": str(raw.get("author") or "OrbitScan Community"),
+            "author": str(raw.get("author") or ("OrbitScan Studio" if raw_tier == "official" else "OrbitScan Community")),
             "license": str(raw.get("license") or "AGPL-3.0-or-later"),
             "category": str(raw.get("category") or "general"),
             "icon": str(raw.get("icon") or "🔌"),
             "description": str(raw.get("description") or ""),
             "tags": list(raw.get("tags") or []),
+            "capabilities": caps,
+            "pinned_ref": str(raw.get("pinned_ref") or "main"),
+            "min_studio_version": str(raw.get("min_studio_version") or "0.3.0"),
             "url": eff_url,
             "default_url": raw.get("default_url"),
             "repo_url": raw.get("repo_url"),
@@ -474,7 +801,7 @@ async def build_store_catalog_payload() -> Dict[str, Any]:
             "installed": installed,
             "connected": connected,
             "removable": bool(active_rec.get("removable", True)) if active_rec else True,
-            "source": (active_rec.get("source") if active_rec else ("official" if is_bundled else "community")),
+            "source": (active_rec.get("source") if active_rec else ("official" if raw_tier == "official" else "community")),
         })
 
     # Include any user-added custom HTTP extensions not listed in catalog.json
@@ -482,11 +809,17 @@ async def build_store_catalog_payload() -> Dict[str, Any]:
         if cid in seen:
             continue
         active_rec = active_by_id.get(cid)
+        caps = _sanitize_capabilities(
+            list(c.get("capabilities") or [])
+            + list((active_rec or {}).get("capabilities") or [])
+        )
         items.append({
             "id": cid,
             "name": str((active_rec or c).get("name") or cid),
             "version": str((active_rec or c).get("version") or "1.0.0"),
             "tier": "custom",
+            "trust_tier": TRUST_TIER_CUSTOM_UNVERIFIED,
+            "verified": False,
             "bundled": False,
             "author": "Custom Endpoint",
             "license": "External",
@@ -494,6 +827,9 @@ async def build_store_catalog_payload() -> Dict[str, Any]:
             "icon": str((active_rec or c).get("icon") or "🔌"),
             "description": str((active_rec or c).get("description") or f"Custom extension connected at {c.get('url')}"),
             "tags": ["custom", "http"],
+            "capabilities": caps,
+            "pinned_ref": None,
+            "min_studio_version": None,
             "url": c.get("url"),
             "default_url": c.get("url"),
             "repo_url": c.get("repo_url"),
@@ -505,8 +841,16 @@ async def build_store_catalog_payload() -> Dict[str, Any]:
         })
 
     return {
-        "catalog_name": catalog.get("catalog_name", "OrbitScan Studio Extension Store"),
+        "schema_version": int(catalog.get("schema_version") or 2),
+        "catalog_name": catalog.get("catalog_name", "OrbitScan Official Extension Store"),
         "submit_url": catalog.get("submit_url"),
+        "registry": catalog.get("_registry_meta") or {
+            "source": "bundled",
+            "remote_enabled": bool(reg.get("remote_registry_enabled", False)),
+            "remote_url": DEFAULT_REMOTE_REGISTRY_URL,
+            "registry_repo": DEFAULT_REGISTRY_REPO_URL,
+            "synced_at": None,
+        },
         "extensions": items,
         "installed_count": sum(1 for x in items if x["installed"]),
         "connected_count": sum(1 for x in items if x["connected"]),
@@ -565,8 +909,8 @@ async def install_store_extension(payload: Dict[str, Any]) -> Dict[str, Any]:
         port_slug = f"_{parsed.port}" if parsed.port else ""
         ext_id = f"custom_{host_slug}{port_slug}".lower()
 
-    if ext_id == "store":
-        raise HTTPException(status_code=400, detail="Extension id 'store' is reserved.")
+    if ext_id in _RESERVED_EXTENSION_IDS:
+        raise HTTPException(status_code=400, detail=f"Extension id '{ext_id}' is reserved.")
 
     if ext_id in bundled_ids:
         reg["disabled_bundled"] = [x for x in reg["disabled_bundled"] if x != ext_id]
@@ -584,6 +928,24 @@ async def install_store_extension(payload: Dict[str, Any]) -> Dict[str, Any]:
     if len(existing) >= MAX_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"Maximum {MAX_EXTENSIONS} custom extensions reached.")
 
+    if cat_rec is not None:
+        cat_tier = "official" if str(cat_rec.get("tier") or "").strip().lower() == "official" else "community"
+        cat_trust = TRUST_TIER_OFFICIAL if cat_tier == "official" else TRUST_TIER_VERIFIED_COMMUNITY
+        verified = True
+        unverified_warning = None
+    else:
+        cat_tier = "custom"
+        cat_trust = TRUST_TIER_CUSTOM_UNVERIFIED
+        verified = False
+        unverified_warning = (
+            "Sideloaded custom extension is not in the curated OrbitScan registry; "
+            "only connect endpoints you trust."
+        )
+
+    merged_caps = _sanitize_capabilities(
+        list((cat_rec or {}).get("capabilities") or [])
+        + list((probed or {}).get("capabilities") or [])
+    )
     new_rec = {
         "id": ext_id,
         "url": valid_url,
@@ -596,22 +958,31 @@ async def install_store_extension(payload: Dict[str, Any]) -> Dict[str, Any]:
         ),
         "icon": str((probed or cat_rec or {}).get("icon") or "🔌"),
         "category": str((probed or cat_rec or {}).get("category") or "custom"),
-        "tier": "community" if cat_rec else "custom",
+        "tier": cat_tier,
+        "trust_tier": cat_trust,
+        "verified": verified,
+        "capabilities": merged_caps,
         "repo_url": (cat_rec or {}).get("repo_url"),
         "added_at": datetime.now().isoformat(timespec="seconds"),
     }
     existing.append(new_rec)
     reg["custom_extensions"] = existing
     _save_registry(reg)
-    return {
+    res_body: Dict[str, Any] = {
         "ok": True,
         "action": "installed_custom",
         "id": ext_id,
         "url": valid_url,
+        "tier": cat_tier,
+        "trust_tier": cat_trust,
+        "verified": verified,
         "connected": bool(probed),
         "store": await build_store_catalog_payload(),
         "extensions": await discover_extensions(),
     }
+    if unverified_warning:
+        res_body["unverified_warning"] = unverified_warning
+    return res_body
 
 
 async def remove_store_extension(ext_id: str) -> Dict[str, Any]:
@@ -893,6 +1264,23 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
     if payload.get("dimensions_mm") is not None and outbound.get("dimensions_mm") is None:
         outbound["dimensions_mm"] = payload.get("dimensions_mm")
 
+    # Studio-hosted AI Advisor Proxy: mint scoped loopback-only token (never leak raw API keys)
+    raw_agent_mode = str(fields.get("agent_mode") or "").strip().lower()
+    if not raw_agent_mode and fields.get("use_agent") is True:
+        raw_agent_mode = "inherit_studio"
+    if (
+        raw_agent_mode in ("inherit_studio", "custom_override")
+        and extensions_advisor.is_loopback_url(str(ext["url"]))
+    ):
+        grant = extensions_advisor.mint_advisor_token(
+            ext_id=ext["id"],
+            agent_mode=raw_agent_mode,
+            provider_override=str(fields.get("ai_provider") or "").strip(),
+            model_override=str(fields.get("ai_model") or "").strip(),
+        )
+        if grant is not None:
+            outbound["studio_advisor"] = grant
+
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(f"{ext['url']}/run", json=outbound)
@@ -1042,7 +1430,10 @@ async def reply_extension_job(
 
 @router.get("")
 async def api_list_extensions() -> Dict[str, Any]:
-    return {"extensions": await discover_extensions()}
+    return {
+        "extensions": await discover_extensions(),
+        "studio_agent": extensions_advisor.get_studio_agent_summary(),
+    }
 
 
 @router.get("/store")
@@ -1053,6 +1444,34 @@ async def api_extension_store_catalog() -> Dict[str, Any]:
 @router.post("/store/install")
 async def api_extension_store_install(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     return await install_store_extension(payload)
+
+
+@router.post("/store/sync")
+async def api_extension_store_sync() -> Dict[str, Any]:
+    return await sync_remote_store_catalog()
+
+
+@router.post("/store/settings")
+async def api_extension_store_settings(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+    return await update_store_settings(payload)
+
+
+@router.post("/internal/agent-advise")
+async def api_extension_internal_agent_advise(
+    request: Request,
+    payload: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost") or any(
+        h in request.headers for h in _PROXY_HEADERS
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Extension advisor proxy accepts direct loopback requests only.",
+        )
+    tok = request.headers.get(extensions_advisor.ADVISOR_TOKEN_HEADER) or ""
+    grant = extensions_advisor.consume_advisor_token(tok)
+    return await extensions_advisor.run_extension_advisor_prompt(grant, payload)
 
 
 @router.delete("/store/{ext_id}")

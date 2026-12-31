@@ -84,3 +84,25 @@ def test_refuses_no_model_symlinks_and_other_devices(scans: Path, local: TestCli
     if not cad_agent.get_api_token():
         with TestClient(server.app, client=("192.168.1.20", 50000)) as phone:
             assert _open(phone).status_code == 403
+
+
+def test_authenticated_remote_client_downloads_instead_of_launching(
+    scans: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _box(_project(scans, metrology=SCAN) / "calibrated_part_mm.stl")
+    launched: list[str] = []
+    monkeypatch.setattr(server, "launch_3mf_in_slicer", lambda p, slicer_id="auto": launched.append(str(p)) or {"launched": True})
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "test-slicer-tok")
+    monkeypatch.setattr(cad_agent, "get_api_token", lambda: "test-slicer-tok")
+    with TestClient(server.app, client=("192.168.1.20", 50000)) as remote:
+        res = remote.post(
+            f"/api/sessions/{SID}/open-in-slicer",
+            json={"slicer": "auto"},
+            headers={"Authorization": "Bearer test-slicer-tok"},
+        )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["launched"] is False
+    assert body["reason"] == "remote_client"
+    assert body["stl_url"] == f"/api/sessions/{SID}/artifacts/calibrated_part_mm.stl"
+    assert launched == []

@@ -41,12 +41,14 @@ Start all 6 bundled local extensions in one command (they bind strictly to `127.
 | 5 | **[Bambu Studio & Slicer Connector](../extensions/bambu_studio/)** (`bambu-studio`) | `8520` | `slicer` | Stages calibrated STLs, upstream nested `.3mf` plates, or AutoRig plates and launches allowlisted local **Bambu Studio**, **OrcaSlicer**, or **PrusaSlicer** with filament/wall/infill settings and optional env-only Bambu LAN-Mode config. |
 | 6 | **[Minimal Webhook Reference](../extensions/webhook_example/)** (`webhook-example`) | `8510` | `automation` | Minimal FastAPI reference extension demonstrating the full OrbitScan Extension Contract, artifact forwarding, and webhook/archival logging. |
 | 7 | **[Shopify Print-to-Store Pipeline](https://github.com/hone1er/orbitscan-shopify-extension)** *(Separate OSS Repo)* | `8560` | `commerce` | Standalone **and** OrbitScan Studio plugin (`AGPL-3.0-or-later`) for turning calibrated scans and quotes into sliced print files and staged Shopify listings (`ORBITSCAN_EXTENSION_URLS=http://127.0.0.1:8560`). |
+| 8 | **[Print Prep, Orientation & Simulation](https://github.com/hone1er/orbitscan-print-prep)** *(Separate OSS Repo)* | `8565` | `slicer` | Standalone **and** OrbitScan Studio plugin (`AGPL-3.0-or-later`) that orients parts to protect visible cosmetic faces from supports, stabilizes tall parts against wobble, tunes walls/infill/supports/brim, optionally consults an AI workflow advisor, and simulates layer-by-layer printability before handing off to `bambu-studio`. |
 
 ### Built-In Manufacturing Pipeline Templates (1-Click in Studio UI)
 
-1. **🔍 DFM Audit → 💰 Cost Quote → 🖨️ Bambu Slicer:** Audits printability, feeds `supports_recommended` + DFM summary into cost/margin estimation, and opens the verified mesh in Bambu Studio with the quote attached to `PRINT_NOTES.txt`.
-2. **🔍 DFM Audit → 🏭 Batch Nesting (`.3mf`) → 🖨️ Bambu Slicer:** Audits printability, packs a multi-copy production `.3mf` plate + serialized `JOB_TRAVELER.txt`, and automatically promotes `batch_plate_01.3mf` directly into Bambu Studio.
-3. **🔍 CNC DFM → 🛠️ CNC Stock & 2D DXF Prep → 💰 CNC Cost Quote:** Audits 3-axis undercuts, generates raw billet sizing + `profile_2d.dxf` + `blueprint_2d.svg` + `CAM_SETUP_SHEET.txt`, and calculates CNC volume price breaks.
+1. **🧭 CAD Delivery → Print Prep & Simulation → 🖨️ Bambu Auto-Print (`on_cad_complete`):** Automatically orients the delivered CAD mesh, simulates stability/wobble/supports, and maps tuned settings + oriented `.3mf`/`.stl` into `bambu-studio` (`upload_and_print`, pausing cleanly on `FAIL` or unconfirmed bed clear).
+2. **🔍 DFM Audit → 💰 Cost Quote → 🖨️ Bambu Slicer:** Audits printability, feeds `supports_recommended` + DFM summary into cost/margin estimation, and opens the verified mesh in Bambu Studio with the quote attached to `PRINT_NOTES.txt`.
+3. **🔍 DFM Audit → 🏭 Batch Nesting (`.3mf`) → 🖨️ Bambu Slicer:** Audits printability, packs a multi-copy production `.3mf` plate + serialized `JOB_TRAVELER.txt`, and automatically promotes `batch_plate_01.3mf` directly into Bambu Studio.
+4. **🔍 CNC DFM → 🛠️ CNC Stock & 2D DXF Prep → 💰 CNC Cost Quote:** Audits 3-axis undercuts, generates raw billet sizing + `profile_2d.dxf` + `blueprint_2d.svg` + `CAM_SETUP_SHEET.txt`, and calculates CNC volume price breaks.
 
 ---
 
@@ -56,10 +58,13 @@ OrbitScan Studio exposes these generic routes (mounted by [`backend/extensions.p
 
 | Method & Path | Purpose |
 |---|---|
-| `GET /api/extensions` | Lists all configured/discovered extensions with live connection status, UI `fields`, `inputs`, `outputs`, and `events` |
-| `GET /api/extensions/store` | Lists the official and community extensions, and whether each is added and online |
-| `POST /api/extensions/store/install` | Adds an extension from the store or from a custom URL |
+| `GET /api/extensions` | Lists all configured/discovered extensions with live connection status, UI `fields`, `inputs`, `outputs`, `events`, `capabilities`, and secret-free `studio_agent` summary |
+| `GET /api/extensions/store` | Lists the Official, Verified Community, and Custom sideloaded extensions, trust tiers, capability badges, and registry sync status |
+| `POST /api/extensions/store/install` | Adds an extension from the curated store or sideloads a custom HTTP URL (`tier: "custom"`, `trust_tier: "custom_unverified"`) |
+| `POST /api/extensions/store/sync` | Fetches, schema-validates, and caches the curated remote registry (`catalog.json`, HTTPS-only, ETag-aware) |
+| `POST /api/extensions/store/settings` | Toggles opt-in `remote_registry_enabled` (offline-safe bundled baseline stays active when disabled) |
 | `DELETE /api/extensions/store/{ext_id}` | Removes an added extension |
+| `POST /api/extensions/internal/agent-advise` | Loopback-only, short-lived-token (`X-OrbitScan-Advisor-Token`) AI Advisor Proxy letting extensions reuse Studio's active agent without exposing API keys |
 | `POST /api/extensions/{ext_id}/run` | Sends the selected session's calibrated STL + metadata + form `fields` (plus optional `upstream`/`artifacts_in`) to the extension |
 | `GET /api/extensions/{ext_id}/jobs` | Lists jobs tracked by the extension |
 | `GET /api/extensions/{ext_id}/jobs/{job_id}` | Fetches detailed job status, logs, open questions, structured `outputs`, and artifact proxy URLs |
@@ -194,6 +199,23 @@ Accepts `{"message": "..."}` and forwards the operator's answer to an interactiv
 Streams the requested output file (e.g. `.3mf`, `.gcode`, `.step`, `.png`). OrbitScan validates filenames strictly before proxying downloads.
 
 ---
+
+## Curated Extension Store Registry, Trust Tiers & Sideloading
+
+- **Offline-first baseline:** `extensions/catalog.json` (`schema_version: 2`) ships bundled with OrbitScan Studio so the Store always works offline.
+- **Curated remote registry:** [`hone1er/orbitscan-extensions-registry`](https://github.com/hone1er/orbitscan-extensions-registry) holds the PR-reviewed `catalog.json` validated by CI (`scripts/validate_catalog.py` + `schema/catalog.schema.json`). Users can opt in via **Allow Official Remote Registry** + **Sync Official Registry** in the Extension Store (or override with HTTPS-only `ORBITSCAN_EXTENSION_REGISTRY_URL`; set to `off` to disable).
+- **Trust tiers:**
+  - **Official (`trust_tier: "official"`):** Bundled or first-party OrbitScan-maintained extensions (e.g., `bambu-studio`, `dfm-inspector`, `print-prep`).
+  - **Verified Community (`trust_tier: "verified_community"`):** Third-party repositories accepted through PR review and CI schema/capability checks (e.g., `shopify-pipeline`).
+  - **Custom · Unverified (`trust_tier: "custom_unverified"`):** Any user-sideloaded HTTP URL added through the Store modal or `ORBITSCAN_EXTENSION_URLS` — always permitted without store approval.
+- **Declared capabilities:** `can_control_printer`, `uses_ai_agent`, `runs_local_slicer`, `requires_network`, `modifies_files`, `controls_rig`, `publishes_storefront`.
+
+## Studio-Hosted AI Advisor Proxy (`agent_mode`)
+
+Extensions can offer an `agent_mode` selector (`inherit_studio`, `custom_override`, `deterministic_only`) plus optional `ai_provider` / `ai_model` fields.
+
+- When a run targets a **loopback** extension (`127.0.0.1` / `localhost` / `::1`) with `agent_mode` set to `inherit_studio` or `custom_override` (or legacy `use_agent: true`), Studio mints a short-lived, 3-call token (`X-OrbitScan-Advisor-Token`) and attaches `studio_advisor: {endpoint, token, agent_mode, effective_provider, effective_model, expires_in_s}` to `POST /run`.
+- Third-party extensions **never receive raw API keys**. They POST `{"prompt": "...", "system_prompt": "..."}` to `POST /api/extensions/internal/agent-advise` directly over loopback. Local CLI harnesses (`claude_code`, `opencode`, `t3_code`) still enforce Studio's default-OFF local execution consent gate.
 
 ## Security Guidelines for Extensions
 

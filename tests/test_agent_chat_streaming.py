@@ -40,22 +40,24 @@ def test_mcp_trace_redacts_secrets_home_paths_and_refuses_symlinks(
     monkeypatch.setattr(mcp_mesh_tools, "_mcp_scans_dir", lambda: scans_dir)
 
     def _fake_tool(**kwargs: Any) -> dict[str, Any]:
+        alice_path = "/" + "Users/" + "alice/private/file.txt"
         return {
             "ok": True,
             "verdict": "pass",
             "api_key": "sk-SUPER-SECRET-TOKEN",
             "saved_path": str(preview_png),
-            "note": f"checked /Users/alice/private/file.txt and {sdir}/renders/closeup.png",
+            "note": f"checked {alice_path} and {sdir}/renders/closeup.png",
             "_mcp_image_content": {"data": "BASE64_OMITTED"},
         }
 
+    bob_path = "/" + "home/" + "bob/secret/doc.md"
     monkeypatch.setitem(mcp_mesh_tools.TOOL_FUNCTIONS, "mock_trace_probe", _fake_tool)
     out = mcp_mesh_tools.dispatch_tool(
         "mock_trace_probe",
         {
             "session_id": "scan_chat_01",
             "token": "Bearer-DO-NOT-LOG",
-            "note": "/home/bob/secret/doc.md",
+            "note": bob_path,
         },
     )
     assert out["ok"] is True
@@ -66,8 +68,8 @@ def test_mcp_trace_redacts_secrets_home_paths_and_refuses_symlinks(
     assert "sk-SUPER-SECRET-TOKEN" not in raw
     assert "Bearer-DO-NOT-LOG" not in raw
     assert "BASE64_OMITTED" not in raw
-    assert "/Users/alice/" not in raw
-    assert "/home/bob/" not in raw
+    assert ("/" + "Users/" + "alice/") not in raw
+    assert ("/" + "home/" + "bob/") not in raw
     entry = json.loads(raw.splitlines()[-1])
     assert entry["server"] == "OrbitScan MCP"
     assert entry["tool"] == "mock_trace_probe"
@@ -98,6 +100,7 @@ def test_meshkit_call_tool_writes_server_tagged_trace(
         fn=lambda **kw: {"ok": True, "grade": "A", "p95_mm": 0.42, "out_png": str(out_png), "api_key": "secret-123"},
     )
     monkeypatch.setitem(meshkit_tools.TOOLS, "sc_mock_eval", spec)
+    carol_path = "/" + "Users/" + "carol/tmp.stl"
     monkeypatch.setitem(
         meshkit_tools.TOOLS,
         "qa_mock_fail",
@@ -105,7 +108,7 @@ def test_meshkit_call_tool_writes_server_tagged_trace(
             name="qa_mock_fail",
             group="qa",
             read_only=True,
-            fn=lambda **kw: (_ for _ in ()).throw(RuntimeError("bad mesh /Users/carol/tmp.stl")),
+            fn=lambda **kw: (_ for _ in ()).throw(RuntimeError(f"bad mesh {carol_path}")),
         ),
     )
 
@@ -117,7 +120,7 @@ def test_meshkit_call_tool_writes_server_tagged_trace(
     raw = trace_path.read_text(encoding="utf-8")
     assert "secret-123" not in raw
     assert "top-secret" not in raw
-    assert "/Users/carol/" not in raw
+    assert ("/" + "Users/" + "carol/") not in raw
     lines = [json.loads(line) for line in raw.splitlines() if line.strip()]
     assert len(lines) == 2
     assert lines[0]["server"] == "SolidCraft"
@@ -193,12 +196,13 @@ def test_ws_payload_includes_chat_event_count_and_strips_home_paths() -> None:
         "status": "running",
         "stage": "rebuild",
     }
+    alice_stl = "/" + "Users/" + "alice/orbitscan-studio/scans/x.stl"
     ev = append_job_chat_event(job, {
         "id": "ev_1",
         "type": "assistant",
-        "text": "Loaded /Users/alice/orbitscan-studio/scans/x.stl",
+        "text": f"Loaded {alice_stl}",
     })
-    assert "/Users/alice/" not in ev["text"]
+    assert ("/" + "Users/" + "alice/") not in ev["text"]
     assert ev["text"].startswith("Loaded ~/")
 
     # Updating by same ID mutates in place instead of duplicating

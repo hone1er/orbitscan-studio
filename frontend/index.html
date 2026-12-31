@@ -5494,6 +5494,7 @@
             </div>
           </div>
           <div class="row-auto" style="gap:7px;">
+            <button type="button" id="btnPipeTplPrintPrepBambu" class="sm ghost">🧭 Print Prep → 🖨️ Bambu Auto-Print</button>
             <button type="button" id="btnPipeTplDfmQuoteBambu" class="sm ghost">🔍 DFM → 💰 Quote → 🖨️ Slicer</button>
             <button type="button" id="btnPipeTplDfmBatchBambu" class="sm ghost">🔍 DFM → 🏭 Batch .3mf → 🖨️ Slicer</button>
             <button type="button" id="btnPipeTplDfmCncQuote" class="sm ghost">🔍 DFM → 🛠️ CNC DXF → 💰 Quote</button>
@@ -6546,25 +6547,36 @@
           <span id="extStoreSummaryBadge" class="badge b-a">Loading catalog…</span>
         </div>
         <div class="row-auto" style="gap:6px;">
-          <a id="extStoreSubmitLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Build a Plugin ↗</a>
+          <a id="extStoreSubmitLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-extensions-registry#submitting-an-extension" target="_blank" rel="noopener noreferrer">Submit to Registry ↗</a>
           <button type="button" id="btnRefreshExtStore" class="sm ghost">↻ Refresh</button>
           <button type="button" id="btnCloseExtStore" class="sm ghost">✕ Close</button>
         </div>
       </div>
       <div class="alerts-body" style="gap:13px;overflow-y:auto;">
+        <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.16);">
+          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+            <span id="extStoreRegistryStatus" class="badge b-muted">Catalog: Bundled (offline-safe)</span>
+            <label class="check-pill" style="font-size:11.5px;padding:3px 9px;">
+              <input type="checkbox" id="extStoreRemoteEnabled" />
+              <span>Allow Official Remote Registry</span>
+            </label>
+          </div>
+          <button type="button" id="btnSyncExtRegistry" class="sm ghost">☁ Sync Official Registry</button>
+        </div>
         <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;">
           <input id="extStoreSearch" type="search" placeholder="Search extensions by name, category, or tag (e.g. bambu, cnc, dfm, storefront)…" aria-label="Search Extension Store" style="flex:1;min-width:220px;" />
           <div class="row-auto" id="extStoreFilters" style="gap:5px;flex-wrap:wrap;">
             <button type="button" class="sm primary" data-store-filter="all">All</button>
             <button type="button" class="sm ghost" data-store-filter="official">★ Official</button>
-            <button type="button" class="sm ghost" data-store-filter="community">🌐 Community</button>
+            <button type="button" class="sm ghost" data-store-filter="community">✓ Community</button>
+            <button type="button" class="sm ghost" data-store-filter="custom">🔌 Custom</button>
             <button type="button" class="sm ghost" data-store-filter="installed">✓ Installed</button>
           </div>
         </div>
         <div id="extStoreGrid" class="ext-store-grid"></div>
         <div class="ext-store-custom-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div style="font-weight:800;font-size:13px;color:var(--text);">🔌 Connect Any Custom HTTP Extension</div>
+            <div style="font-weight:800;font-size:13px;color:var(--text);">🔌 Sideload Any Custom HTTP Extension (Unverified)</div>
             <span style="font-size:11.5px;color:var(--muted);">Probes <code>/manifest.json</code> · SSRF-protected · Saved locally</span>
           </div>
           <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
