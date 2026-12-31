@@ -11208,10 +11208,10 @@ import {
       const srcLabel = ev.source === "simulated" ? "Simulated Rig Button" : "Physical Lazy Susan Button";
       if (ev.action === "abort_scan") {
         playButtonChime(true);
-        showToast(`${srcLabel}: Long-Press Abort`, "Stopping scan and homing turntable & arm safely.", "warn", 5000);
+        showToast(`${srcLabel}: Long-Press Abort`, "Stopping the scan. The table and the arm stay where they are.", "warn", 5000);
         stopMotorizedAutoScan();
       } else if (ev.action === "start_scan") {
-        const starting = ev.scan_plan && !isManualArmMode()
+        const starting = ev.scan_plan && !isManualArmMode() && !lastRigSnapshot?.is_simulated
           ? `Taking ${ev.photos} photos, as set on the rig.`
           : "Launching automated 360° multi-angle scan…";
         if (ev.source === "simulated" && !fromDirectClick && document.hidden) {

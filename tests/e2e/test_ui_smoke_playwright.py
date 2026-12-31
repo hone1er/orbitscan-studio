@@ -948,9 +948,12 @@ def test_choose_the_screen_of_the_rig(live_server: Dict[str, Any], browser: Any,
 def test_a_scan_started_at_the_rig_takes_as_many_photos_as_set_there(
     live_server: Dict[str, Any], browser: Any, pretend_rig: Dict[str, Any]
 ) -> None:
-    """The Studio page and the phone page use the number from the menu of the rig, or their own when it has none."""
+    """The Studio page and the phone page use the number from the menu of the rig, or their own when it has none.
+
+    It does not count for a rehearsal without a phone, nor when the arm is moved by hand.
+    """
     _create_project_api(live_server["base_url"], "Knob Bracket")
-    assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["connected"] is True
+    assert _post(live_server, "/api/rig/connect", {"url": "mock://simulator"})["connected"] is True
     studio_ctx, studio, _console_errors, studio_errors, _blocked = _open_offline_context(browser)
     phone_ctx, phone, _console_errors, phone_errors, _blocked = _open_offline_context(browser)
     started: List[Dict[str, Any]] = []
@@ -959,17 +962,18 @@ def test_a_scan_started_at_the_rig_takes_as_many_photos_as_set_there(
         started.append(json.loads(route.request.post_data))
         route.fulfill(status=409, content_type="application/json", body='{"detail": "Only a test"}')
 
-    def _press(**photos: int) -> List[Any]:
+    def _press(pages: List[Any], photos: int = 0) -> List[Any]:
+        """What each page starts, and whether it says that the number of photos comes from the rig."""
         started.clear()
-        _post(live_server, "/api/rig/button-trigger", {"action": "start_scan", **photos})
-        for number in photos.values():
-            said = f"() => document.body.textContent.includes('Taking {number} photos, as set on the rig.')"
-            studio.wait_for_function(said, timeout=3000)
-            phone.wait_for_function(said, timeout=3000)
+        said = [False] * len(pages)
+        _post(live_server, "/api/rig/button-trigger", {"action": "start_scan", **({"photos": photos} if photos else {})})
         deadline = time.monotonic() + 10
-        while len(started) < 2 and time.monotonic() < deadline:  # The phone counts down first
-            phone.wait_for_timeout(50)
-        return [(s["manual_arm"], s["elevation_angles"], s["shots_per_ring"]) for s in started]
+        while len(started) < len(pages) and time.monotonic() < deadline:  # The phone counts down first
+            pages[-1].wait_for_timeout(50)
+            text = f"Taking {photos} photos, as set on the rig."
+            said = [before or text in page.text_content("body") for before, page in zip(said, pages, strict=True)]
+        scans = [(s["manual_arm"], s.get("elevation_angles"), s["shots_per_ring"]) for s in started]
+        return [(*scan, told) for scan, told in zip(scans, said, strict=True)]
 
     try:
         for page in (studio, phone):
@@ -978,6 +982,10 @@ def test_a_scan_started_at_the_rig_takes_as_many_photos_as_set_there(
         project_is_open = "() => document.getElementById('navProjectName')?.textContent.includes('Knob Bracket')"
         studio.wait_for_function(project_is_open, timeout=10000)
         studio.wait_for_function("() => document.getElementById('connSseBadge')?.textContent.includes('Live')")
+        assert _press([studio], photos=180) == [(False, [20, 48], 6, False)]
+        assert started[0]["dry_run"] is True
+
+        assert _post(live_server, "/api/rig/connect", {"url": pretend_rig["url"]})["connected"] is True
         phone.add_init_script(
             """navigator.mediaDevices.getUserMedia = async () => {
                 const canvas = Object.assign(document.createElement('canvas'), {width: 640, height: 480});
@@ -989,8 +997,13 @@ def test_a_scan_started_at_the_rig_takes_as_many_photos_as_set_there(
         phone.locator("#btnStart").click()
         phone.wait_for_function("() => cameraStarted && ws?.readyState === WebSocket.OPEN", timeout=10000)
 
-        assert _press(photos=36) == 2 * [(False, [18, 50], 18)]
-        assert _press() == 2 * [(False, [15, 30, 46, 62], 18)]
+        both = [studio, phone]
+        assert _press(both, photos=36) == 2 * [(False, [18, 50], 18, True)]
+        assert _press(both) == 2 * [(False, [15, 30, 46, 62], 18, False)]
+        by_hand = "() => document.querySelector('[id$=ArmModeGroup] button[data-mode=manual]').click()"
+        for page in both:
+            page.evaluate(by_hand)
+        assert _press(both, photos=72) == 2 * [(True, None, 18, False)]
         assert studio_errors + phone_errors == []
     finally:
         _post(live_server, "/api/rig/disconnect")

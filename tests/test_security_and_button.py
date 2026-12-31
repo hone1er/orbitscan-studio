@@ -316,7 +316,7 @@ def test_the_rig_says_how_many_photos_to_take(monkeypatch: pytest.MonkeyPatch) -
             assert event["photos"] == photos == len(plan["elevation_angles"]) * plan["shots_per_ring"]
 
         # Anything else leaves it to Studio
-        for photos in (0, 50, -36, "36", True, 36.5, None, [36]):
+        for photos in (0, 50, -36, "36", True, 36.0, 36.5, None, [36]):
             assert "scan_plan" not in pressed(photos)
 
     # Whoever changes the plan of one scan does not change the next one

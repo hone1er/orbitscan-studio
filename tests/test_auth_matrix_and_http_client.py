@@ -79,6 +79,52 @@ def test_every_registered_api_route_has_explicit_auth_matrix_entry() -> None:
     assert auth_matrix.policy_tier_for_request("/api/nonexistent/future-route", "POST") == auth_matrix.TIER_MASTER
 
 
+def test_who_may_choose_the_screen_of_the_rig_and_when(isolated_auth_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = []
+
+    class _Rig:
+        is_closed = False
+
+        async def get(self, url: str, **_kw: Any) -> httpx.Response:
+            return httpx.Response(200, json={"screen": "auto", "screens": []}, request=httpx.Request("GET", url))
+
+        async def post(self, url: str, json: Any = None, **_kw: Any) -> httpx.Response:
+            sent.append(json)
+            return httpx.Response(200, json={}, request=httpx.Request("POST", url))
+
+    rig = server.RigController()
+    rig.connected, rig.url, rig._client = True, "http://orbitscan-rig.local", _Rig()  # type: ignore[assignment]
+    rig._apply_remote_status({"display": {"detected": True, "type": "ender3-v2", "screen": "auto"}})
+    monkeypatch.setattr(server.hub, "rig", rig)
+    owner = "master-secret-token-p1-matrix"
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
+    _device_id, phone = _pair_device(client, owner)
+    client.cookies.clear()
+
+    for headers in ({}, {"X-OrbitScan-Token": "wrong"}):
+        assert client.get("/api/rig/screens", headers=headers).status_code == 401
+        assert client.post("/api/rig/screens", headers=headers, json={"screen": "off"}).status_code == 401
+    assert sent == []
+
+    for token in (owner, phone):
+        headers = {"X-OrbitScan-Token": token}
+        assert client.get("/api/rig/screens", headers=headers).json() == {"screen": "auto", "screens": []}
+        assert client.post("/api/rig/screens", headers=headers, json={"privacy_mode": False}).status_code == 200
+    assert sent == 2 * [{"privacy_mode": False}]
+
+    def _refused(change: Any) -> int:
+        return client.post("/api/rig/screens", headers=headers, json=change).status_code
+
+    for wrong in ({}, {"privacy_mode": 1}, {"screen": 7}, {"screen": ["off"]}, {"screen": "../config"}, {"screen": "x" * 40}):
+        assert _refused(wrong) == 400, wrong
+    rig.busy = True
+    assert _refused({"screen": "off"}) == 409
+    rig.busy = False
+    monkeypatch.setattr(server.hub, "active_autoscan_session", lambda: "a_scan")
+    assert _refused({"screen": "off"}) == 409
+    assert len(sent) == 2
+
+
 # ---------------------------------------------------------------------------
 # 2. Per-device allow_cad_exec (default OFF) + PATCH capabilities endpoint
 # ---------------------------------------------------------------------------

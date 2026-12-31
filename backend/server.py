@@ -4108,6 +4108,8 @@ _SCAN_RECIPES: Dict[str, Dict[str, Any]] = {
 
 def _scan_plan_for_photos(photos: Any) -> Optional[Dict[str, Any]]:
     """The recipe with this many photos. The menu of the rig only knows them by that number."""
+    if type(photos) is not int:
+        return None
     for recipe in _SCAN_RECIPES.values():
         if photos == len(recipe["elevation_angles"]) * recipe["shots_per_ring"]:
             return {**recipe, "elevation_angles": list(recipe["elevation_angles"])}
@@ -7482,8 +7484,8 @@ async def rig_set_screen(payload: Optional[Dict] = Body(default=None)) -> Dict:
     screen, privacy_mode = payload.get("screen"), payload.get("privacy_mode")
     if not isinstance(screen, (str, type(None))) or not isinstance(privacy_mode, (bool, type(None))):
         raise HTTPException(status_code=400, detail="'screen' must be a string and 'privacy_mode' true or false.")
-    if hub.active_autoscan_session():
-        raise HTTPException(status_code=409, detail="Wait until the scan is finished, then change the screen.")
+    if hub.active_autoscan_session() or hub.rig.busy:  # Saving it would disturb the motors
+        raise HTTPException(status_code=409, detail="Wait until the rig is done, then change the screen.")
     st = await _rig_screen_call(hub.rig.set_screen(screen=screen, privacy_mode=privacy_mode))
     for sid in list(hub.clients.keys()):
         await hub.broadcast(sid, {"type": "rig_updated", "rig": st})
