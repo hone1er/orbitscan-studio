@@ -108,8 +108,8 @@ def play(displays: Path, scenario: str) -> tuple[bool, str]:
     return rig.returncode == 0, said
 
 
-SCENARIOS = ("privacy", "small display", "page", "choice", "small motor", "home", "menu", "settings", "presses", "motors", "take over", "stop",
-             "servo", "menu limits", "code", "anything")
+SCENARIOS = ("privacy", "small display", "page", "choice", "small motor", "home", "menu", "settings", "presses", "motors", "take over",
+             "homing", "stop", "servo", "menu limits", "code", "anything")
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)

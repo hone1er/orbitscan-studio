@@ -493,6 +493,8 @@ void startElevationHoming() {
     startArmMove(ARM_PARK_DEG);
     return;
   }
+  // Already looking for the switch. Starting again would also start the 60 degrees again, and the switch may be broken.
+  if (g_interlock.homePhase != orbitscan::HOME_IDLE) return;
   prepareForMotion("Homing Arm...", "Seeking 15 deg");
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
   g_interlock.elevProbeActive = false;
