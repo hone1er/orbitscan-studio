@@ -42,6 +42,7 @@
 | **Screws** (the frame, platter and arm use printed pins, no glue) | 4× M3×20 socket head (shroud `13` and plate `01b`), 2× M3×10 flat head + nut (28BYJ-48), 4× M4×12 socket head (gearbox to `04b`; **longer screws hit the bottom of the holes**), 4× M4×20 + nut (collar `14`), 2× M2×16 (microswitch, no nuts), 1× M4×30 + nut and 1× M4×12 set screw + nut (arm `05a`), 4× M4×20 + nut (pod arm `07b` and pod `07`), 4× M3×8 (lid `12`). Optional light ring `11`: 4× M4×60 + washer + nut. Optional, for a stiffer arm: steel M4 bolts in place of the printed pins at the arm laps, crossbar laps, arm tips and tower feet (list in the manual XL guide, "Optional bolts for a stiffer frame"). | Same, but 4× M3×16 flat head (NEMA 17 through `01b` and `01c`) in place of the 2× M3×10 + nut | about $5 |
 | **Total** | **~$74** without filament | **~$85** without filament | |
 | **+ Optional 1602A I²C Status LCD** | **QAPASS `1602A` `16×2` LCD w/ `PCF8574A` (`0x3F`) or `PCF8574` (`0x27`) I²C backpack** + **4-ch `BSS138` 3.3V↔5V bi-directional I²C level shifter** *(REQUIRED: backpack `4.7 kΩ` pull-ups go to `5V VCC`!)* | Same (auto-detected at boot on `GPIO 4` SDA / `GPIO 5` SCL; zero I²C overhead if absent) | +$5.50 |
+| **+ Optional Color Screen with a Knob** | Not possible: the `ULN2003` uses its pins | Screen of a **Creality Ender 3 V2** with its cable + 5× `1 kΩ` ¼W resistors ([wiring](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob)) | +$40, or $0 from an old printer |
 
 ---
 
@@ -118,6 +119,7 @@ Filament: 2920 g for the manual kit, 3332 g for the motorized kit. To rebuild th
 | **Physical Start Scan Button** | `GPIO 27` | Ø12 mm momentary push button → `GND` (`INPUT_PULLUP`; short `<1.2 s` start, long `≥1.5 s` abort, hold `≥2 s` at boot = SoftAP setup) |
 | **4-LED Photometric Ring (Opt.)** | `GPIO 16, 17, 19, 21` | Via 4× 2N2222A / logic MOSFET drivers (defaults `0x00` OFF at boot) |
 | **1602A `16×2` I²C LCD (Opt.)** | **`GPIO 4` (`SDA`) / `GPIO 5` (`SCL`)** | `PCF8574A` (`0x3F`) / `PCF8574` (`0x27`) auto-detected at boot; `VCC → +5.0V_LOGIC` (`MP1584EN`). **MUST use a `BSS138` 3.3V↔5V level shifter** (`LV=3V3, HV=5V`) because backpack `4.7 kΩ` (`472`) pull-ups tie to `5V VCC`! `GPIO 5` boot default is HIGH (matches I²C idle). |
+| **Color Screen with a Knob (Opt.)** | `GPIO 33`, `32`, `27`, `4`, `5` | `DIN`, `DOUT`, `ENT`, `A`, `B`, each through `1 kΩ`. `A` and `B` take the place of the 1602A. [Wiring and menu](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob) |
 
 ### TMC2209 V1.3 / v1.2 `Vref` Calibration Procedure
 0. Connect the **`PDN_UART`** pin (marked `PDN` or `UART`; pins 4 & 5 are factory-bridged on BIGTREETECH **V1.3**) of TMC2209 #2 to **`3V3`**, next to `VIO`. Left open, the driver cuts current whenever the motor stops, and the arm can drop while a photo is taken.

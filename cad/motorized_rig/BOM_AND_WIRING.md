@@ -22,6 +22,7 @@ The standard motorized kit is 28 printed pieces. Every file fits a **220 × 220 
 | **Total** | **~$41** without filament | **~$57** without filament | |
 | **+ Optional Optics & Studio Prep Kit** | Cross-polarized ring light + 52 mm CPL ($28), 4-LED photometric kit ($4.50), matte black velvet + washable scan spray + cardstock + calipers + putty ($27) | Same | +$60 *(+$48 if you own calipers)* |
 | **+ Optional 1602A I²C Status LCD** | `1602A` `16×2` LCD w/ `PCF8574A` (`0x3F`) / `PCF8574` (`0x27`) backpack + **`BSS138` 3.3V↔5V I²C level shifter** (`GPIO 4` SDA / `GPIO 5` SCL; auto-detected at boot) | Same | +$5.50 |
+| **+ Optional Color Screen with a Knob** | Not possible: the `ULN2003` uses its pins | Screen of a **Creality Ender 3 V2** with its cable + 5× `1 kΩ` ¼W resistors ([wiring](../../docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob)) | +$40, or $0 from an old printer |
 | **Total with the optics kit** | **~$101** without filament | **~$117** without filament | |
 
 ## Brownout-Proof Power Rails & ESP32-WROOM-32 Wiring (FW v0.2.0)

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Color screen for the rig.** The rig can use the screen of a Creality Ender 3 V2 printer. It shows how the scan is going, and its knob opens a menu: start a scan, set the number of photos, move the table and the arm, and change settings. Wi-Fi details stay hidden until you press the knob twice. The screens live in their own repository, [orbitscan-screens](https://github.com/hone1er/orbitscan-screens), so that more of them can be added. See [Optional Color Screen with a Knob](docs/wiring/ASSEMBLY_AND_WIRING_GUIDE.md#optional-color-screen-with-a-knob).
+
+### Fixed
+- **The rig no longer drops off the network.** After a while some rigs stopped answering although their Wi-Fi was still connected.
+
+---
+
 ## [0.3.0] - 2026-12-29 — AI-First Active Vision, Agentic 4-Stage Studio UX & Hardened CAD Pipeline
 
 > **Hardware Status:** **AutoRig XL (450 mm motorized dual-stepper build, minus the optional 4-LED photometric stereo ring)** has now been **physically built and bench-tested** as an early prototype (v2 stability/keyway/direct-drive refinements in progress). **AutoRig Compact (202 mm)** and the optional **4-LED photometric stereo ring** remain **CAD & simulation-verified, not yet physically bench-tested**. See [`docs/BENCH_COMMISSIONING.md`](docs/BENCH_COMMISSIONING.md), [`docs/PHOTOMETRIC_4LED_GUIDE.md`](docs/PHOTOMETRIC_4LED_GUIDE.md), and [`firmware/esp32_orbitscan_rig/OTA_FLASHING.md`](firmware/esp32_orbitscan_rig/OTA_FLASHING.md) before applying motor power or flashing OTA.

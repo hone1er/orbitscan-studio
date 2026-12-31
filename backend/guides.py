@@ -171,7 +171,10 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Step-by-step ESP32-WROOM-32, TMC2209, buck converter, and bench bring-up wiring instructions.",
         rig_profile="all",
         hardware_wip_notice=MOTORIZED_WIP_NOTICE,
-        keywords="esp32 tmc2209 gpio 23 13 14 27 vref buck mp1584en kw11-3z microswitch multimeter star ground",
+        keywords=(
+            "esp32 tmc2209 gpio 23 13 14 27 vref buck mp1584en kw11-3z microswitch multimeter star ground "
+            "1602 lcd color screen display knob menu ender 3 v2"
+        ),
         interactive_slug="wiring-viewer",
     ),
     GuideEntry(
@@ -281,7 +284,7 @@ GUIDE_CATALOG: Tuple[GuideEntry, ...] = (
         summary="Complete GPIO pin assignment map for turntable, elevation stepper/servo, microswitch, LCD, and button.",
         rig_profile="all",
         hardware_wip_notice=MOTORIZED_WIP_NOTICE,
-        keywords="esp32 pinout gpio 13 14 18 21 22 23 25 26 27 32 33 i2c lcd microswitch button",
+        keywords="esp32 pinout gpio 4 5 13 14 18 21 22 23 25 26 27 32 33 i2c lcd color screen knob microswitch button",
         svg_key="visual_esp32_pinout_map.svg",
         png_key="visual_esp32_pinout_map.png",
         interactive_slug="wiring-viewer",

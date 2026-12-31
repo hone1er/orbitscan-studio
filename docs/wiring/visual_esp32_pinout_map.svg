@@ -119,7 +119,7 @@
 <text x="582" y="438.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">7</text>
 <rect x="518" y="424.5" width="48" height="21" rx="4" fill="#CA8A04" opacity="0.18"/>
 <text x="542" y="438.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#854D0E">IO32</text>
-<text x="510" y="438.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#854D0E">Compact Std ONLY: ULN2003 IN4 (XL: unused)</text>
+<text x="510" y="438.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#854D0E">Opt. color screen DOUT via 1kΩ  (or ULN2003 IN4, Compact Std)</text>
 <circle cx="652" cy="473.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
 <circle cx="652" cy="473.5" r="2.2" fill="#0F172A"/>
 <text x="664" y="477.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO33</text>
@@ -129,7 +129,7 @@
 <text x="582" y="477.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">8</text>
 <rect x="518" y="463.0" width="48" height="21" rx="4" fill="#0284C7" opacity="0.18"/>
 <text x="542" y="477.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0369A1">IO33</text>
-<text x="510" y="477.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#0369A1">Compact Std ONLY: ULN2003 IN3 (XL: unused)</text>
+<text x="510" y="477.3" text-anchor="end" font-size="10.8" font-weight="800" fill="#0369A1">Opt. color screen DIN via 1kΩ  (or ULN2003 IN3, Compact Std)</text>
 <circle cx="652" cy="512.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
 <circle cx="652" cy="512.0" r="2.2" fill="#0F172A"/>
 <text x="664" y="515.8" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO25</text>
@@ -159,7 +159,7 @@
 <text x="582" y="592.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">11</text>
 <rect x="518" y="578.5" width="48" height="21" rx="4" fill="#0EA5B7" opacity="0.18"/>
 <text x="542" y="592.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#0E7490">IO27</text>
-<text x="510" y="592.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#0E7490">START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND)</text>
+<text x="510" y="592.8" text-anchor="end" font-size="10.8" font-weight="800" fill="#0E7490">START_BTN · SW1 Ø12mm Push Button (Pin 2 → GND), knob ENT via 1kΩ</text>
 <circle cx="652" cy="627.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
 <circle cx="652" cy="627.5" r="2.2" fill="#0F172A"/>
 <text x="664" y="631.3" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO14</text>
@@ -339,7 +339,7 @@
 <text x="1018" y="554.1" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">10</text>
 <rect x="1034" y="540.0" width="48" height="21" rx="4" fill="#0891B2" opacity="0.18"/>
 <text x="1058" y="554.3" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#155E75">IO5</text>
-<text x="1090" y="554.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#155E75">Opt. 1602 LCD SCL via BSS138 (boot HIGH ok; NO 5V!)</text>
+<text x="1090" y="554.3" text-anchor="start" font-size="10.8" font-weight="800" fill="#155E75">Opt. 1602 LCD SCL via BSS138 (NO 5V!)  or color screen knob B via 1kΩ</text>
 <circle cx="948" cy="589.0" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
 <circle cx="948" cy="589.0" r="2.2" fill="#0F172A"/>
 <text x="936" y="592.8" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#F8FAFC">IO17</text>
@@ -369,7 +369,7 @@
 <text x="1018" y="669.6" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FFFFFF">13</text>
 <rect x="1034" y="655.5" width="48" height="21" rx="4" fill="#0891B2" opacity="0.18"/>
 <text x="1058" y="669.8" text-anchor="middle" font-size="9.8" font-weight="900" font-family="ui-monospace, Menlo, monospace" fill="#155E75">IO4</text>
-<text x="1090" y="669.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#155E75">Opt. 1602 LCD SDA via BSS138 (0x3F/0x27 auto; NO 5V!)</text>
+<text x="1090" y="669.8" text-anchor="start" font-size="10.8" font-weight="800" fill="#155E75">Opt. 1602 LCD SDA via BSS138 (NO 5V!)  or color screen knob A via 1kΩ</text>
 <circle cx="948" cy="704.5" r="6.5" fill="#FACC15" stroke="#92400E" stroke-width="1.8"/>
 <circle cx="948" cy="704.5" r="2.2" fill="#0F172A"/>
 <text x="936" y="708.3" text-anchor="end" font-size="10.2" font-weight="800" font-family="ui-monospace, Menlo, monospace" fill="#94A3B8">IO0</text>
