@@ -53,7 +53,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "orbitscan-mesh"
 SERVER_VERSION = "0.3.0"
 MAX_MESH_BYTES = 200 * 1024 * 1024
-MAX_MESH_FACES = 5_000_000
+MAX_MESH_FACES = 10_000_000
 MAX_CONFIDENCE_JSON_BYTES = 16 * 1024 * 1024
 
 _SEMANTIC_REGIONS: Tuple[str, ...] = ("front", "back", "left", "right", "top", "bottom")

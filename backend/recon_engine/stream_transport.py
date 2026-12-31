@@ -214,6 +214,22 @@ def load_live_mesh_osmb(session_dir: Path) -> Optional[Tuple[LiveMeshMeta, bytes
         return None
 
 
+def clear_live_mesh_osmb(session_dir: Path) -> bool:
+    """Remove persisted live preview mesh artifacts safely, rejecting symlinks."""
+    gz_path, meta_path = _live_mesh_paths(session_dir)
+    _reject_symlink(gz_path, "live mesh binary")
+    _reject_symlink(meta_path, "live mesh metadata")
+    removed = False
+    for path in (gz_path, meta_path):
+        try:
+            if path.exists():
+                path.unlink(missing_ok=True)
+                removed = True
+        except OSError:
+            pass
+    return removed
+
+
 def build_live_mesh_response(meta: LiveMeshMeta, gz_bytes: bytes, request: Request) -> Response:
     """Build an HTTP response for `GET /api/sessions/{sid}/live-mesh` with ETag/304 & gzip."""
     quoted_etag = f'"{meta.etag}"'

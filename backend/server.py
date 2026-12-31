@@ -116,6 +116,7 @@ from backend.recon_engine import (
     ReconTimings,
     SweepBeaconListener,
     build_live_mesh_response,
+    clear_live_mesh_osmb,
     get_host_resources,
     get_recon_preset,
     list_recon_presets,
@@ -1115,14 +1116,17 @@ class HubState:
                                 "maximum": ([15.0, 27.0, 39.0, 51.0, 64.0], 36),
                             }
                             elev_angles, shots_per_ring = recipe_map.get(auto_pl["scan_recipe"], recipe_map["high"])
+                            btn_scan_payload: Dict[str, Any] = {
+                                "elevation_angles": elev_angles,
+                                "shots_per_ring": shots_per_ring,
+                                "auto_reconstruct": True,
+                                "detail": auto_pl["recon_detail"],
+                            }
+                            if auto_pl.get("recon_max_polys", 0) > 0:
+                                btn_scan_payload["max_polys"] = auto_pl["recon_max_polys"]
                             await start_auto_scan(
                                 target_sid,
-                                {
-                                    "elevation_angles": elev_angles,
-                                    "shots_per_ring": shots_per_ring,
-                                    "auto_reconstruct": True,
-                                    "detail": auto_pl["recon_detail"],
-                                },
+                                btn_scan_payload,
                             )
                             event["handled_by_server"] = True
                             event["handled_action"] = "start_scan"
@@ -3894,6 +3898,21 @@ async def list_sessions() -> List[Dict]:
 
 _AUTOPILOT_SCAN_RECIPES = ("fast", "high", "ultra", "maximum")
 _AUTOPILOT_RECON_DETAILS = ("preview", "reduced", "medium", "full")
+_MIN_POLY_BUDGET = 25_000
+_MAX_POLY_BUDGET = 10_000_000
+
+
+def _normalize_poly_budget(raw: Any) -> int:
+    """Normalize a polygon budget: 0 means Auto/preset default; positive ints clamp to 25K..10M."""
+    if isinstance(raw, bool) or raw is None or raw == "":
+        return 0
+    try:
+        iv = int(round(float(raw)))
+    except (TypeError, ValueError):
+        return 0
+    if iv <= 0:
+        return 0
+    return max(_MIN_POLY_BUDGET, min(_MAX_POLY_BUDGET, iv))
 
 
 def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
@@ -4001,6 +4020,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "scan_recipe": scan_recipe,
         "manual_shots_per_ring": manual_shots if manual_shots in _MANUAL_ARM_SHOTS else 18,
         "recon_detail": recon_detail,
+        "recon_max_polys": _normalize_poly_budget(raw.get("recon_max_polys")),
     }
 
 
@@ -5788,9 +5808,49 @@ def _unlink_paths_and_dirs(files_to_unlink: List[Path], dirs_to_rmtree: List[Pat
             pass
 
 
-async def _clear_session_frames_atomic(session_id: str) -> tuple[int, int, Dict]:
+def _unlink_pass1_scan_outputs(sdir: Path) -> None:
+    """Remove Pass 1 reconstruction/metrology output files and staging dirs safely inside `sdir`."""
+    if sdir.is_symlink():
+        return
+    try:
+        safe_sdir = ensure_within_dir(SCANS_DIR, sdir)
+    except ValueError:
+        return
+    out_raw = safe_sdir / "output"
+    if out_raw.is_dir() and not out_raw.is_symlink():
+        try:
+            safe_out = ensure_within_dir(safe_sdir, out_raw)
+        except ValueError:
+            safe_out = None
+        if safe_out is not None:
+            for child in list(safe_out.iterdir()):
+                if child.is_symlink():
+                    continue
+                try:
+                    safe_child = ensure_within_dir(safe_out, child)
+                    if safe_child.is_file():
+                        safe_child.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
+    for dirname in ("recon_raw", "recon_raw_pass2", "recon_input", "recon_input_blurbg"):
+        dp = safe_sdir / dirname
+        if dp.is_symlink() or not dp.is_dir():
+            continue
+        try:
+            safe_dp = ensure_within_dir(safe_sdir, dp)
+            shutil.rmtree(safe_dp, ignore_errors=True)
+        except (OSError, ValueError):
+            pass
+
+
+async def _clear_session_frames_atomic(
+    session_id: str,
+    *,
+    reset_scan_outputs: bool = False,
+) -> tuple[int, int, Dict]:
     """Atomically delete captured frames in the active scan pass under `session_lock`."""
     sdir = _session_dir(session_id)
+    hub.live_hull_manager.evict(session_id)
     files_to_unlink: List[Path] = []
     dirs_to_rmtree: List[Path] = []
     deleted_count = 0
@@ -5829,14 +5889,27 @@ async def _clear_session_frames_atomic(session_id: str) -> tuple[int, int, Dict]
             data.pop("flip_pass", None)
             data["active_scan_pass"] = 1
             data["coverage"] = compute_coverage_radar([])
+            if reset_scan_outputs:
+                data.pop("metrology", None)
+                data.pop("cad_cleanup", None)
+                data.pop("dual_pass_stitch", None)
+                data.pop("cad_view_alignment", None)
+                data.pop("autopilot_state", None)
+                data["reconstruction"] = None
+                data["has_model"] = False
+                hub.active_jobs.pop(session_id, None)
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
         _save_session(session_id, data)
 
     if files_to_unlink or dirs_to_rmtree:
         await asyncio.to_thread(_unlink_paths_and_dirs, files_to_unlink, dirs_to_rmtree)
+    await asyncio.to_thread(clear_live_mesh_osmb, sdir)
+    hub.live_hull_manager.evict(session_id)
     if active_pass == 2:
         await asyncio.to_thread(_unlink_pass2_artifacts, sdir / "output")
+    elif reset_scan_outputs:
+        await asyncio.to_thread(_unlink_pass1_scan_outputs, sdir)
     return deleted_count, remaining_count, data
 
 
@@ -5849,7 +5922,10 @@ async def clear_session_frames(session_id: str) -> Dict:
     if (hub.active_jobs.get(session_id) or {}).get("status") in ("queued", "running"):
         raise HTTPException(status_code=409, detail="Cancel the running 3D build before clearing frames.")
 
-    deleted_count, remaining_count, data = await _clear_session_frames_atomic(session_id)
+    deleted_count, remaining_count, data = await _clear_session_frames_atomic(
+        session_id,
+        reset_scan_outputs=True,
+    )
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return {"deleted": deleted_count, "remaining": remaining_count}
 
@@ -8846,6 +8922,7 @@ def _attach_autoscan_resume_context(state: Dict[str, Any]) -> None:
             "auto_reconstruct": bool(state.get("auto_reconstruct", True)),
             "dry_run": bool(state.get("dry_run", False)),
             "detail": str(state.get("detail") or "full"),
+            "max_polys": _normalize_poly_budget(state.get("max_polys")),
             "preset": state.get("preset"),
             "cpu_mode": state.get("cpu_mode"),
             "manual_arm": manual_arm,
@@ -9100,6 +9177,11 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     raw_preset = str(payload.get("preset") or "").strip()
     recon_preset = raw_preset if (raw_preset and get_recon_preset(raw_preset) is not None) else None
     recon_detail = str(payload.get("detail") or "full")
+    recon_max_polys = _normalize_poly_budget(
+        payload.get("max_polys")
+        if "max_polys" in payload
+        else (session_data_for_pass.get("auto_pipeline") or {}).get("recon_max_polys")
+    )
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
     raw_auto_torch = payload.get("auto_torch")
     default_auto_torch = bool(not dry_run and capture_profile == "standard_rear_1x")
@@ -9136,6 +9218,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "settle_ms": settle_ms,
             "upload_timeout_s": upload_timeout_s,
             "detail": recon_detail,
+            "max_polys": recon_max_polys,
             "preset": recon_preset,
             "cpu_mode": recon_cpu_mode,
             "elevation_angles": elevation_angles,
@@ -9195,6 +9278,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "settle_ms": settle_ms,
         "upload_timeout_s": upload_timeout_s,
         "detail": recon_detail,
+        "max_polys": recon_max_polys,
         "preset": recon_preset,
         "cpu_mode": recon_cpu_mode,
         "elevation_angles": elevation_angles,
@@ -9554,6 +9638,7 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     state["upload_timeout_s"] = upload_timeout_s
     state["auto_reconstruct"] = auto_reconstruct
     state["detail"] = recon_detail
+    state["max_polys"] = _normalize_poly_budget(ctx.get("max_polys"))
     state["preset"] = ctx.get("preset")
     state["cpu_mode"] = ctx.get("cpu_mode")
     state["dry_run"] = dry_run
@@ -9673,7 +9758,10 @@ async def discard_auto_scan(session_id: str) -> Dict:
             detail="Cancel the running 3D build before discarding captured frames.",
         )
 
-    deleted_count, remaining_count, data = await _clear_session_frames_atomic(session_id)
+    deleted_count, remaining_count, data = await _clear_session_frames_atomic(
+        session_id,
+        reset_scan_outputs=True,
+    )
     idle_state: Dict[str, Any] = {"status": "idle", "can_resume": False}
     hub.auto_scans[session_id] = idle_state
     hub.auto_scan_tasks.pop(session_id, None)
@@ -11312,6 +11400,11 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
     raw_preset = str(payload.get("preset") or "").strip()
     recon_preset = raw_preset if (raw_preset and get_recon_preset(raw_preset) is not None) else None
     recon_detail = str(payload.get("detail") or "full")
+    recon_max_polys = _normalize_poly_budget(
+        payload.get("max_polys")
+        if "max_polys" in payload
+        else (data.get("auto_pipeline") or {}).get("recon_max_polys")
+    )
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
 
     def _bounded(key: str, default: float, lo: float, hi: float, *, as_int: bool = False):
@@ -11351,6 +11444,7 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
         "max_retries": max_retries,
         "upload_timeout_s": upload_timeout_s,
         "detail": recon_detail,
+        "max_polys": recon_max_polys,
         "preset": recon_preset,
         "cpu_mode": recon_cpu_mode,
         "ring_index": 1,
@@ -11404,6 +11498,9 @@ def _build_autoscan_recon_payload(
     has_bounded_preset_dim = bool(preset_obj is not None and int(getattr(preset_obj, "max_image_dim", 0) or 0) > 0)
     if preset_obj is not None:
         out["preset"] = preset_obj.id
+    state_max_polys = _normalize_poly_budget(state.get("max_polys"))
+    if state_max_polys > 0:
+        out["max_polys"] = state_max_polys
     if eff_detail == "raw" and not has_bounded_preset_dim:
         host_res = get_host_resources()
         total_ram_mb = float(host_res.get("ram_total_mb") or 0.0)
@@ -11530,13 +11627,32 @@ async def _launch_reconstruction_job(
         detail = "full"
     else:
         detail = "full"
-    if detail not in ("preview", "reduced", "medium", "full", "raw"):
+    if detail not in ("preview", "reduced", "medium", "full", "raw", "custom"):
         detail = "full"
+    cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
+    explicit_max_polys = (
+        "max_polys" in payload
+        and payload.get("max_polys") is not None
+        and not isinstance(payload.get("max_polys"), bool)
+        and str(payload.get("max_polys")).strip() != ""
+    )
+    if explicit_max_polys:
+        max_polys = _normalize_poly_budget(payload.get("max_polys"))
+    else:
+        raw_preset_mp = preset_obj.max_polys if preset_obj is not None else 0
+        try:
+            max_polys = max(0, min(_MAX_POLY_BUDGET, int(raw_preset_mp or 0)))
+        except (TypeError, ValueError):
+            max_polys = 0
+    if explicit_max_polys and max_polys > 0 and detail != "raw" and engine_caps.custom_detail_supported:
+        detail = "custom"
+    if detail == "custom" and max_polys == 0:
+        max_polys = 500_000
     raw_sens = payload.get("sensitivity")
     if raw_sens in ("normal", "high"):
         sensitivity = str(raw_sens)
     else:
-        sensitivity = "high" if detail in ("full", "raw") else "normal"
+        sensitivity = "high" if detail in ("full", "raw", "custom") else "normal"
     raw_order_arg = payload.get("ordering")
     if raw_order_arg is not None and str(raw_order_arg).strip() != "":
         ordering = "unordered" if str(raw_order_arg).strip().lower() == "unordered" else "sequential"
@@ -11555,9 +11671,13 @@ async def _launch_reconstruction_job(
     explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None:
-        if background_blur_mask and detail == "full" and has_mat and is_rig_scan:
+        if background_blur_mask and detail in ("full", "custom") and has_mat and is_rig_scan:
             host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
-            raw_max_dim = 2400 if host_ram_gb <= 16.5 else 3024
+            wants_hi_dim = detail == "custom" and max_polys > 1_000_000
+            if host_ram_gb <= 16.5:
+                raw_max_dim = 3024 if wants_hi_dim else 2400
+            else:
+                raw_max_dim = 4032 if wants_hi_dim else 3024
         elif preset_obj is not None:
             raw_max_dim = preset_obj.max_image_dim
         elif not (raw_detail_arg is not None and str(raw_detail_arg).strip() != "") and has_mat and is_rig_scan:
@@ -11566,12 +11686,6 @@ async def _launch_reconstruction_job(
                 raw_max_dim = 2400 if host_ram_gb <= 16.5 else 3024
             else:
                 raw_max_dim = 4032
-    cad_fast = bool(payload.get("cad_fast", preset_obj.cad_fast if preset_obj is not None else False))
-    raw_max_polys = payload.get("max_polys", preset_obj.max_polys if preset_obj is not None else 0)
-    try:
-        max_polys = max(0, min(5_000_000, int(raw_max_polys or 0)))
-    except (TypeError, ValueError):
-        max_polys = 0
     export_usdz = bool(
         payload.get("export_usdz", os.environ.get("ORBITSCAN_EXPORT_USDZ", "").strip().lower() in ("1", "true", "yes"))
     )
@@ -12988,6 +13102,7 @@ async def _run_reconstruction_pipeline(
                     f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
                     f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}"
                     f"{', blur_bg=on' if use_blurbg_this_attempt else (', platter_mask=on' if use_precomp_this_attempt else (', vision_mask=on' if (cur_vision_mask and cur_masking) else ''))}"
+                    f"{f', max_polys={max_polys:,}' if (detail == 'custom' or cad_fast) else ''}"
                     f"{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
                 )
                 await push_job()
@@ -13583,6 +13698,10 @@ async def _run_reconstruction_pipeline(
                             "cpu_mode": cpu_mode,
                             "z_crop_mm": z_crop_mm,
                         }
+                        if max_polys > 0 and (detail == "custom" or cad_fast):
+                            nbv_rebuild_payload["max_polys"] = max_polys
+                        if cad_fast:
+                            nbv_rebuild_payload["cad_fast"] = True
                         if max_image_dim > 0:
                             nbv_rebuild_payload["max_image_dim"] = max_image_dim
                         await _launch_reconstruction_job(

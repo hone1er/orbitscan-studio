@@ -23,6 +23,7 @@ struct EngineOptions {
     var exportUsdz: Bool = false
     var maxImageDim: Int = 0
     var cadFast: Bool = false
+    var customDetail: Bool = false
     var maxPolys: Int = 350_000
     var checkpointDir: URL? = nil
     var exportPosesPath: URL? = nil
@@ -176,7 +177,7 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--engine realitykit|hypermesh] [--poses-json <rig_poses.json>] [--voxel-size-mm 0.25] [--live-mesh-out <preview.osmb>] [--detail preview|reduced|medium|full|raw] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--precomputed-masks-dir <dir>]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--engine realitykit|hypermesh] [--poses-json <rig_poses.json>] [--voxel-size-mm 0.25] [--live-mesh-out <preview.osmb>] [--detail preview|reduced|medium|full|raw|custom] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--precomputed-masks-dir <dir>]"
         ])
         return nil
     }
@@ -189,6 +190,7 @@ func parseArgs() -> EngineOptions? {
         return nil
     }
 
+    let customDetail = (detailStr == "custom")
     let detail: PhotogrammetrySession.Request.Detail
     switch detailStr {
     case "preview": detail = .preview
@@ -222,6 +224,7 @@ func parseArgs() -> EngineOptions? {
         exportUsdz: exportUsdz,
         maxImageDim: maxImageDim,
         cadFast: cadFast,
+        customDetail: customDetail,
         maxPolys: maxPolys,
         checkpointDir: checkpointDir,
         exportPosesPath: exportPosesURL,
@@ -461,19 +464,30 @@ struct OrbitScanEngineMain {
 
         var effectiveDetail: PhotogrammetrySession.Request.Detail = opts.detail
         var cadFastActive = false
+        var customDetailActive = false
 
-        if opts.cadFast {
+        if opts.cadFast || opts.customDetail {
             if #available(macOS 14.0, *) {
                 var spec = PhotogrammetrySession.Configuration.CustomDetailSpecification()
                 spec.maximumPolygonCount = UInt(opts.maxPolys)
-                spec.outputTextureMaps = []
+                // Keep diffuseColor albedo unless --cad-fast/--no-textures is set so Stage-2 ortho ArUco calibration still works,
+                // while skipping normal/roughness/AO/displacement maps to save RAM and time at high polygon budgets.
+                if opts.cadFast {
+                    spec.outputTextureMaps = []
+                } else {
+                    spec.outputTextureMaps = [.diffuseColor]
+                    if opts.maxPolys >= 1_000_000 {
+                        spec.maximumTextureDimension = .fourK
+                    }
+                }
                 config.customDetailSpecification = spec
                 effectiveDetail = .custom
-                cadFastActive = true
+                cadFastActive = opts.cadFast
+                customDetailActive = true
             } else {
                 emitJSON([
                     "event": "notice",
-                    "message": "--cad-fast requires macOS 14.0+; falling back to standard detail preset"
+                    "message": "Custom polygon budget requires macOS 14.0+; falling back to standard detail preset"
                 ])
             }
         }
@@ -546,6 +560,7 @@ struct OrbitScanEngineMain {
                     "mask_dilate": opts.maskDilateFrac,
                     "max_image_dim": opts.maxImageDim,
                     "cad_fast": cadFastActive,
+                    "custom_detail": customDetailActive,
                     "max_polys": opts.maxPolys,
                     "workers": workers,
                     "max_in_flight": recommendedMaxBuffered(workerCount: workers)
@@ -562,6 +577,7 @@ struct OrbitScanEngineMain {
                     "precomputed_masks": false,
                     "max_image_dim": opts.maxImageDim,
                     "cad_fast": cadFastActive,
+                    "custom_detail": customDetailActive,
                     "max_polys": opts.maxPolys
                 ])
                 session = try PhotogrammetrySession(input: opts.inputDir, configuration: config)

@@ -144,6 +144,11 @@ import {
 import { createPinManager } from "./pin_manager.js";
 import { createAgentChatPanel } from "./agent_chat_panel.js";
 import { createStudioShell } from "./studio_shell.js";
+import {
+  POLY_BUDGET_PRESETS,
+  normalizePolyBudget,
+  describePolyBudgetImpact,
+} from "./recon_poly_budget.js";
 
     let pinManagerRef = null;
     let agentChatRef = null;
@@ -218,6 +223,7 @@ import { createStudioShell } from "./studio_shell.js";
     let lastConnectedPhone = null;
     let lastLiveMeshSeq = 0;
     let lastLiveMeshSid = null; // sequence numbers start again in every project
+    let liveMeshGeneration = 0;
     let livePillStartedAtMs = 0;
     let activeScanPresetId = "cad_precision";
     const DEFAULT_SCAN_PRESETS = [
@@ -511,9 +517,11 @@ import { createStudioShell } from "./studio_shell.js";
         }
         const dims = metrology?.dimensions_mm;
         const dimTxt = dims ? `${dims.x} × ${dims.y} × ${dims.z} mm` : "Watertight STL ready";
+        const triCount = Number(metrology?.triangle_count ?? metrology?.triangles ?? metrology?.face_count ?? 0);
+        const triTxt = Number.isFinite(triCount) && triCount > 0 ? ` · ${triCount.toLocaleString()} tris` : "";
         const calTxt = metrology?.calibrated ? "Calibrated mm" : "Uncalibrated — 1-click rescale ready";
         const title = `STL Ready: ${partName}`;
-        const body = `${dimTxt} (${calTxt}). Inspect in 3D, download STL, or convert to CAD.`;
+        const body = `${dimTxt}${triTxt} (${calTxt}). Inspect in 3D, download STL, or convert to CAD.`;
         if (doneBanner) {
           document.getElementById("reconDoneTitle").textContent = `✓ ${title}`;
           document.getElementById("reconDoneBody").textContent = body;
@@ -1386,10 +1394,12 @@ import { createStudioShell } from "./studio_shell.js";
     const loadSTLIntoCadViewer = (url, force = false, key = null, opts = {}) => cadViewport.load(url, { force, key, ...opts });
 
     function clearStudioMesh() {
+      liveMeshGeneration += 1;
       scanViewport.clear();
       lastLiveMeshSeq = 0;
       hideViewerLivePill();
-      document.getElementById("viewerDimsHud").textContent = "Millimeter Scale (1:1)";
+      const hud = document.getElementById("viewerDimsHud");
+      if (hud) hud.textContent = "Millimeter Scale (1:1)";
     }
 
     function hideViewerLivePill() {
@@ -1633,6 +1643,7 @@ import { createStudioShell } from "./studio_shell.js";
         const hasOpt = Array.from(detailEl.options || []).some((o) => o.value === meta.detail);
         if (hasOpt) detailEl.value = meta.detail;
       }
+      renderReconPolyImpact();
       renderScanPresetBar();
     }
 
@@ -2730,12 +2741,13 @@ import { createStudioShell } from "./studio_shell.js";
           }
         }
         const openedAt = projectOpenCount;
+        const genAt = liveMeshGeneration;
         const targetSid = s.id;
         projectFetch(`/api/sessions/${encodeURIComponent(targetSid)}/live-mesh`)
           .then(async (res) => {
-            if (!res.ok || openedAt !== projectOpenCount || currentSession?.id !== targetSid) return;
+            if (!res.ok || openedAt !== projectOpenCount || genAt !== liveMeshGeneration || currentSession?.id !== targetSid) return;
             const buf = await res.arrayBuffer();
-            if (openedAt !== projectOpenCount || currentSession?.id !== targetSid) return;
+            if (openedAt !== projectOpenCount || genAt !== liveMeshGeneration || currentSession?.id !== targetSid) return;
             scanViewport.updateLiveMesh(buf, { stage: "hull" });
           })
           .catch(() => {});
@@ -2904,8 +2916,16 @@ import { createStudioShell } from "./studio_shell.js";
       }
 
       if (s.reconstruction) renderJob(s.reconstruction);
+      else if (reconJobState.status !== "idle") resetReconMonitor();
+      const reconRunning = ["queued", "running"].includes(String(s.reconstruction?.status || "").toLowerCase());
       if (s.metrology) {
         renderMetrology(s.metrology, s.id, switchedSession);
+        if (visibleFrames.length === 0 && !reconRunning) {
+          liveMeshGeneration += 1;
+          lastLiveMeshSeq = 0;
+          scanViewport.clearLiveMesh();
+          scanViewport.clearCameraFrustums();
+        }
       } else {
         lastMetrologyDims = null;
         document.getElementById("metrologyBox").style.display = "none";
@@ -2925,6 +2945,15 @@ import { createStudioShell } from "./studio_shell.js";
             lastMetrologyDims = scan.dims;
             checkPrinterFitForActivePart();
           }
+          if (visibleFrames.length === 0 && !reconRunning) {
+            liveMeshGeneration += 1;
+            lastLiveMeshSeq = 0;
+            scanViewport.clearLiveMesh();
+            scanViewport.clearCameraFrustums();
+          }
+        } else if (visibleFrames.length === 0 && !reconRunning) {
+          clearStudioMesh();
+          cadViewport.clearScanGhost?.();
         }
         syncCadViewportFromSession(s, switchedSession);
       }
@@ -3065,6 +3094,14 @@ import { createStudioShell } from "./studio_shell.js";
           if (recipeEl) recipeEl.value = savedRecipe;
           const shotsEl = document.getElementById("manualArmShotsSelect");
           if (shotsEl && [12, 18, 24, 36].includes(ap.manual_shots_per_ring)) shotsEl.value = String(ap.manual_shots_per_ring);
+          const savedMp = normalizePolyBudget(ap.recon_max_polys);
+          if (savedMp > 0 && typeof applyReconMaxPolysToUi === "function") {
+            applyReconMaxPolysToUi(savedMp);
+          } else if (typeof renderReconPolyImpact === "function") {
+            renderReconPolyImpact();
+          }
+        } else if (typeof renderReconPolyImpact === "function") {
+          renderReconPolyImpact();
         }
 
         if (s.surface_mode === "standard" || s.surface_mode === "smooth_plastic") {
@@ -3534,6 +3571,7 @@ import { createStudioShell } from "./studio_shell.js";
           quiet_until_final: Boolean(document.getElementById("chkAutopilotQuiet")?.checked),
           scan_recipe: patch.scan_recipe || document.getElementById("autoScanRecipe")?.value || "high",
           recon_detail: document.getElementById("reconDetail")?.value || "full",
+          recon_max_polys: getSelectedReconMaxPolys(),
           material: patch.material || document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
           manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
@@ -4917,6 +4955,7 @@ import { createStudioShell } from "./studio_shell.js";
           const seq = Number(msg.seq) || 0;
           if (currentSession?.id === targetSid && seq > lastLiveMeshSeq) {
             const opened = projectOpenCount;
+            const genAt = liveMeshGeneration;
             lastLiveMeshSeq = seq;
             updateViewerLivePill({
               stage: msg.stage || "hull",
@@ -4927,9 +4966,9 @@ import { createStudioShell } from "./studio_shell.js";
             });
             projectFetch(`/api/sessions/${encodeURIComponent(targetSid)}/live-mesh?seq=${encodeURIComponent(seq)}`)
               .then(async (res) => {
-                if (!res.ok || seq !== lastLiveMeshSeq) return;
+                if (!res.ok || seq !== lastLiveMeshSeq || genAt !== liveMeshGeneration) return;
                 const buf = await res.arrayBuffer();
-                if (seq !== lastLiveMeshSeq || opened !== projectOpenCount) return; // another project is open now
+                if (seq !== lastLiveMeshSeq || genAt !== liveMeshGeneration || opened !== projectOpenCount) return; // another project is open now or scan was discarded
                 scanViewport.updateLiveMesh(buf, { stage: msg.stage || "hull" });
               })
               .catch(() => {});
@@ -5457,6 +5496,7 @@ import { createStudioShell } from "./studio_shell.js";
         lastPhoneConnected || (currentSession.connected_devices && currentSession.connected_devices.length > 0)
       );
       const isSimDryRun = Boolean(lastRigSnapshot?.is_simulated && !hasPhoneConnected);
+      const cleanupMaxPolys = getSelectedReconMaxPolys();
       const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/auto-scan/cleanup`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5468,6 +5508,7 @@ import { createStudioShell } from "./studio_shell.js";
           auto_reconstruct: false,
           auto_connect_rig: true,
           detail: document.getElementById("reconDetail").value,
+          ...(cleanupMaxPolys > 0 ? { max_polys: cleanupMaxPolys } : {}),
           cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
           preset: activeScanPresetId,
         }),
@@ -5922,6 +5963,7 @@ import { createStudioShell } from "./studio_shell.js";
           && document.getElementById("chkContinuousSweep")?.checked
           && lastRigSnapshot?.sweep_supported === true
         );
+        const autoScanMaxPolys = getSelectedReconMaxPolys();
         const bodyPayload = manualMode
           ? {
               manual_arm: true,
@@ -5931,6 +5973,7 @@ import { createStudioShell } from "./studio_shell.js";
               auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
               auto_connect_rig: true,
               detail: document.getElementById("reconDetail").value,
+              ...(autoScanMaxPolys > 0 ? { max_polys: autoScanMaxPolys } : {}),
               cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
               preset: activeScanPresetId,
               capture_profile: activeCaptureProfile,
@@ -5947,6 +5990,7 @@ import { createStudioShell } from "./studio_shell.js";
               auto_reconstruct: isSimDryRun ? false : Boolean(document.getElementById("chkAutoRecon").checked),
               auto_connect_rig: true,
               detail: document.getElementById("reconDetail").value,
+              ...(autoScanMaxPolys > 0 ? { max_polys: autoScanMaxPolys } : {}),
               cpu_mode: document.getElementById("reconCpuMode")?.value || "balanced",
               preset: activeScanPresetId,
             };
@@ -6160,13 +6204,109 @@ import { createStudioShell } from "./studio_shell.js";
       });
     }
 
+    const RECON_POLY_PRESET_SET = new Set(POLY_BUDGET_PRESETS.map((p) => p.value));
+
+    function getSelectedReconMaxPolys() {
+      const sel = document.getElementById("reconPolyBudget");
+      if (!sel) return 0;
+      if (sel.value === "custom") {
+        const inp = document.getElementById("reconPolyBudgetCustom");
+        return normalizePolyBudget(inp?.value);
+      }
+      return normalizePolyBudget(sel.value);
+    }
+
+    function renderReconPolyImpact() {
+      const box = document.getElementById("reconPolyImpactBox");
+      if (!box) return;
+      const detail = document.getElementById("reconDetail")?.value || "full";
+      const maxPolys = getSelectedReconMaxPolys();
+      const ramMb = Number(systemNetInfo?.host_resources?.ram_total_mb || 0);
+      const hostRamGb = ramMb > 0 ? ramMb / 1024 : 16;
+      const photoCount = Array.isArray(currentSession?.frames) ? currentSession.frames.length : 0;
+      const info = describePolyBudgetImpact({ detail, maxPolys, hostRamGb, photoCount });
+
+      box.className = `recon-poly-impact tone-${info.tone}`;
+      const badgeCls = info.tone === "danger" ? "b-reject" : info.tone === "caution" ? "b-warn" : "b-info";
+      const head = el("div", { className: "recon-poly-impact-head" }, [
+        el("span", { className: `badge ${badgeCls}`, text: info.badge }),
+        el("span", { text: info.headline }),
+      ]);
+      const meta = el("div", {
+        className: "recon-poly-impact-meta",
+        text: `${info.speedNote} · ${info.resourceNote}`,
+      });
+      const foot = el("div", {
+        className: "recon-poly-impact-foot",
+        text: info.footnote,
+      });
+      box.replaceChildren(head, meta, foot);
+    }
+
+    function applyReconMaxPolysToUi(val, { persist = false } = {}) {
+      const sel = document.getElementById("reconPolyBudget");
+      const inp = document.getElementById("reconPolyBudgetCustom");
+      if (!sel) return;
+      const norm = normalizePolyBudget(val);
+      if (RECON_POLY_PRESET_SET.has(norm)) {
+        sel.value = String(norm);
+        if (inp) inp.hidden = true;
+      } else {
+        sel.value = "custom";
+        if (inp) {
+          inp.hidden = false;
+          inp.value = String(norm);
+        }
+      }
+      if (persist) {
+        try { localStorage.setItem("orbitscan_recon_max_polys", String(norm)); } catch (_) {}
+      }
+      renderReconPolyImpact();
+    }
+
+    (() => {
+      const sel = document.getElementById("reconPolyBudget");
+      const inp = document.getElementById("reconPolyBudgetCustom");
+      if (!sel) return;
+      try {
+        const saved = normalizePolyBudget(localStorage.getItem("orbitscan_recon_max_polys"));
+        applyReconMaxPolysToUi(saved, { persist: false });
+      } catch (_) {
+        renderReconPolyImpact();
+      }
+      sel.addEventListener("change", () => {
+        const isCustom = sel.value === "custom";
+        if (inp) {
+          inp.hidden = !isCustom;
+          if (isCustom && !normalizePolyBudget(inp.value)) inp.value = "1500000";
+          if (isCustom) inp.focus?.();
+        }
+        const chosen = getSelectedReconMaxPolys();
+        try { localStorage.setItem("orbitscan_recon_max_polys", String(chosen)); } catch (_) {}
+        renderReconPolyImpact();
+        if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
+      });
+      inp?.addEventListener("input", () => {
+        renderReconPolyImpact();
+      });
+      inp?.addEventListener("change", () => {
+        const norm = normalizePolyBudget(inp.value);
+        if (norm > 0) inp.value = String(norm);
+        try { localStorage.setItem("orbitscan_recon_max_polys", String(norm)); } catch (_) {}
+        renderReconPolyImpact();
+        if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
+      });
+    })();
+
     async function startReconstructionWithDetail(detailOverride = null) {
       if (!currentSession) return;
       const detail = detailOverride || document.getElementById("reconDetail").value;
+      const maxPolys = getSelectedReconMaxPolys();
       const cpuMode = document.getElementById("reconCpuMode")?.value || "balanced";
       if (detailOverride) {
         document.getElementById("reconDetail").value = detailOverride;
       }
+      renderReconPolyImpact();
       const reconBtn = document.getElementById("btnReconstruct");
       const hadRunningJob = reconJobState.sessionId === currentSession.id && reconJobState.status === "running";
       if (reconBtn) reconBtn.disabled = true;
@@ -6180,7 +6320,7 @@ import { createStudioShell } from "./studio_shell.js";
           stage_detail: "Starting 3D build & staging frames…",
           progress: 0.02,
           started_at: Date.now() / 1000,
-          log: [`Starting 3D reconstruction (${detail}, CPU: ${cpuMode})…`],
+          log: [`Starting 3D reconstruction (${detail}${maxPolys > 0 && detail !== "raw" ? `, max_polys=${maxPolys.toLocaleString()}` : ""}, CPU: ${cpuMode})…`],
         });
         document.getElementById("buildCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }
@@ -6196,6 +6336,7 @@ import { createStudioShell } from "./studio_shell.js";
           body: JSON.stringify({
             engine: document.getElementById("reconEngine").value,
             detail,
+            ...(maxPolys > 0 ? { max_polys: maxPolys } : {}),
             cpu_mode: cpuMode,
             preset: activeScanPresetId,
             z_crop_mm: Number(document.getElementById("zCropMm").value) || 0.45,
@@ -9161,6 +9302,7 @@ import { createStudioShell } from "./studio_shell.js";
         const isFirstObservation = !hasObservedNetOnce;
         hasObservedNetOnce = true;
         systemNetInfo = sys;
+        if (typeof renderReconPolyImpact === "function") renderReconPolyImpact();
 
         if (transition.changed) {
           activeTransport = transition.nextTransport;
@@ -13392,6 +13534,7 @@ import { createStudioShell } from "./studio_shell.js";
       if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
     });
     document.getElementById("reconDetail")?.addEventListener("change", () => {
+      renderReconPolyImpact();
       if (currentSession?.auto_pipeline?.enabled) persistAutopilotSettings();
     });
     document.getElementById("btnAutopilotArmRig")?.addEventListener("click", (e) => toggleActiveVisionArm(e.currentTarget));
@@ -15102,6 +15245,7 @@ import { createStudioShell } from "./studio_shell.js";
         authSignedIn = true;
         const sys = await sysResp.json();
         systemNetInfo = sys;
+        if (typeof renderReconPolyImpact === "function") renderReconPolyImpact();
         renderHostResourcePill(sys.host_resources);
         const badge = document.getElementById("engineBadge");
         badge.className = "status-chip " + (sys.swift_engine_ready ? "ok" : "bad");
@@ -16282,6 +16426,15 @@ import { createStudioShell } from "./studio_shell.js";
         const out = await res.json().catch(() => ({}));
         lastAutoScanState = out.auto_scan || { status: "idle", can_resume: false };
         resetReconMonitor();
+        if (Number(currentSession?.active_scan_pass || 1) !== 2 || !scanModel(currentSession)) {
+          clearStudioMesh();
+          cadViewport.clearScanGhost?.();
+        } else {
+          liveMeshGeneration += 1;
+          lastLiveMeshSeq = 0;
+          scanViewport.clearLiveMesh();
+          scanViewport.clearCameraFrustums();
+        }
         await refreshProject();
         syncStudioShellState();
         showToast("Current scan discarded", "Captured frames cleared and scan state reset.", "ok");

@@ -677,6 +677,100 @@ def test_auto_scan_discard_clears_frames_resets_state_and_enforces_409_while_run
     assert client.post(f"/api/sessions/{sid}/auto-scan/resume", json={"auto_connect_rig": False}).status_code == 400
 
 
+def test_auto_scan_discard_clears_live_mesh_hull_and_pass1_scan_outputs_preserving_pass1_on_flip(
+    api_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+    from backend.recon_engine.stream_transport import (
+        LIVE_MESH_GZ_NAME,
+        LIVE_MESH_META_NAME,
+        write_live_mesh_osmb,
+    )
+
+    client, sid, sdir = api_env
+    evicted: List[str] = []
+    orig_evict = server_mod.hub.live_hull_manager.evict
+
+    def _track_evict(session_id: str) -> bool:
+        evicted.append(session_id)
+        return orig_evict(session_id)
+
+    monkeypatch.setattr(server_mod.hub.live_hull_manager, "evict", _track_evict)
+    server_mod.hub.live_hull_manager._sessions[sid] = {"hull": None, "seq": 1, "count": 2, "last_used": 0.0}
+
+    # Seed Pass 1 frames, live mesh OSMB, cancelled build, and reconstruction/metrology outputs
+    (sdir / "frames" / "f1.jpg").write_bytes(_make_jpeg_bytes())
+    (sdir / "output").mkdir(parents=True, exist_ok=True)
+    (sdir / "output" / "calibrated_part_mm.stl").write_bytes(b"solid test\nendsolid test\n")
+    (sdir / "recon_raw").mkdir(parents=True, exist_ok=True)
+    (sdir / "recon_raw" / "mesh.obj").write_text("v 0 0 0\n", encoding="utf-8")
+    (sdir / "recon_input").mkdir(parents=True, exist_ok=True)
+    (sdir / "recon_input" / "f1.jpg").write_bytes(_make_jpeg_bytes())
+    verts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+    faces = np.array([[0, 1, 2]], dtype=np.uint32)
+    write_live_mesh_osmb(sdir, verts, faces, session_id=sid, seq=1, stage="hull")
+    assert client.get(f"/api/sessions/{sid}/live-mesh").status_code == 200
+
+    data = server_mod._load_session(sid)
+    data["frames"] = [{"id": "f_1", "filename": "f1.jpg", "scan_pass": 1, "analysis": {"verdict": "pass"}}]
+    data["active_scan_pass"] = 1
+    data["has_model"] = True
+    data["metrology"] = {"calibrated": True, "dimensions_mm": {"x": 10.0, "y": 10.0, "z": 5.0}}
+    data["reconstruction"] = {"status": "cancelled", "progress": 0.35}
+    server_mod._save_session(sid, data)
+    server_mod.hub.active_jobs[sid] = {"status": "cancelled"}
+    server_mod.hub.auto_scans[sid] = {"status": "stopped", "can_resume": True}
+
+    r_disc = client.post(f"/api/sessions/{sid}/auto-scan/discard")
+    assert r_disc.status_code == 200, r_disc.text
+    assert sid in evicted
+    assert sid not in server_mod.hub.live_hull_manager.active_session_ids()
+    assert not (sdir / "output" / LIVE_MESH_GZ_NAME).exists()
+    assert not (sdir / "output" / LIVE_MESH_META_NAME).exists()
+    assert client.get(f"/api/sessions/{sid}/live-mesh").status_code == 404
+    assert not (sdir / "output" / "calibrated_part_mm.stl").exists()
+    assert not (sdir / "recon_raw").exists()
+    assert not (sdir / "recon_input").exists()
+    assert sid not in server_mod.hub.active_jobs
+
+    after = server_mod._load_session(sid)
+    assert after["frames"] == []
+    assert after["has_model"] is False
+    assert after.get("metrology") is None
+    assert after.get("reconstruction") is None
+
+    # Pass 2 discard must preserve Pass 1 metrology & calibrated STL while still removing Pass 2 frames + live mesh
+    (sdir / "output" / "calibrated_part_mm.stl").write_bytes(b"solid pass1\nendsolid pass1\n")
+    write_live_mesh_osmb(sdir, verts, faces, session_id=sid, seq=2, stage="hull")
+    (sdir / "frames" / "p1.jpg").write_bytes(_make_jpeg_bytes())
+    (sdir / "frames" / "p2.jpg").write_bytes(_make_jpeg_bytes())
+    data2 = server_mod._load_session(sid)
+    data2["frames"] = [
+        {"id": "p_1", "filename": "p1.jpg", "scan_pass": 1, "analysis": {"verdict": "pass"}},
+        {"id": "p_2", "filename": "p2.jpg", "scan_pass": 2, "analysis": {"verdict": "pass"}},
+    ]
+    data2["active_scan_pass"] = 2
+    data2["has_model"] = True
+    data2["metrology"] = {"calibrated": True, "dimensions_mm": {"x": 20.0, "y": 20.0, "z": 10.0}}
+    data2["flip_pass"] = {"status": "capturing", "pass2_stl": "pass2.stl", "pass2_metrology": {"x": 1}, "error": "err"}
+    server_mod._save_session(sid, data2)
+    server_mod.hub.auto_scans[sid] = {"status": "stopped", "can_resume": True}
+
+    r_disc2 = client.post(f"/api/sessions/{sid}/auto-scan/discard")
+    assert r_disc2.status_code == 200, r_disc2.text
+    assert r_disc2.json()["deleted"] == 1
+    assert r_disc2.json()["remaining"] == 1
+    assert (sdir / "output" / "calibrated_part_mm.stl").exists()
+    assert not (sdir / "output" / LIVE_MESH_GZ_NAME).exists()
+    assert not (sdir / "output" / LIVE_MESH_META_NAME).exists()
+    after2 = server_mod._load_session(sid)
+    assert after2["has_model"] is True
+    assert after2["metrology"]["dimensions_mm"]["x"] == 20.0
+    assert after2["flip_pass"]["status"] == "ready_to_capture"
+    assert after2["flip_pass"]["pass2_stl"] is None
+
+
 def test_new_auto_scan_routes_registered_in_auth_matrix_matching_start_and_stop() -> None:
     start_tier = auth_matrix.policy_tier_for_request("/api/sessions/scan_demo/auto-scan/start", "POST")
     stop_tier = auth_matrix.policy_tier_for_request("/api/sessions/scan_demo/auto-scan/stop", "POST")

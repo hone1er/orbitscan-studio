@@ -793,3 +793,96 @@ def test_verify_swift_engine_binary_allows_swiftpm_release_alias_only_inside_dot
     with pytest.raises(HTTPException) as exc_esc:
         server.verify_swift_engine_binary(alias_bin, repo)
     assert exc_esc.value.status_code == 503
+
+
+def test_poly_budget_normalization_routing_and_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit max_polys routes to custom detail up to 10M without forcing --cad-fast; 0 keeps preset full."""
+    assert server._normalize_poly_budget(None) == 0
+    assert server._normalize_poly_budget("") == 0
+    assert server._normalize_poly_budget(0) == 0
+    assert server._normalize_poly_budget(False) == 0
+    assert server._normalize_poly_budget(500) == 25_000
+    assert server._normalize_poly_budget(2_000_000) == 2_000_000
+    assert server._normalize_poly_budget(99_000_000) == 10_000_000
+
+    assert resolve_recon_preset("extreme_multi").max_polys == 1_000_000
+    assert resolve_recon_preset("dual_flip").max_polys == 500_000
+
+    ap = server._normalize_auto_pipeline({"recon_max_polys": 8_000_000})
+    assert ap["recon_max_polys"] == 8_000_000
+    assert server._normalize_auto_pipeline({})["recon_max_polys"] == 0
+
+    p_with_mp = server._build_autoscan_recon_payload(
+        {"detail": "full", "max_polys": 2_000_000, "preset": "cad_precision"},
+        recon_detail="full",
+    )
+    assert p_with_mp["max_polys"] == 2_000_000
+    p_zero_mp = server._build_autoscan_recon_payload(
+        {"detail": "full", "max_polys": 0, "preset": "cad_precision"},
+        recon_detail="full",
+    )
+    assert "max_polys" not in p_zero_mp
+
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+    monkeypatch.setattr(server, "verify_swift_engine_binary", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        server,
+        "get_host_resources",
+        lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 10240.0},
+    )
+
+    async def _caps() -> server.EngineCapabilities:
+        return server.EngineCapabilities(
+            ready=True,
+            abi=2,
+            custom_detail_supported=True,
+            cad_fast_supported=True,
+            checkpoint_supported=False,
+            export_poses_supported=False,
+            vision_masking=False,
+        )
+
+    monkeypatch.setattr(server.hub, "probe_swift_engine_capabilities", _caps)
+    captured_kwargs: list[dict[str, Any]] = []
+
+    async def _fake_run_recon(*args: Any, **kwargs: Any) -> None:
+        captured_kwargs.append(kwargs)
+
+    monkeypatch.setattr(server, "_run_reconstruction_pipeline", _fake_run_recon)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Poly Budget Test"}).json()["id"]
+        # Seed minimal frame list so _launch_reconstruction_job proceeds
+        frames_dir = tmp_path / sid / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        sess_path = tmp_path / sid / "session.json"
+        sess = json.loads(sess_path.read_text(encoding="utf-8"))
+        sess["frames"] = [
+            {"id": f"f{i}", "filename": f"f{i}.jpg", "path": str(frames_dir / f"f{i}.jpg"), "analysis": {"verdict": "pass"}}
+            for i in range(8)
+        ]
+        sess_path.write_text(json.dumps(sess), encoding="utf-8")
+
+        # 1. Explicit 2M -> detail='custom', max_polys=2_000_000, cad_fast=False
+        r1 = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 2_000_000})
+        assert r1.status_code == 200
+        b1 = r1.json()
+        assert b1["detail"] == "custom"
+        assert b1["max_polys"] == 2_000_000
+        assert b1["cad_fast"] is False
+
+        server.hub.active_jobs.pop(sid, None)
+        # 2. Explicit 15M -> clamped to 10M
+        r2 = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 15_000_000})
+        assert r2.status_code == 200
+        assert r2.json()["detail"] == "custom"
+        assert r2.json()["max_polys"] == 10_000_000
+
+        server.hub.active_jobs.pop(sid, None)
+        # 3. Omitted / 0 -> stays detail='full'
+        r3 = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 0})
+        assert r3.status_code == 200
+        assert r3.json()["detail"] == "full"
+        assert r3.json()["max_polys"] == 0

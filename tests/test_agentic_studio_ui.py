@@ -1652,3 +1652,71 @@ def test_caliper_edit_mesh_removed_180_recipe_heatmap_below_toolbar_and_collapsi
         page.click('[data-testid="card-collapse-toggle-s1-radar"]')
         assert page.locator('[data-testid="card-collapse-toggle-s1-radar"]').get_attribute("aria-expanded") == "true"
 
+
+def test_poly_budget_control_custom_input_and_resource_warnings(live_studio_url: str) -> None:
+    """Poly Budget selector reveals custom input and updates tone/warnings across Auto -> 1M -> 5M -> Raw."""
+    _seed_scanned_project(live_studio_url, "Poly Budget Part", with_cad=False)
+    with _open_studio(live_studio_url) as page:
+        sel = page.locator('[data-testid="recon-poly-budget-select"]')
+        custom_in = page.locator('[data-testid="recon-poly-budget-custom"]')
+        impact = page.locator('[data-testid="recon-poly-impact"]')
+        sel.wait_for(state="visible", timeout=10000)
+        assert not custom_in.is_visible()
+        assert "tone-info" in (impact.get_attribute("class") or "")
+
+        sel.select_option("1000000")
+        assert "tone-caution" in (impact.get_attribute("class") or "")
+        assert "1M" in impact.inner_text()
+
+        sel.select_option("5000000")
+        assert "tone-danger" in (impact.get_attribute("class") or "")
+        assert "Experimental" in impact.inner_text()
+
+        sel.select_option("custom")
+        assert custom_in.is_visible()
+        custom_in.fill("8000000")
+        custom_in.dispatch_event("change")
+        assert "tone-danger" in (impact.get_attribute("class") or "")
+        assert "8M" in impact.inner_text()
+
+        page.select_option("#reconDetail", "raw")
+        assert "ignores any polygon cap" in impact.inner_text().lower()
+        assert ("tone-danger" in (impact.get_attribute("class") or "")) or (
+            "tone-caution" in (impact.get_attribute("class") or "")
+        )
+
+
+def test_discard_current_scan_clears_scan_viewport_and_recovery_card(live_studio_url: str) -> None:
+    """Confirming Discard Current Scan immediately clears the loaded scan mesh and frustums from scanViewport."""
+    sid = _seed_scanned_project(live_studio_url, "Discard Viewport Part", with_cad=False)
+    with _open_studio(live_studio_url) as page:
+        page.wait_for_function("() => Boolean(window.__orbitscanStudio?.scanViewport)", timeout=15000)
+        page.wait_for_function(
+            "() => window.__orbitscanStudio.scanViewport.hasMesh()",
+            timeout=15000,
+        )
+
+        # Simulate a stopped scan with captured frames and a camera frustum
+        page.evaluate(
+            """(sessionId) => {
+              window.__orbitscanStudio.scanViewport.addCameraFrustum({ turntable_deg: 0, arm_deg: 25, radius_mm: 240 });
+              window.__orbitscanStudio.syncState({
+                session: { id: sessionId, name: "Discard Viewport Part", frames: [{ id: "f1" }] },
+                autoScan: { status: "stopped", captured_photos: 1, can_resume: true },
+              });
+            }""",
+            sid,
+        )
+        assert page.locator('[data-testid="stopped-scan-recovery-card"]').is_visible()
+
+        page.click('[data-testid="stopped-scan-discard-btn"]')
+        assert page.locator('[data-testid="stopped-scan-discard-confirm-btn"]').is_visible()
+        page.click('[data-testid="stopped-scan-discard-confirm-btn"]')
+
+        page.wait_for_function(
+            "() => !window.__orbitscanStudio.scanViewport.hasMesh()",
+            timeout=10000,
+        )
+        assert not page.locator('[data-testid="stopped-scan-recovery-card"]').is_visible()
+
+
