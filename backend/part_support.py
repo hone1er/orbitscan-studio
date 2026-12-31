@@ -28,6 +28,7 @@ import numpy as np
 from scipy.sparse import coo_matrix, csr_matrix, diags
 from scipy.sparse.csgraph import breadth_first_order, connected_components, maximum_flow
 from scipy.spatial import cKDTree
+from trimesh.intersections import slice_faces_plane
 
 PATCH_MM = 3.0  # faces are compared in patches of this size, single faces are too noisy
 SHADE_WEIGHT = 0.35  # "the same color in other light" counts only this much of "another color"
@@ -48,16 +49,19 @@ MAX_MIXED_COLOR = 0.12  # share of one side that has the color of the other side
 MIN_CREASE = 0.2  # share of the border where two things visibly touch
 THIN_SHEET_MM = 1.0  # paper, thin card
 MAX_SHEET_MM = 5.0  # corrugated cardboard
+CUT_ABOVE_EDGE_MM = 0.6
+MIN_UNDERSIDE = 0.35  # share of the outline: more than this and the scan shows the lower side of the part itself
 
 
 @dataclass
 class UnderPart:
-    """What lies under the part. `faces` marks its faces in the scan."""
+    """What lies under the part. `faces` and `part` mark both in the scan."""
 
     faces: np.ndarray
+    part: np.ndarray
     kind: str  # "sheet" or "stand"
     sure: bool  # plain enough to leave it out without asking first
-    cut_z: Optional[float] = None  # the part starts at this height all around
+    cut_z: Optional[float] = None  # the part starts at this height all around. None: at different heights
     info: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -346,6 +350,30 @@ def _main_level(skin: _Skin, ends: np.ndarray, length: np.ndarray) -> Tuple[floa
     return float(np.average(z[near], weights=length[near])), float(inside[best] / total[-1])
 
 
+def _lower_edge(skin: _Skin, under: np.ndarray, part: np.ndarray, level: float) -> float:
+    """The height where the walls of the part turn into its lower side (faces). `level` if it has no such edge.
+
+    Colors run into each other near the contact, by up to a millimeter. The shape shows the edge to about 0.1 mm.
+    """
+    z, nz, body = skin.center[:, 2], skin.normal[:, 2], under | part
+    down = body & (nz < -0.45)
+    outline = part & (np.abs(z - level) < 6.0)
+    if not outline.any():
+        return level
+    hull = cv2.convexHull(skin.center[outline][:, :2].astype(np.float32))
+    seen = down & (z > level - 12.0) & (z < level + 1.0)
+    if -(nz[seen] * skin.area[seen]).sum() < 0.08 * float(cv2.contourArea(hull)):
+        return level
+    a, b, length, _ = skin.edge
+    height = skin.verts[skin.edge_ends][:, :, 2].mean(axis=1)
+    turn = np.flatnonzero(body[a] & body[b] & (down[a] != down[b]) & (np.abs(height - level) < 3.0))
+    lower = np.where(down[a[turn]], z[a[turn]] - z[b[turn]], z[b[turn]] - z[a[turn]])
+    turn = turn[lower < 0.3]
+    if length[turn].sum() < 1.0:
+        return level
+    return float(_median(height[turn][:, None], length[turn])[0])
+
+
 def _crease(skin: _Skin, under: np.ndarray, part: np.ndarray, ends: np.ndarray, length: np.ndarray, reach: float = 5.0) -> float:
     """Share of the border where two things touch: the surface folds inwards there. Paint on a wall has no crease.
 
@@ -436,7 +464,8 @@ def _describe(skin: _Skin, under: np.ndarray, lab: np.ndarray) -> Dict[str, Any]
 
 
 def _none(why: str, clues: Optional[Dict[str, Any]] = None) -> UnderPart:
-    return UnderPart(np.zeros(0, dtype=bool), "none", False, None, {"why": why, "clues": clues or {}})
+    nothing = np.zeros(0, dtype=bool)
+    return UnderPart(nothing, nothing, "none", False, None, {"why": why, "clues": clues or {}})
 
 
 def _edge_sharpness(skin: _Skin, sheet: np.ndarray, around: np.ndarray, step: np.ndarray) -> float:
@@ -509,7 +538,10 @@ def _find_sheet(skin: _Skin, on_platter: np.ndarray, platter: np.ndarray) -> Und
     info = {**_describe(skin, sheet, lab), "clues": clues}
     level = float(_median(z[sheet][:, None], area[sheet])[0])
     info["height_mm"] = round(max(level, 0.0), 1)
-    return UnderPart(faces_under & (skin.center[:, 2] < top + 2.0), "sheet", bool(level <= THIN_SHEET_MM and top <= 2.5), None, info)
+    faces_under &= skin.center[:, 2] < top + 2.0
+    return UnderPart(
+        faces_under, _faces_of(skin, part) & ~faces_under, "sheet", bool(level <= THIN_SHEET_MM and top <= 2.5), level, info
+    )
 
 
 @dataclass
@@ -578,6 +610,9 @@ def _find_stand(skin: _Skin, on_platter: np.ndarray) -> UnderPart:
             foreign, foreign_share = base & unlike, float(area[base & unlike].sum() / area[base].sum())
     if foreign_share < 0.6:
         return _none("the lowest band has the color of the part", {"foreign_share": round(foreign_share, 2)})
+    # A small dot of putty can be missing in that thin band: add what is low and has the same color.
+    colors = _material(skin.p_lab[foreign], area[foreign], skin.p_side[foreign], 3)
+    foreign |= body & ~top & unlike & (z < min(4.5, 0.3 * height)) & (_off_material(skin.p_lab, skin.p_side, colors) < SAME_COLOR)
     best: Optional[_Contact] = None
     two_colors = False
     for _ in range(3):
@@ -628,10 +663,13 @@ def _find_stand(skin: _Skin, on_platter: np.ndarray) -> UnderPart:
     # Most often the part starts at one height all around. Then a flat cut gives it a clean lower side again.
     # A bowl that hangs over its support does not: too much of it is lower than the line where both meet.
     flat = best.level_share > 0.6 and area[part & (z < level - 3.0)].sum() < 0.05 * area[part].sum()
-    lab = _median(skin.p_lab[under], area[under])
+    sure = flat and not two_colors and crease > 0.6 and contrast > MIN_CONTRAST + 2.0 and _is_plain_shape(skin, own, level)
+    faces_under = best.faces_under
+    faces_part = _faces_of(skin, body) & ~faces_under
+    lab = _median(skin.p_lab[own], area[own])
     return UnderPart(
-        best.faces_under, "stand", bool(flat and not two_colors and crease > 0.6 and contrast > MIN_CONTRAST + 2.0 and _is_plain_shape(skin, own, level)),
-        level if flat else None, {**_describe(skin, under, lab), "clues": clues},
+        faces_under, faces_part, "stand", bool(sure), _lower_edge(skin, faces_under, faces_part, level) if flat else None,
+        {**_describe(skin, under, lab), "clues": clues},
     )
 
 
@@ -673,3 +711,51 @@ def find_under_part(
         if notes is not None:
             notes[name] = found.info
     return None
+
+
+def _underside(tri: np.ndarray, normal: np.ndarray, level: float) -> Optional[float]:
+    """Height of the lower side of the part if the camera saw it, None if the scan does not show it."""
+    z = tri[:, :, 2].mean(axis=1)
+    low = np.abs(z - level) < 3.0
+    down = low & (normal[:, 2] < 0.0)
+    if not down.any():
+        return None
+    seen = -normal[down, 2] / 2.0  # area as seen from below
+    outline = cv2.convexHull(tri[low][:, :, :2].reshape(-1, 2).astype(np.float32))
+    if seen.sum() < MIN_UNDERSIDE * max(float(cv2.contourArea(outline)), 1.0):
+        return None
+    return float(_median(z[down][:, None], seen)[0])
+
+
+def leave_out(verts_mm: np.ndarray, faces: np.ndarray, found: UnderPart) -> Tuple[np.ndarray, np.ndarray]:
+    """The part without the thing under it, still open where it stood. Returns points and faces."""
+    verts = np.asarray(verts_mm, dtype=np.float64)
+    if found.cut_z is None:
+        return verts, faces[found.part]
+    tri = verts[faces]
+    center = tri.mean(axis=1)
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    if found.kind == "sheet":
+        # What is flat and level with the sheet is the sheet, too: a dark shadow on it can look like a dark part.
+        flat = normal[:, 2] > 0.78 * np.maximum(np.linalg.norm(normal, axis=1), 1e-12)
+        on_sheet = (tri[:, :, 2].max(axis=1) <= found.cut_z + 0.5) | (flat & (center[:, 2] < found.cut_z + 0.8))
+        return verts, faces[found.part & ~on_sheet]
+    level = _underside(tri[found.part], normal[found.part], found.cut_z)
+    if level is not None:
+        # Keep that side as it is. Only shreds of the support can still hang down around the holes it leaves.
+        hangs = found.part & (tri[:, :, 2].min(axis=1) < level - 0.5)
+        if hangs.any() and found.faces.any():
+            touch = cKDTree(center[found.faces]).query(center[hangs], distance_upper_bound=8.0)[0]
+            hangs[hangs] = np.isfinite(touch)
+        return verts, faces[found.part & ~hangs]
+    # A flat cut leaves an even edge that closes well. Right at the lower edge it would leave shreds,
+    # so it runs a bit higher, and the walls are then pulled straight down to where they really end.
+    near = found.faces & (np.abs(center[:, 2] - found.cut_z) < 4.0)
+    if near.any() and found.part.any():
+        close = cKDTree(center[found.part]).query(center[near], distance_upper_bound=2.5)[0]
+        near[near] = np.isfinite(close)
+    ids, height = np.flatnonzero(found.part | near), found.cut_z + CUT_ABOVE_EDGE_MM
+    cut_verts, cut_faces, _ = slice_faces_plane(verts, faces[ids], [0.0, 0.0, 1.0], [0.0, 0.0, height])
+    cut_verts = np.array(cut_verts)
+    cut_verts[cut_verts[:, 2] < height + 1e-6, 2] = found.cut_z
+    return cut_verts, np.asarray(cut_faces)
