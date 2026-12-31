@@ -203,6 +203,35 @@ def _load_printer_bridge():
     return printer_bridge
 
 
+def _build_filament_slot_options() -> List[Dict[str, str]]:
+    """Build dynamic `filament_slot` manifest options strictly from cached local disk state (zero network I/O)."""
+    default_label = "Use Printer Default Slot"
+    options: List[Dict[str, str]] = [
+        {"value": "printer_default", "label": default_label},
+        {"value": "auto_match", "label": "Auto-Match Loaded Spool to Material"},
+    ]
+    try:
+        pb = _load_printer_bridge()
+        payload = pb.list_synced_filaments_payload()
+    except Exception:
+        return options
+    if payload.get("has_connection") and payload.get("connection_name"):
+        pname = str(payload["connection_name"])
+        saved_slot = str(payload.get("selected_filament_slot") or "").strip()
+        if saved_slot:
+            options[0]["label"] = f"Use Printer Default ({pname} · {saved_slot})"
+        else:
+            options[0]["label"] = f"Use Printer Default ({pname})"
+    for tray in payload.get("filaments") or []:
+        if not isinstance(tray, dict) or not tray.get("slot_key"):
+            continue
+        options.append({
+            "value": str(tray["slot_key"]),
+            "label": str(pb.format_filament_label(tray)),
+        })
+    return options
+
+
 async def _dispatch_to_lan_printer(
     model_path: Path,
     jdir: Path,
@@ -223,11 +252,58 @@ async def _dispatch_to_lan_printer(
             "message": "No connected LAN printer configured in Rig & Defaults → Printers. Add your printer, then reply 'approve'.",
         }
     printer_name = str(conn.get("name") or conn.get("id") or "LAN Printer")
+    planned_material = str(profile.get("material") or "PETG")
+    req_slot = str(profile.get("filament_slot") or "printer_default").strip() or "printer_default"
+    fil_sel = pb.resolve_filament_selection(conn, slot_key=req_slot, material=planned_material)
+
+    if start_print and fil_sel.get("material_mismatch") and not profile.get("ignore_filament_mismatch"):
+        sel_lbl = str(fil_sel.get("label") or fil_sel.get("slot_key") or "selected spool")
+        tray_mat = str(fil_sel.get("material") or "unknown")
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": printer_name,
+            "filament_slot": fil_sel.get("slot_key") or req_slot,
+            "selected_filament": sel_lbl,
+            "ams_slot": fil_sel.get("ams_slot"),
+            "filament_id": fil_sel.get("filament_id") or "",
+            "message": (
+                f"Selected spool '{sel_lbl}' ({tray_mat}) does not match planned material '{planned_material}'. "
+                "Switch slots or reply 'approve' to print anyway."
+            ),
+        }
+
+    if start_print and req_slot == "auto_match" and fil_sel.get("auto_match_missed") and not profile.get("ignore_filament_mismatch"):
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": printer_name,
+            "filament_slot": "auto_match",
+            "selected_filament": "",
+            "ams_slot": fil_sel.get("ams_slot"),
+            "filament_id": "",
+            "message": (
+                f"No synced loaded spool matched '{planned_material}' on '{printer_name}'. "
+                "Sync filaments or load a matching spool, or reply 'approve' to use the printer default slot."
+            ),
+        }
+
     # Use per-job overrides when supplied by upstream Print Prep
     eff_conn = dict(conn)
+    eff_conn["use_ams"] = bool(fil_sel["use_ams"])
+    eff_conn["ams_slot"] = int(fil_sel["ams_slot"])
+    eff_conn["_resolved_filament"] = fil_sel
     if profile.get("layer_height_mm"):
         eff_conn["layer_height_mm"] = str(profile["layer_height_mm"])
-    if profile.get("material"):
+    eff_material = planned_material
+    if fil_sel.get("matched") and fil_sel.get("material"):
+        eff_conn["material_override"] = "match_project"
+        eff_material = str(fil_sel["material"])
+    elif profile.get("material"):
         eff_conn["material_override"] = str(profile["material"]).lower()
 
     if start_print:
@@ -240,6 +316,10 @@ async def _dispatch_to_lan_printer(
                 "uploaded": False,
                 "print_started": False,
                 "printer_name": printer_name,
+                "filament_slot": fil_sel.get("slot_key") or req_slot,
+                "selected_filament": fil_sel.get("label") or "",
+                "ams_slot": fil_sel.get("ams_slot"),
+                "filament_id": fil_sel.get("filament_id") or "",
                 "message": f"Printer '{printer_name}' is not verified idle ({state_lbl}). Clear/ready the printer, then reply 'approve'.",
             }
 
@@ -249,7 +329,7 @@ async def _dispatch_to_lan_printer(
             model_path,
             jdir / "_sliced",
             eff_conn,
-            session_material=str(profile.get("material") or "PETG"),
+            session_material=eff_material,
         )
         if slice_res.get("sliced") and slice_res.get("output_path"):
             file_to_send = Path(str(slice_res["output_path"]))
@@ -261,6 +341,10 @@ async def _dispatch_to_lan_printer(
                 "uploaded": False,
                 "print_started": False,
                 "printer_name": printer_name,
+                "filament_slot": fil_sel.get("slot_key") or req_slot,
+                "selected_filament": fil_sel.get("label") or "",
+                "ams_slot": fil_sel.get("ams_slot"),
+                "filament_id": fil_sel.get("filament_id") or "",
                 "message": f"Cannot auto-print unsliced mesh ({reason}). Slice manually or reply 'approve' to retry.",
             }
 
@@ -272,6 +356,10 @@ async def _dispatch_to_lan_printer(
         "print_started": bool(upload_res.get("print_started", False)),
         "printer_name": printer_name,
         "remote_filename": upload_res.get("remote_filename"),
+        "filament_slot": fil_sel.get("slot_key") or req_slot,
+        "selected_filament": fil_sel.get("label") or "",
+        "ams_slot": fil_sel.get("ams_slot"),
+        "filament_id": fil_sel.get("filament_id") or "",
         "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
     }
 
@@ -318,16 +406,52 @@ async def get_manifest() -> Dict[str, Any]:
     port = int(os.environ.get("PORT", "8520"))
     data["url"] = f"http://127.0.0.1:{port}"
     data["standalone_url"] = f"http://127.0.0.1:{port}"
+    fields = data.get("fields")
+    if isinstance(fields, list):
+        for field in fields:
+            if isinstance(field, dict) and field.get("name") == "filament_slot":
+                field["options"] = _build_filament_slot_options()
+                break
     return data
+
+
+@app.get("/filaments")
+async def get_filaments(connection_id: Optional[str] = None) -> Dict[str, Any]:
+    pb = _load_printer_bridge()
+    return pb.list_synced_filaments_payload(connection_id)
+
+
+@app.post("/sync-filaments")
+async def sync_filaments(payload: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+    pb = _load_printer_bridge()
+    conn_id = str((payload or {}).get("connection_id") or "").strip() or None
+    try:
+        return await pb.sync_printer_filaments(conn_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Filament sync failed: {str(exc)[:240]}") from exc
 
 
 @app.get("/status")
 async def get_status() -> Dict[str, Any]:
+    fil_count = 0
+    fil_synced_at = ""
+    try:
+        fp = _load_printer_bridge().list_synced_filaments_payload()
+        fil_count = int(fp.get("count") or 0)
+        fil_synced_at = str(fp.get("synced_at") or "")
+    except Exception:
+        pass
     return {
         "ok": True,
         "extension": "bambu-studio",
         "slicers": detect_installed_slicers(),
         "bambu_lan_mode": _bambu_lan_status(),
+        "synced_filaments_count": fil_count,
+        "filaments_synced_at": fil_synced_at,
         "jobs_count": len(_JOBS),
     }
 
@@ -410,11 +534,30 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     upstream_message = str(upstream.get("message") or "").strip()
     field_notes = str(fields.get("notes") or "").strip()
 
+    requested_filament_slot = str(fields.get("filament_slot") or "printer_default").strip() or "printer_default"
+    cached_fil_meta: Dict[str, Any] = {}
+    if requested_filament_slot not in ("", "printer_default"):
+        try:
+            pb = _load_printer_bridge()
+            conn = pb.get_active_connection_raw()
+            if conn is not None:
+                cached_fil_meta = pb.resolve_filament_selection(
+                    conn,
+                    slot_key=requested_filament_slot,
+                    material=str(fields.get("material") or "PETG"),
+                )
+        except Exception:
+            cached_fil_meta = {}
+
     profile: Dict[str, Any] = {
         "job_id": job_id,
         "title": title,
         "staged_model": staged_model.name if staged_model else None,
         "printer_preset": str(fields.get("printer_preset") or "Bambu Lab H2D / H2C (325x320)"),
+        "filament_slot": requested_filament_slot,
+        "selected_filament": str(cached_fil_meta.get("label") or ""),
+        "ams_slot": cached_fil_meta.get("ams_slot"),
+        "filament_id": str(cached_fil_meta.get("filament_id") or ""),
         "material": str(fields.get("material") or "PETG"),
         "layer_height_mm": str(fields.get("layer_height_mm") or "0.20"),
         "walls": str(fields.get("walls") or "4"),
@@ -507,6 +650,27 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         ),
         f"Dispatch: {launch_info.get('message')}",
     ]
+    if dispatch_info.get("filament_slot"):
+        profile["filament_slot"] = dispatch_info["filament_slot"]
+    if dispatch_info.get("selected_filament"):
+        profile["selected_filament"] = dispatch_info["selected_filament"]
+    if dispatch_info.get("ams_slot") is not None:
+        profile["ams_slot"] = dispatch_info["ams_slot"]
+    if dispatch_info.get("filament_id"):
+        profile["filament_id"] = dispatch_info["filament_id"]
+
+    if any(dispatch_info.get(k) for k in ("selected_filament", "filament_id")) or dispatch_info.get("ams_slot") is not None:
+        updated_profile_bytes = (json.dumps(profile, indent=2) + "\n").encode("utf-8")
+        _safe_within(jdir, jdir / "slicer_profile.json").write_bytes(updated_profile_bytes)
+        for art in artifacts:
+            if art.get("name") == "slicer_profile.json":
+                art["size_bytes"] = len(updated_profile_bytes)
+                break
+
+    if profile.get("selected_filament"):
+        notes_lines.append(f"Selected Filament: {profile['selected_filament']}")
+    elif profile.get("filament_slot") and profile["filament_slot"] != "printer_default":
+        notes_lines.append(f"Filament Slot: {profile['filament_slot']}")
     if profile["readiness_verdict"]:
         notes_lines.append(f"Readiness Verdict: {profile['readiness_verdict']}")
     if field_notes:
@@ -540,6 +704,10 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "uploaded": bool(dispatch_info.get("uploaded", False)),
         "print_started": bool(dispatch_info.get("print_started", False)),
         "printer_name": dispatch_info.get("printer_name"),
+        "selected_filament": str(dispatch_info.get("selected_filament") or profile.get("selected_filament") or ""),
+        "filament_slot": str(dispatch_info.get("filament_slot") or profile.get("filament_slot") or "printer_default"),
+        "ams_slot": dispatch_info.get("ams_slot") if dispatch_info.get("ams_slot") is not None else profile.get("ams_slot"),
+        "filament_id": str(dispatch_info.get("filament_id") or profile.get("filament_id") or ""),
     }
 
     if dispatch_info.get("print_started"):
@@ -616,17 +784,27 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
         jdir = _safe_within(JOBS_DIR, JOBS_DIR / job_id)
         model_path = _safe_within(jdir, jdir / str(job["_staged_model_name"]))
         action = str(job.get("_action") or "upload_and_print")
+        profile_copy = dict(job.get("profile") or {})
+        profile_copy["ignore_filament_mismatch"] = True
         try:
             dispatch_info = await _dispatch_to_lan_printer(
                 model_path,
                 jdir,
-                profile=dict(job.get("profile") or {}),
+                profile=profile_copy,
                 start_print=(action == "upload_and_print"),
             )
             job["dispatch"] = dispatch_info
             job["outputs"]["uploaded"] = bool(dispatch_info.get("uploaded", False))
             job["outputs"]["print_started"] = bool(dispatch_info.get("print_started", False))
             job["outputs"]["printer_name"] = dispatch_info.get("printer_name")
+            if dispatch_info.get("selected_filament") is not None:
+                job["outputs"]["selected_filament"] = str(dispatch_info.get("selected_filament") or "")
+            if dispatch_info.get("filament_slot"):
+                job["outputs"]["filament_slot"] = str(dispatch_info["filament_slot"])
+            if dispatch_info.get("ams_slot") is not None:
+                job["outputs"]["ams_slot"] = dispatch_info["ams_slot"]
+            if dispatch_info.get("filament_id") is not None:
+                job["outputs"]["filament_id"] = str(dispatch_info.get("filament_id") or "")
             job["message"] = dispatch_info["message"]
             if dispatch_info.get("waiting_input"):
                 job["status"] = "waiting_input"

@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 import ftplib
+import functools
 import ipaddress
 import json
 import math
@@ -118,6 +119,314 @@ _MATERIAL_MAP: Dict[str, str] = {
     "abs": "ABS",
     "tpu": "TPU",
 }
+_BAMBU_NAMED_COLORS: Tuple[Tuple[str, Tuple[int, int, int]], ...] = (
+    ("White", (255, 255, 255)),
+    ("Black", (22, 22, 22)),
+    ("Gray", (128, 128, 128)),
+    ("Silver", (192, 192, 192)),
+    ("Red", (215, 38, 43)),
+    ("Orange", (255, 106, 19)),
+    ("Yellow", (244, 208, 63)),
+    ("Green", (0, 174, 66)),
+    ("Teal", (0, 150, 136)),
+    ("Blue", (0, 102, 204)),
+    ("Navy", (25, 42, 86)),
+    ("Purple", (128, 70, 170)),
+    ("Pink", (236, 112, 163)),
+    ("Brown", (121, 85, 72)),
+    ("Beige", (212, 189, 150)),
+)
+_SELECTED_SLOT_RE = re.compile(r"^(ams:\d{1,3}:\d{1,2}|ext:\d{1,3})$")
+_MAX_SYNCED_FILAMENTS = 32
+
+
+def _safe_int(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return int(float(s))
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_pct(val: Any) -> Optional[int]:
+    iv = _safe_int(val)
+    if iv is None or iv < 0:
+        return None
+    return max(0, min(100, iv))
+
+
+def _is_valid_ams_slot(slot: int) -> bool:
+    return (0 <= slot <= 15) or (128 <= slot <= 135) or (254 <= slot <= 255)
+
+
+def _normalize_ams_slot(raw: Any, fallback: int = 0) -> int:
+    iv = _safe_int(raw)
+    if iv is not None and _is_valid_ams_slot(iv):
+        return iv
+    return fallback if _is_valid_ams_slot(fallback) else 0
+
+
+def _normalize_selected_filament_slot(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low in ("printer_default", "auto_match"):
+        return low
+    if _SELECTED_SLOT_RE.match(low):
+        return low
+    return ""
+
+
+def _parse_slot_key(slot_key: str) -> Optional[Tuple[bool, int]]:
+    low = str(slot_key or "").strip().lower()
+    if low.startswith("ams:"):
+        parts = low.split(":")
+        if len(parts) == 3:
+            unit_id = _safe_int(parts[1])
+            tray_id = _safe_int(parts[2])
+            if unit_id is not None and tray_id is not None:
+                if 0 <= unit_id <= 3 and 0 <= tray_id <= 3:
+                    return True, unit_id * 4 + tray_id
+                if 128 <= unit_id <= 135:
+                    return True, unit_id
+    elif low.startswith("ext:"):
+        ext_id = _safe_int(low.split(":", 1)[1])
+        if ext_id is not None and 254 <= ext_id <= 255:
+            return False, ext_id
+    return None
+
+
+def _normalize_tray_color(raw_hex: Any) -> Tuple[str, str]:
+    cleaned = str(raw_hex or "").strip().lstrip("#")
+    if len(cleaned) >= 6:
+        rgb_hex = cleaned[:6].upper()
+        if re.fullmatch(r"[0-9A-F]{6}", rgb_hex):
+            r = int(rgb_hex[0:2], 16)
+            g = int(rgb_hex[2:4], 16)
+            b = int(rgb_hex[4:6], 16)
+            best_name = min(
+                _BAMBU_NAMED_COLORS,
+                key=lambda item: (r - item[1][0]) ** 2 + (g - item[1][1]) ** 2 + (b - item[1][2]) ** 2,
+            )[0]
+            return f"#{rgb_hex}", best_name
+    return "", ""
+
+
+def _base_material_family(raw: Any) -> str:
+    s = str(raw or "").strip().upper()
+    if not s:
+        return ""
+    for prefix in ("BAMBU ", "GENERIC ", "SUNLU ", "POLYMAKER ", "ESUN ", "OVERTURE ", "PRUSAMENT "):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+    token = re.split(r"[\s\-_/]+", s, maxsplit=1)[0]
+    if token.startswith("PLA"):
+        return "PLA"
+    if token.startswith("PETG"):
+        return "PETG"
+    if token.startswith("ASA"):
+        return "ASA"
+    if token.startswith("ABS"):
+        return "ABS"
+    if token.startswith("TPU") or token.startswith("TPE"):
+        return "TPU"
+    if token.startswith("PA") or token.startswith("NYLON"):
+        return "PA"
+    if token.startswith("PC"):
+        return "PC"
+    if token.startswith("PVA"):
+        return "PVA"
+    if token.startswith("SUPPORT"):
+        return "SUPPORT"
+    return token
+
+
+def _sanitize_tray_dict(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    slot_key = _normalize_selected_filament_slot(raw.get("slot_key"))
+    if not slot_key or slot_key in ("printer_default", "auto_match"):
+        return None
+    material = str(raw.get("material") or "").strip()[:40]
+    if not material:
+        return None
+    source = str(raw.get("source") or ("external" if slot_key.startswith("ext:") else "ams")).strip().lower()
+    if source not in ("ams", "ams_ht", "external"):
+        source = "external" if slot_key.startswith("ext:") else "ams"
+    color_hex, inferred_color = _normalize_tray_color(raw.get("color_hex"))
+    color_name = str(raw.get("color_name") or inferred_color).strip()[:32]
+    ams_slot = _normalize_ams_slot(raw.get("ams_slot"), 254 if source == "external" else 0)
+    unit_id = _safe_int(raw.get("unit_id"))
+    tray_id = _safe_int(raw.get("tray_id"))
+    if tray_id is None:
+        tray_id = ams_slot
+    return {
+        "slot_key": slot_key,
+        "source": source,
+        "unit_id": unit_id,
+        "tray_id": tray_id,
+        "use_ams": bool(raw.get("use_ams", source != "external")),
+        "ams_slot": ams_slot,
+        "unit_label": str(raw.get("unit_label") or ("External Spool" if source == "external" else "AMS"))[:32],
+        "slot_label": str(raw.get("slot_label") or slot_key)[:24],
+        "material": material,
+        "filament_name": str(raw.get("filament_name") or material).strip()[:80],
+        "filament_id": str(raw.get("filament_id") or "").strip()[:32],
+        "tray_id_name": str(raw.get("tray_id_name") or "").strip()[:32],
+        "color_hex": color_hex,
+        "color_name": color_name,
+        "remain_pct": _safe_pct(raw.get("remain_pct")),
+        "nozzle_temp_min": _safe_int(raw.get("nozzle_temp_min")),
+        "nozzle_temp_max": _safe_int(raw.get("nozzle_temp_max")),
+        "bed_temp": _safe_int(raw.get("bed_temp")),
+        "is_active": bool(raw.get("is_active", False)),
+    }
+
+
+def _extract_tray_entry(
+    tray: Dict[str, Any],
+    *,
+    slot_key: str,
+    source: str,
+    unit_id: Optional[int],
+    tray_id: int,
+    ams_slot: int,
+    unit_label: str,
+    slot_label: str,
+    tray_now: Optional[int],
+) -> Optional[Dict[str, Any]]:
+    tray_type = str(tray.get("tray_type") or "").strip()[:40]
+    if not tray_type:
+        return None
+    sub_brand = str(tray.get("tray_sub_brands") or "").strip()[:80]
+    color_hex, color_name = _normalize_tray_color(tray.get("tray_color"))
+    return {
+        "slot_key": slot_key,
+        "source": source,
+        "unit_id": unit_id,
+        "tray_id": tray_id,
+        "use_ams": source != "external",
+        "ams_slot": ams_slot,
+        "unit_label": unit_label,
+        "slot_label": slot_label,
+        "material": tray_type,
+        "filament_name": sub_brand or tray_type,
+        "filament_id": str(tray.get("tray_info_idx") or "").strip()[:32],
+        "tray_id_name": str(tray.get("tray_id_name") or "").strip()[:32],
+        "color_hex": color_hex,
+        "color_name": color_name,
+        "remain_pct": _safe_pct(tray.get("remain")),
+        "nozzle_temp_min": _safe_int(tray.get("nozzle_temp_min")),
+        "nozzle_temp_max": _safe_int(tray.get("nozzle_temp_max")),
+        "bed_temp": _safe_int(tray.get("bed_temp")),
+        "is_active": (tray_now is not None and tray_now == ams_slot),
+    }
+
+
+def parse_bambu_filaments_from_print_report(print_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parse loaded AMS, AMS HT, and external/virtual spool trays from a Bambu MQTT `print` payload."""
+    if not isinstance(print_obj, dict):
+        return []
+    ams_root = print_obj.get("ams") if isinstance(print_obj.get("ams"), dict) else {}
+    raw_tray_now = _safe_int(ams_root.get("tray_now"))
+    tray_now = raw_tray_now if raw_tray_now is not None and raw_tray_now != 255 else None
+
+    filaments: List[Dict[str, Any]] = []
+    ams_units = ams_root.get("ams") if isinstance(ams_root.get("ams"), list) else []
+    for unit in ams_units:
+        if not isinstance(unit, dict):
+            continue
+        unit_id = _safe_int(unit.get("id"))
+        if unit_id is None:
+            continue
+        trays = unit.get("tray") if isinstance(unit.get("tray"), list) else []
+        for tray in trays:
+            if not isinstance(tray, dict):
+                continue
+            tray_id = _safe_int(tray.get("id"))
+            if tray_id is None:
+                continue
+            if 0 <= unit_id <= 3:
+                if not (0 <= tray_id <= 3):
+                    continue
+                ams_slot = unit_id * 4 + tray_id
+                slot_label = f"{'ABCD'[unit_id]}{tray_id + 1}"
+                unit_label = f"AMS {unit_id + 1}"
+                source = "ams"
+            elif 128 <= unit_id <= 135:
+                ams_slot = unit_id
+                slot_label = f"HT{unit_id - 127}"
+                unit_label = f"AMS HT {unit_id - 127}"
+                source = "ams_ht"
+            else:
+                continue
+            entry = _extract_tray_entry(
+                tray,
+                slot_key=f"ams:{unit_id}:{tray_id}",
+                source=source,
+                unit_id=unit_id,
+                tray_id=tray_id,
+                ams_slot=ams_slot,
+                unit_label=unit_label,
+                slot_label=slot_label,
+                tray_now=tray_now,
+            )
+            if entry is not None:
+                filaments.append(entry)
+
+    seen_ext: set[int] = set()
+    ext_candidates: List[Dict[str, Any]] = []
+    if isinstance(print_obj.get("vt_tray"), dict):
+        ext_candidates.append(print_obj["vt_tray"])
+    if isinstance(print_obj.get("vir_slot"), list):
+        ext_candidates.extend(x for x in print_obj["vir_slot"] if isinstance(x, dict))
+
+    for ext_tray in ext_candidates:
+        ext_id = _safe_int(ext_tray.get("id"))
+        if ext_id is None:
+            ext_id = 254
+        if ext_id in seen_ext or not (254 <= ext_id <= 255):
+            continue
+        seen_ext.add(ext_id)
+        slot_label = "Ext" if ext_id == 254 else f"Ext {ext_id - 253}"
+        entry = _extract_tray_entry(
+            ext_tray,
+            slot_key=f"ext:{ext_id}",
+            source="external",
+            unit_id=None,
+            tray_id=ext_id,
+            ams_slot=ext_id,
+            unit_label="External Spool",
+            slot_label=slot_label,
+            tray_now=tray_now,
+        )
+        if entry is not None:
+            filaments.append(entry)
+
+    return filaments[:_MAX_SYNCED_FILAMENTS]
+
+
+def format_filament_label(tray: Dict[str, Any]) -> str:
+    """Format a synced tray into a concise human-readable label for UI dropdowns and notes."""
+    unit_label = str(tray.get("unit_label") or "").strip()
+    slot_label = str(tray.get("slot_label") or "").strip()
+    slot_part = f"{unit_label} · {slot_label}" if unit_label and slot_label and unit_label != slot_label else (slot_label or unit_label or str(tray.get("slot_key") or "Slot"))
+    name = str(tray.get("filament_name") or tray.get("material") or "Filament").strip()
+    details: List[str] = []
+    color_name = str(tray.get("color_name") or "").strip()
+    if color_name:
+        details.append(color_name)
+    remain = _safe_pct(tray.get("remain_pct"))
+    if remain is not None:
+        details.append(f"{remain}%")
+    suffix = f" ({', '.join(details)})" if details else ""
+    active = " [Active]" if tray.get("is_active") else ""
+    return f"{slot_part} — {name}{suffix}{active}"
 
 
 def _now_iso() -> str:
@@ -289,6 +598,8 @@ def _mask_serial(raw_serial: str) -> str:
 
 def sanitize_connection_public(conn: Dict[str, Any]) -> Dict[str, Any]:
     """Return a public representation with zero raw credentials or unmasked serials."""
+    synced_raw = conn.get("synced_filaments") if isinstance(conn.get("synced_filaments"), list) else []
+    synced_filaments = [t for t in (_sanitize_tray_dict(item) for item in synced_raw[:_MAX_SYNCED_FILAMENTS]) if t is not None]
     return {
         "id": str(conn.get("id") or ""),
         "name": str(conn.get("name") or ""),
@@ -305,7 +616,10 @@ def sanitize_connection_public(conn: Dict[str, Any]) -> Dict[str, Any]:
         "allow_auto_supports": bool(conn.get("allow_auto_supports", False)),
         "overhang_auto_print_limit_pct": float(conn.get("overhang_auto_print_limit_pct", 15.0)),
         "use_ams": bool(conn.get("use_ams", False)),
-        "ams_slot": int(conn.get("ams_slot", 0)),
+        "ams_slot": _normalize_ams_slot(conn.get("ams_slot", 0), 0),
+        "selected_filament_slot": _normalize_selected_filament_slot(conn.get("selected_filament_slot")),
+        "synced_filaments": synced_filaments,
+        "filaments_synced_at": str(conn.get("filaments_synced_at") or ""),
         "bed_leveling": bool(conn.get("bed_leveling", True)),
         "timelapse": bool(conn.get("timelapse", False)),
         "auto_dispatch_mode": str(conn.get("auto_dispatch_mode") or "off"),
@@ -420,14 +734,40 @@ async def upsert_connection(payload: Dict[str, Any]) -> Dict[str, Any]:
         overhang_limit = 15.0
     overhang_limit = max(0.0, min(80.0, overhang_limit))
 
-    try:
-        ams_slot = int(payload.get("ams_slot", (existing or {}).get("ams_slot", 0)))
-    except (TypeError, ValueError):
-        ams_slot = 0
-    ams_slot = max(0, min(15, ams_slot))
+    ams_slot = _normalize_ams_slot(payload.get("ams_slot", (existing or {}).get("ams_slot", 0)), 0)
+    use_ams = bool(payload.get("use_ams", (existing or {}).get("use_ams", False)))
 
-    # Wipe stored credentials if host changes and caller did not re-supply them
+    # Wipe stored credentials and synced filaments if host changes and caller did not re-supply them
     host_changed = bool(existing and str(existing.get("host") or "").strip().lower() != clean_host)
+
+    synced_filaments: List[Dict[str, Any]] = []
+    filaments_synced_at = ""
+    if existing and not host_changed:
+        raw_synced = existing.get("synced_filaments") if isinstance(existing.get("synced_filaments"), list) else []
+        synced_filaments = [t for t in (_sanitize_tray_dict(x) for x in raw_synced[:_MAX_SYNCED_FILAMENTS]) if t is not None]
+        filaments_synced_at = str(existing.get("filaments_synced_at") or "")
+
+    if "selected_filament_slot" in payload:
+        selected_filament_slot = _normalize_selected_filament_slot(payload.get("selected_filament_slot"))
+    elif existing and not host_changed:
+        selected_filament_slot = _normalize_selected_filament_slot(existing.get("selected_filament_slot"))
+    else:
+        selected_filament_slot = ""
+
+    if selected_filament_slot and selected_filament_slot not in ("printer_default", "auto_match"):
+        matched_tray = next((t for t in synced_filaments if t["slot_key"] == selected_filament_slot), None)
+        if matched_tray is not None:
+            if "use_ams" not in payload:
+                use_ams = bool(matched_tray["use_ams"])
+            if "ams_slot" not in payload:
+                ams_slot = int(matched_tray["ams_slot"])
+        else:
+            parsed_slot = _parse_slot_key(selected_filament_slot)
+            if parsed_slot is not None:
+                if "use_ams" not in payload:
+                    use_ams = parsed_slot[0]
+                if "ams_slot" not in payload:
+                    ams_slot = parsed_slot[1]
 
     def _resolve_secret(field: str, clear_flag: str) -> str:
         if payload.get(clear_flag) is True:
@@ -453,8 +793,11 @@ async def upsert_connection(payload: Dict[str, Any]) -> Dict[str, Any]:
         "material_override": mat_override,
         "allow_auto_supports": bool(payload.get("allow_auto_supports", (existing or {}).get("allow_auto_supports", False))),
         "overhang_auto_print_limit_pct": round(overhang_limit, 1),
-        "use_ams": bool(payload.get("use_ams", (existing or {}).get("use_ams", False))),
+        "use_ams": use_ams,
         "ams_slot": ams_slot,
+        "selected_filament_slot": selected_filament_slot,
+        "synced_filaments": synced_filaments,
+        "filaments_synced_at": filaments_synced_at,
         "bed_leveling": bool(payload.get("bed_leveling", (existing or {}).get("bed_leveling", True))),
         "timelapse": bool(payload.get("timelapse", (existing or {}).get("timelapse", False))),
         "auto_dispatch_mode": auto_mode,
@@ -497,6 +840,179 @@ def delete_connection(conn_id: str) -> Dict[str, Any]:
         store["default_connection_id"] = str(store["connections"][0]["id"]) if store["connections"] else ""
     _save_store(store)
     return {"ok": True, "deleted": clean, **list_connections_payload()}
+
+
+def _persist_synced_filaments(conn_id: str, filaments: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    clean = str(conn_id or "").strip()
+    if not clean:
+        return None
+    store = _load_store()
+    idx = next((i for i, c in enumerate(store["connections"]) if str(c.get("id") or "") == clean), None)
+    if idx is None:
+        return None
+    sanitized = [t for t in (_sanitize_tray_dict(x) for x in filaments[:_MAX_SYNCED_FILAMENTS]) if t is not None]
+    synced_at = _now_iso()
+    rec = dict(store["connections"][idx])
+    rec["synced_filaments"] = sanitized
+    rec["filaments_synced_at"] = synced_at
+    store["connections"][idx] = rec
+    _save_store(store)
+    return rec
+
+
+def list_synced_filaments_payload(conn_id: Optional[str] = None) -> Dict[str, Any]:
+    """Read cached synced filaments from `_printer_connections.json` without network I/O."""
+    req_id = None if conn_id in (None, "", "active") else str(conn_id).strip()
+    conn = get_active_connection_raw(req_id)
+    if conn is None:
+        return {
+            "ok": True,
+            "has_connection": False,
+            "connection_id": "",
+            "connection_name": "",
+            "protocol": "",
+            "synced_at": "",
+            "selected_filament_slot": "",
+            "use_ams": False,
+            "ams_slot": 0,
+            "filaments": [],
+            "count": 0,
+        }
+    pub = sanitize_connection_public(conn)
+    fils = pub["synced_filaments"]
+    return {
+        "ok": True,
+        "has_connection": True,
+        "connection_id": pub["id"],
+        "connection_name": pub["name"],
+        "protocol": pub["protocol"],
+        "synced_at": pub["filaments_synced_at"],
+        "selected_filament_slot": pub["selected_filament_slot"],
+        "use_ams": pub["use_ams"],
+        "ams_slot": pub["ams_slot"],
+        "filaments": fils,
+        "count": len(fils),
+    }
+
+
+def resolve_filament_selection(
+    conn: Dict[str, Any],
+    *,
+    slot_key: Optional[str] = None,
+    material: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve explicit, auto-matched, or connection-default filament tray selection."""
+    synced_raw = conn.get("synced_filaments") if isinstance(conn.get("synced_filaments"), list) else []
+    synced = [t for t in (_sanitize_tray_dict(x) for x in synced_raw[:_MAX_SYNCED_FILAMENTS]) if t is not None]
+    default_use_ams = bool(conn.get("use_ams", False))
+    default_slot = _normalize_ams_slot(conn.get("ams_slot", 0), 0)
+
+    req_key = _normalize_selected_filament_slot(slot_key)
+    saved_key = _normalize_selected_filament_slot(conn.get("selected_filament_slot"))
+    eff_key = req_key if (req_key and req_key != "printer_default") else saved_key
+
+    planned_mat = str(material or "").strip()
+    planned_fam = _base_material_family(planned_mat)
+
+    def _from_tray(tray: Dict[str, Any], *, match_mode: str) -> Dict[str, Any]:
+        tray_fam = _base_material_family(tray["material"])
+        mismatch = bool(planned_fam and tray_fam and planned_fam != tray_fam)
+        return {
+            "matched": True,
+            "match_mode": match_mode,
+            "slot_key": tray["slot_key"],
+            "use_ams": bool(tray["use_ams"]),
+            "ams_slot": int(tray["ams_slot"]),
+            "filament_id": str(tray.get("filament_id") or ""),
+            "filament_name": str(tray.get("filament_name") or tray["material"]),
+            "material": str(tray["material"]),
+            "color_hex": str(tray.get("color_hex") or ""),
+            "color_name": str(tray.get("color_name") or ""),
+            "remain_pct": tray.get("remain_pct"),
+            "label": format_filament_label(tray),
+            "material_mismatch": mismatch,
+            "planned_material": planned_mat,
+            "auto_match_missed": False,
+            "explicit_unverified": False,
+        }
+
+    if eff_key == "auto_match":
+        candidates = [
+            t for t in synced
+            if planned_fam and _base_material_family(t["material"]) == planned_fam
+        ]
+        if candidates:
+            best = sorted(
+                candidates,
+                key=lambda t: (
+                    0 if t.get("is_active") else 1,
+                    -(t["remain_pct"] if t.get("remain_pct") is not None else 50),
+                    int(t.get("ams_slot", 0)),
+                ),
+            )[0]
+            return _from_tray(best, match_mode="auto_match")
+        return {
+            "matched": False,
+            "match_mode": "auto_match",
+            "slot_key": "auto_match",
+            "use_ams": default_use_ams,
+            "ams_slot": default_slot,
+            "filament_id": "",
+            "filament_name": "",
+            "material": planned_mat,
+            "color_hex": "",
+            "color_name": "",
+            "remain_pct": None,
+            "label": "",
+            "material_mismatch": False,
+            "planned_material": planned_mat,
+            "auto_match_missed": True,
+            "explicit_unverified": False,
+        }
+
+    if eff_key and eff_key != "printer_default":
+        match = next((t for t in synced if t["slot_key"] == eff_key), None)
+        if match is not None:
+            return _from_tray(match, match_mode="explicit")
+        parsed_slot = _parse_slot_key(eff_key)
+        if parsed_slot is not None:
+            return {
+                "matched": False,
+                "match_mode": "explicit_unverified",
+                "slot_key": eff_key,
+                "use_ams": parsed_slot[0],
+                "ams_slot": parsed_slot[1],
+                "filament_id": "",
+                "filament_name": "",
+                "material": planned_mat,
+                "color_hex": "",
+                "color_name": "",
+                "remain_pct": None,
+                "label": eff_key,
+                "material_mismatch": False,
+                "planned_material": planned_mat,
+                "auto_match_missed": False,
+                "explicit_unverified": True,
+            }
+
+    return {
+        "matched": False,
+        "match_mode": "printer_default",
+        "slot_key": "printer_default",
+        "use_ams": default_use_ams,
+        "ams_slot": default_slot,
+        "filament_id": "",
+        "filament_name": "",
+        "material": planned_mat,
+        "color_hex": "",
+        "color_name": "",
+        "remain_pct": None,
+        "label": "",
+        "material_mismatch": False,
+        "planned_material": planned_mat,
+        "auto_match_missed": False,
+        "explicit_unverified": False,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -551,12 +1067,76 @@ def _pick_slicer_cli(slicer_id: str, protocol: str) -> Optional[Dict[str, Any]]:
     return installed[0]
 
 
+@functools.lru_cache(maxsize=8)
+def _index_bbl_filament_bases(fil_dir_str: str) -> Tuple[Dict[str, Tuple[str, ...]], Dict[str, Tuple[str, ...]]]:
+    """Scan Bambu/Orca `@base.json` filament presets once per directory for exact ID & name matching."""
+    fil_dir = Path(fil_dir_str)
+    by_id: Dict[str, List[str]] = {}
+    by_name: Dict[str, List[str]] = {}
+    if not fil_dir.is_dir():
+        return {}, {}
+    for p in sorted(fil_dir.rglob("*@base.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        base_name = str(data.get("name") or p.stem).strip()
+        if not base_name:
+            continue
+        fid = str(data.get("filament_id") or "").strip().upper()
+        if fid:
+            by_id.setdefault(fid, [])
+            if base_name not in by_id[fid]:
+                by_id[fid].append(base_name)
+        disp = re.sub(r"\s*@base$", "", base_name, flags=re.IGNORECASE).strip().lower()
+        if disp:
+            by_name.setdefault(disp, [])
+            if base_name not in by_name[disp]:
+                by_name[disp].append(base_name)
+    return (
+        {k: tuple(v) for k, v in by_id.items()},
+        {k: tuple(v) for k, v in by_name.items()},
+    )
+
+
+def _find_bbl_filament_for_bases(fil_dir: Path, base_names: Tuple[str, ...], tags: Tuple[str, ...]) -> Optional[Path]:
+    if not base_names or not tags:
+        return None
+    base_set = {b.lower() for b in base_names}
+    base_prefixes = tuple(re.sub(r"\s*@base$", "", b, flags=re.IGNORECASE).strip().lower() for b in base_names)
+    for tag in tags:
+        tag_candidates: List[Path] = []
+        for p in sorted(fil_dir.rglob(f"*@BBL {tag}.json")):
+            if "0.2 nozzle" in p.name:
+                continue
+            tag_candidates.append(p)
+        # First pass: exact JSON "inherits" match
+        for p in tag_candidates:
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            inherits = str(data.get("inherits") or "").strip().lower()
+            if inherits and inherits in base_set:
+                return p
+        # Second pass: filename stem prefix match
+        for p in tag_candidates:
+            low_name = p.name.lower()
+            if any(pref and low_name.startswith(pref) for pref in base_prefixes):
+                return p
+    return None
+
+
 def resolve_slicer_profiles(
     slicer_info: Dict[str, Any],
     *,
     profile_id: str,
     material: str,
     layer_height_mm: str,
+    filament_id: Optional[str] = None,
+    filament_name: Optional[str] = None,
 ) -> Optional[Dict[str, str]]:
     """Locate built-in Bambu/Orca system JSON profiles for headless CLI slicing."""
     bin_path = str(slicer_info.get("path") or "")
@@ -597,22 +1177,56 @@ def resolve_slicer_profiles(
                 break
 
     mat_key = str(material or "petg").strip().lower()
-    mat_label = _MATERIAL_MAP.get(mat_key, "PETG")
+    mat_label = _MATERIAL_MAP.get(mat_key, str(material or "PETG").strip().upper() or "PETG")
     filament_file: Optional[Path] = None
+    filament_match_source = "generic_material"
     fil_dir = bbl_root / "filament"
     if fil_dir.is_dir() and tags:
-        for tag in tags:
-            for pat in (
-                f"Generic {mat_label} @BBL {tag}.json",
-                f"Bambu {mat_label} Basic @BBL {tag}.json",
-                f"*{mat_label}*{tag}*.json",
-            ):
-                matches = [p for p in sorted(fil_dir.glob(pat)) if "0.2 nozzle" not in p.name]
-                if matches:
-                    filament_file = matches[0]
+        by_id, by_name = _index_bbl_filament_bases(str(fil_dir))
+        clean_fid = str(filament_id or "").strip().upper()
+        if clean_fid and clean_fid in by_id:
+            hit = _find_bbl_filament_for_bases(fil_dir, by_id[clean_fid], tags)
+            if hit is not None:
+                filament_file = hit
+                filament_match_source = "filament_id"
+
+        clean_fname = str(filament_name or "").strip().lower()
+        if filament_file is None and clean_fname:
+            base_hits = list(by_name.get(clean_fname, ()))
+            if not base_hits:
+                for b_disp, b_list in by_name.items():
+                    if clean_fname in b_disp or b_disp.endswith(clean_fname):
+                        base_hits.extend(b_list)
+            if base_hits:
+                hit = _find_bbl_filament_for_bases(fil_dir, tuple(dict.fromkeys(base_hits)), tags)
+                if hit is not None:
+                    filament_file = hit
+                    filament_match_source = "filament_name"
+            if filament_file is None:
+                for tag in tags:
+                    matches = [
+                        p for p in sorted(fil_dir.rglob(f"*@BBL {tag}.json"))
+                        if "0.2 nozzle" not in p.name and clean_fname in p.name.lower()
+                    ]
+                    if matches:
+                        filament_file = matches[0]
+                        filament_match_source = "filament_name"
+                        break
+
+        if filament_file is None:
+            for tag in tags:
+                for pat in (
+                    f"Generic {mat_label} @BBL {tag}.json",
+                    f"Bambu {mat_label} Basic @BBL {tag}.json",
+                    f"*{mat_label}*{tag}*.json",
+                ):
+                    matches = [p for p in sorted(fil_dir.glob(pat)) if "0.2 nozzle" not in p.name]
+                    if matches:
+                        filament_file = matches[0]
+                        filament_match_source = "generic_material"
+                        break
+                if filament_file is not None:
                     break
-            if filament_file is not None:
-                break
 
     if not (machine_file and process_file and filament_file):
         return None
@@ -620,6 +1234,7 @@ def resolve_slicer_profiles(
         "machine": str(machine_file),
         "process": str(process_file),
         "filament": str(filament_file),
+        "filament_match_source": filament_match_source,
     }
 
 
@@ -670,12 +1285,27 @@ async def slice_model_for_printer(
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = _SAFE_FILENAME_RE.sub("_", model_path.stem).strip("._") or "orbitscan_part"
 
+    filament_preset_name: Optional[str] = None
+    filament_match_source: Optional[str] = None
     if slicer_info["family"] == "bambu":
+        resolved = conn.get("_resolved_filament") if isinstance(conn.get("_resolved_filament"), dict) else None
+        if resolved is None:
+            resolved = resolve_filament_selection(conn, material=eff_material)
+        prof_material = eff_material
+        prof_fid: Optional[str] = None
+        prof_fname: Optional[str] = None
+        if resolved.get("matched") and str(conn.get("material_override") or "match_project") == "match_project":
+            if resolved.get("material"):
+                prof_material = str(resolved["material"])
+            prof_fid = str(resolved.get("filament_id") or "") or None
+            prof_fname = str(resolved.get("filament_name") or "") or None
         profiles = resolve_slicer_profiles(
             slicer_info,
             profile_id=str(conn.get("profile_id") or "bambu_h2d_h2c"),
-            material=eff_material,
+            material=prof_material,
             layer_height_mm=str(conn.get("layer_height_mm") or "0.20"),
+            filament_id=prof_fid,
+            filament_name=prof_fname,
         )
         if profiles is None:
             return {
@@ -684,9 +1314,11 @@ async def slice_model_for_printer(
                 "output_path": None,
                 "fallback_reason": (
                     f"No matching built-in system preset found in {slicer_info['name']} "
-                    f"for {conn.get('profile_id')} / {eff_material} / {conn.get('layer_height_mm')}mm."
+                    f"for {conn.get('profile_id')} / {prof_material} / {conn.get('layer_height_mm')}mm."
                 ),
             }
+        filament_preset_name = Path(profiles["filament"]).name
+        filament_match_source = str(profiles.get("filament_match_source") or "generic_material")
         out_path = out_dir / f"{stem}.gcode.3mf"
         argv = [
             str(slicer_info["path"]),
@@ -760,6 +1392,8 @@ async def slice_model_for_printer(
         "output_path": str(out_path),
         "gcode_entry": detail,
         "size_bytes": int(out_path.stat().st_size),
+        "filament_preset": filament_preset_name,
+        "filament_match_source": filament_match_source,
     }
 
 
@@ -848,6 +1482,7 @@ async def _bambu_mqtt_exchange(
     *,
     verify_tls: bool = False,
     publish_payload: Optional[Dict[str, Any]] = None,
+    wait_for_ams: bool = False,
     timeout_s: float = 8.0,
 ) -> Dict[str, Any]:
     ctx = _build_bambu_ssl_context(verify_tls)
@@ -877,10 +1512,14 @@ async def _bambu_mqtt_exchange(
             writer.write(_mqtt_build_publish(request_topic, json.dumps(pushall).encode("utf-8")))
         await writer.drain()
 
+        merged_print: Dict[str, Any] = {}
         deadline = asyncio.get_running_loop().time() + timeout_s
         while asyncio.get_running_loop().time() < deadline:
             remaining = max(0.2, deadline - asyncio.get_running_loop().time())
-            pt, pb = await asyncio.wait_for(_mqtt_read_packet(reader), timeout=remaining)
+            try:
+                pt, pb = await asyncio.wait_for(_mqtt_read_packet(reader), timeout=remaining)
+            except asyncio.TimeoutError:
+                break
             if (pt & 0xF0) != 0x30:
                 continue
             _, data = _mqtt_parse_publish(pt, pb)
@@ -889,8 +1528,12 @@ async def _bambu_mqtt_exchange(
             except json.JSONDecodeError:
                 continue
             if isinstance(parsed, dict) and isinstance(parsed.get("print"), dict):
-                return parsed
-        return {}
+                merged_print.update(parsed["print"])
+                if not wait_for_ams:
+                    return {"print": merged_print}
+                if any(k in merged_print for k in ("ams", "vt_tray", "vir_slot")):
+                    return {"print": merged_print}
+        return {"print": merged_print} if merged_print else {}
     finally:
         try:
             writer.write(b"\xe0\x00")
@@ -1011,6 +1654,12 @@ async def probe_printer_status(conn: Dict[str, Any], *, timeout_s: float = 8.0) 
             )
             p = msg.get("print") if isinstance(msg.get("print"), dict) else {}
             gstate = str(p.get("gcode_state") or "UNKNOWN").upper()
+            filaments = parse_bambu_filaments_from_print_report(p)
+            if filaments and conn.get("id"):
+                try:
+                    _persist_synced_filaments(str(conn["id"]), filaments)
+                except Exception:
+                    pass
             return {
                 "connected": bool(p),
                 "printer_idle": gstate in _BAMBU_IDLE_STATES,
@@ -1019,6 +1668,8 @@ async def probe_printer_status(conn: Dict[str, Any], *, timeout_s: float = 8.0) 
                 "bed_temp_c": p.get("bed_temper"),
                 "progress_pct": p.get("mc_percent"),
                 "subtask_name": p.get("subtask_name"),
+                "filaments_count": len(filaments),
+                "synced_filaments": filaments,
                 "error": None if p else "Connected to Bambu MQTT, awaiting status report.",
             }
 
@@ -1102,6 +1753,64 @@ async def probe_printer_status(conn: Dict[str, Any], *, timeout_s: float = 8.0) 
         return {"connected": False, "printer_idle": False, "state": "offline", "error": str(exc)[:240]}
 
 
+async def sync_printer_filaments(conn_id: Optional[str] = None, *, timeout_s: float = 10.0) -> Dict[str, Any]:
+    """Connect to a saved Bambu LAN printer over MQTT TLS, read loaded AMS/spool filaments, and cache them."""
+    req_id = None if conn_id in (None, "", "active") else str(conn_id).strip()
+    conn = get_active_connection_raw(req_id)
+    if conn is None:
+        label = req_id or "active"
+        raise FileNotFoundError(f"Printer connection '{label}' not found")
+    protocol = str(conn.get("protocol") or "bambu_lan").lower()
+    if protocol != "bambu_lan":
+        raise ValueError(f"Filament sync currently requires a Bambu LAN connection (got '{protocol}').")
+    serial = str(conn.get("serial") or "").strip()
+    access_code = str(conn.get("access_code") or "").strip()
+    if not serial or not access_code:
+        raise ValueError("Bambu LAN requires serial number and LAN access code.")
+
+    port = int(conn.get("port") or PROTOCOL_DEFAULT_PORTS.get(protocol, 990))
+    allow_loopback = bool(conn.get("allow_loopback", False))
+    resolve_dns = os.environ.get("ORBITSCAN_SKIP_PRINTER_DNS") != "1"
+    _, _, checked_ip = await validate_printer_host(
+        str(conn.get("host") or ""),
+        port,
+        allow_loopback=allow_loopback,
+        resolve_dns=resolve_dns,
+    )
+    msg = await _bambu_mqtt_exchange(
+        checked_ip,
+        int(conn.get("mqtt_port") or 8883),
+        serial,
+        access_code,
+        verify_tls=bool(conn.get("verify_tls", False)),
+        wait_for_ams=True,
+        timeout_s=timeout_s,
+    )
+    p = msg.get("print") if isinstance(msg.get("print"), dict) else {}
+    filaments = parse_bambu_filaments_from_print_report(p)
+    updated_conn = _persist_synced_filaments(str(conn["id"]), filaments) or conn
+    pub = sanitize_connection_public(updated_conn)
+    gstate = str(p.get("gcode_state") or "UNKNOWN").upper()
+    return {
+        "ok": True,
+        "connection_id": pub["id"],
+        "connection_name": pub["name"],
+        "protocol": pub["protocol"],
+        "synced_at": pub["filaments_synced_at"],
+        "selected_filament_slot": pub["selected_filament_slot"],
+        "filaments": pub["synced_filaments"],
+        "count": len(pub["synced_filaments"]),
+        "status": {
+            "connected": bool(p),
+            "printer_idle": gstate in _BAMBU_IDLE_STATES,
+            "state": gstate.lower(),
+            "nozzle_temp_c": p.get("nozzle_temper"),
+            "bed_temp_c": p.get("bed_temper"),
+        },
+        "connection": pub,
+    }
+
+
 async def upload_to_printer(
     conn: Dict[str, Any],
     file_path: Path,
@@ -1144,7 +1853,9 @@ async def upload_to_printer(
         print_started = False
         print_note = f"Uploaded {safe_name} to Bambu printer via FTPS."
         if start_print:
-            ams_slot = max(0, min(15, int(conn.get("ams_slot", 0))))
+            use_ams = bool(conn.get("use_ams", False))
+            ams_slot = _normalize_ams_slot(conn.get("ams_slot", 0), 0 if use_ams else 254)
+            mapping_slot = ams_slot if use_ams else (ams_slot if ams_slot >= 254 else 0)
             cmd = {
                 "print": {
                     "sequence_id": str(int(datetime.now().timestamp())),
@@ -1157,8 +1868,8 @@ async def upload_to_printer(
                     "flow_cali": False,
                     "vibration_cali": False,
                     "layer_inspect": False,
-                    "use_ams": bool(conn.get("use_ams", False)),
-                    "ams_mapping": [ams_slot],
+                    "use_ams": use_ams,
+                    "ams_mapping": [mapping_slot],
                 }
             }
             resp_msg = await _bambu_mqtt_exchange(
@@ -1408,6 +2119,7 @@ async def dispatch_session_to_printer(
     auto_triggered: bool = False,
     confirm_bed_clear: bool = False,
     version: str = "best",
+    filament_slot: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Slice (when available), check gates, and upload (or optionally print) a session model."""
     conn = get_active_connection_raw(conn_id)
@@ -1482,6 +2194,12 @@ async def dispatch_session_to_printer(
         return record
 
     session_material = str((job or {}).get("material") or (session_data.get("auto_pipeline") or {}).get("material") or "PETG")
+    fil_sel = resolve_filament_selection(conn, slot_key=filament_slot, material=session_material)
+    eff_conn = dict(conn)
+    eff_conn["use_ams"] = bool(fil_sel["use_ams"])
+    eff_conn["ams_slot"] = int(fil_sel["ams_slot"])
+    eff_conn["_resolved_filament"] = fil_sel
+
     if auto_triggered and str(conn.get("auto_dispatch_mode") or "") == "open_in_slicer":
         from backend.server import launch_3mf_in_slicer
 
@@ -1493,6 +2211,9 @@ async def dispatch_session_to_printer(
             "connection_name": conn["name"],
             "auto_triggered": True,
             "model_file": model_path.name,
+            "filament_slot": fil_sel.get("slot_key") or "",
+            "filament_label": fil_sel.get("label") or "",
+            "filament_id": fil_sel.get("filament_id") or "",
             "message": str(launch_res.get("message") or "Opened in local slicer."),
             "timestamp": _now_iso(),
         }
@@ -1501,7 +2222,7 @@ async def dispatch_session_to_printer(
 
     # Attempt headless slicing via allowlisted local CLI
     dispatch_dir = ensure_within_dir(sdir, sdir / "output" / "printer_dispatch")
-    slice_res = await slice_model_for_printer(model_path, dispatch_dir, conn, session_material=session_material)
+    slice_res = await slice_model_for_printer(model_path, dispatch_dir, eff_conn, session_material=session_material)
     upload_path: Optional[Path] = Path(slice_res["output_path"]) if slice_res.get("sliced") and slice_res.get("output_path") else None
 
     if not slice_res.get("sliced"):
@@ -1568,9 +2289,9 @@ async def dispatch_session_to_printer(
     try:
         gcode_entry = str(slice_res.get("gcode_entry") or "").strip()
         if gcode_entry and gcode_entry != "Metadata/plate_1.gcode":
-            up_res = await upload_to_printer(conn, upload_path, start_print=eff_start_print, gcode_entry=gcode_entry)
+            up_res = await upload_to_printer(eff_conn, upload_path, start_print=eff_start_print, gcode_entry=gcode_entry)
         else:
-            up_res = await upload_to_printer(conn, upload_path, start_print=eff_start_print)
+            up_res = await upload_to_printer(eff_conn, upload_path, start_print=eff_start_print)
         msg = str(up_res.get("message") or "Uploaded to printer.")
         if downgraded_reason:
             msg = f"{msg} — {downgraded_reason}"
@@ -1586,6 +2307,10 @@ async def dispatch_session_to_printer(
             "sliced": bool(slice_res.get("sliced")),
             "slicer_used": slice_res.get("slicer_used"),
             "print_started": bool(up_res.get("print_started")),
+            "filament_slot": fil_sel.get("slot_key") or "",
+            "filament_label": fil_sel.get("label") or "",
+            "filament_id": fil_sel.get("filament_id") or "",
+            "filament_preset": slice_res.get("filament_preset"),
             "gates": gate_eval["gates"],
             "downgraded_reason": downgraded_reason or None,
             "message": msg,

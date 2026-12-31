@@ -69,6 +69,26 @@
       "name": "printer_name",
       "type": "string",
       "description": "Target connected printer name when dispatched over LAN"
+    },
+    {
+      "name": "selected_filament",
+      "type": "string",
+      "description": "Resolved synced filament label used for slicing and dispatch"
+    },
+    {
+      "name": "filament_slot",
+      "type": "string",
+      "description": "Canonical filament slot key (printer_default, auto_match, ams:u:t, or ext:id)"
+    },
+    {
+      "name": "ams_slot",
+      "type": "integer",
+      "description": "Mapped printer AMS/AMS HT/external spool slot index"
+    },
+    {
+      "name": "filament_id",
+      "type": "string",
+      "description": "Bambu filament profile ID (tray_info_idx) matched during slicing"
     }
   ],
   "events": [
@@ -96,6 +116,22 @@
         "Generic 220x220 Bed"
       ],
       "default": "Bambu Lab H2D / H2C (325x320)"
+    },
+    {
+      "name": "filament_slot",
+      "label": "Synced Printer Filament (AMS / Spool)",
+      "type": "select",
+      "options": [
+        {
+          "value": "printer_default",
+          "label": "Use Printer Default Slot"
+        },
+        {
+          "value": "auto_match",
+          "label": "Auto-Match Loaded Spool to Material"
+        }
+      ],
+      "default": "printer_default"
     },
     {
       "name": "material",

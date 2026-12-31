@@ -292,3 +292,270 @@ def test_all_gates_and_one_shot_bed_clear_arm_latch(
     assert uploaded_flags == [True]
     after = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
     assert after["auto_print_arm"]["armed"] is False
+
+
+def test_parse_bambu_filaments_multi_ams_ht_and_external_spools() -> None:
+    report = {
+        "gcode_state": "IDLE",
+        "ams": {
+            "tray_now": "1",
+            "ams": [
+                {
+                    "id": "0",
+                    "tray": [
+                        {"id": "0", "tray_type": "PLA", "tray_sub_brands": "Bambu PLA Basic", "tray_color": "FFFFFFFF", "tray_info_idx": "GFA00", "remain": 80, "nozzle_temp_min": "190", "nozzle_temp_max": "230"},
+                        {"id": "1", "tray_type": "PETG", "tray_sub_brands": "Bambu PETG HF", "tray_color": "00AE42FF", "tray_info_idx": "GFG02", "remain": 65, "nozzle_temp_min": "230", "nozzle_temp_max": "260", "bed_temp": "70"},
+                        {"id": "2", "tray_type": ""},  # empty slot skipped
+                    ],
+                },
+                {
+                    "id": "128",
+                    "tray": [
+                        {"id": "0", "tray_type": "PA6-CF", "tray_sub_brands": "Bambu PA6-CF", "tray_color": "161616FF", "tray_info_idx": "GFN05", "remain": -1},
+                    ],
+                },
+            ],
+        },
+        "vt_tray": {"id": "254", "tray_type": "TPU", "tray_sub_brands": "Generic TPU 95A", "tray_color": "FF6A13FF", "tray_info_idx": "GFU99", "remain": 40},
+        "vir_slot": [
+            {"id": "254", "tray_type": "PLA"},  # duplicate of vt_tray skipped
+            {"id": "255", "tray_type": "ASA", "tray_sub_brands": "Bambu ASA", "tray_color": "0066CCFF", "tray_info_idx": "GFB01", "remain": 90},
+        ],
+    }
+
+    trays = printer_bridge.parse_bambu_filaments_from_print_report(report)
+    assert len(trays) == 5
+    by_key = {t["slot_key"]: t for t in trays}
+
+    a1 = by_key["ams:0:0"]
+    assert a1["slot_label"] == "A1" and a1["color_hex"] == "#FFFFFF" and a1["color_name"] == "White"
+    assert a1["is_active"] is False and a1["use_ams"] is True and a1["ams_slot"] == 0
+
+    a2 = by_key["ams:0:1"]
+    assert a2["slot_label"] == "A2" and a2["ams_slot"] == 1 and a2["is_active"] is True
+    assert a2["color_hex"] == "#00AE42" and a2["color_name"] == "Green"
+    assert a2["filament_id"] == "GFG02" and a2["remain_pct"] == 65
+    assert "[Active]" in printer_bridge.format_filament_label(a2)
+
+    ht1 = by_key["ams:128:0"]
+    assert ht1["source"] == "ams_ht" and ht1["ams_slot"] == 128 and ht1["remain_pct"] is None
+    assert ht1["slot_label"] == "HT1" and ht1["color_name"] == "Black"
+
+    ext1 = by_key["ext:254"]
+    assert ext1["source"] == "external" and ext1["use_ams"] is False and ext1["ams_slot"] == 254
+    assert ext1["material"] == "TPU" and ext1["color_name"] == "Orange"
+
+    ext2 = by_key["ext:255"]
+    assert ext2["slot_label"] == "Ext 2" and ext2["material"] == "ASA" and ext2["color_name"] == "Blue"
+
+
+def test_bambu_mqtt_exchange_merges_delta_and_pushall_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import struct
+
+    frames: list[bytes] = [
+        b"\x20\x02\x00\x00",  # CONNACK ok
+        b"\x90\x03\x00\x01\x00",  # SUBACK
+        printer_bridge._mqtt_build_publish("device/S1/report", json.dumps({"print": {"gcode_state": "IDLE", "bed_temper": 25}}).encode("utf-8")),
+        printer_bridge._mqtt_build_publish(
+            "device/S1/report",
+            json.dumps({"print": {"ams": {"tray_now": "0", "ams": [{"id": "0", "tray": [{"id": "0", "tray_type": "PETG", "tray_color": "00AE42FF"}]}]}}}).encode("utf-8"),
+        ),
+    ]
+    buf = bytearray()
+    for f in frames:
+        buf.extend(f)
+
+    class _FakeReader:
+        def __init__(self, data: bytes):
+            self._data = data
+            self._pos = 0
+
+        async def readexactly(self, n: int) -> bytes:
+            if self._pos + n > len(self._data):
+                raise asyncio.TimeoutError()
+            chunk = self._data[self._pos : self._pos + n]
+            self._pos += n
+            return chunk
+
+    class _FakeWriter:
+        def write(self, data: bytes) -> None:
+            del data
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+        async def wait_closed(self) -> None:
+            return None
+
+    async def _fake_open_conn(host, port, ssl=None):
+        del host, port, ssl
+        return _FakeReader(bytes(buf)), _FakeWriter()
+
+    monkeypatch.setattr(asyncio, "open_connection", _fake_open_conn)
+    _ = struct  # keep symmetry with packet helpers
+    merged = asyncio.run(
+        printer_bridge._bambu_mqtt_exchange("192.168.1.50", 8883, "S1", "code", wait_for_ams=True, timeout_s=2.0)
+    )
+    assert merged["print"]["gcode_state"] == "IDLE"
+    assert "ams" in merged["print"]
+    trays = printer_bridge.parse_bambu_filaments_from_print_report(merged["print"])
+    assert len(trays) == 1 and trays[0]["material"] == "PETG"
+
+
+def test_resolve_slicer_profiles_matches_exact_filament_id_name_and_fallback(tmp_path: Path) -> None:
+    app_bin = tmp_path / "BambuStudio.app" / "Contents" / "MacOS" / "BambuStudio"
+    bbl = tmp_path / "BambuStudio.app" / "Contents" / "Resources" / "profiles" / "BBL"
+    (bbl / "machine").mkdir(parents=True)
+    (bbl / "process").mkdir(parents=True)
+    (bbl / "filament" / "SUNLU").mkdir(parents=True)
+
+    (bbl / "machine" / "Bambu Lab H2C 0.4 nozzle.json").write_text(json.dumps({"name": "H2C"}), encoding="utf-8")
+    (bbl / "process" / "0.20mm Standard @BBL H2C.json").write_text(json.dumps({"name": "std"}), encoding="utf-8")
+    (bbl / "filament" / "Bambu PETG HF @base.json").write_text(
+        json.dumps({"name": "Bambu PETG HF @base", "filament_id": "GFG02"}), encoding="utf-8"
+    )
+    (bbl / "filament" / "Bambu PETG HF @BBL H2C.json").write_text(
+        json.dumps({"name": "Bambu PETG HF @BBL H2C", "inherits": "Bambu PETG HF @base"}), encoding="utf-8"
+    )
+    (bbl / "filament" / "SUNLU" / "SUNLU PLA+ @base.json").write_text(
+        json.dumps({"name": "SUNLU PLA+ @base", "filament_id": "GFSNL05"}), encoding="utf-8"
+    )
+    (bbl / "filament" / "SUNLU" / "SUNLU PLA+ @BBL H2C.json").write_text(
+        json.dumps({"name": "SUNLU PLA+ @BBL H2C", "inherits": "SUNLU PLA+ @base"}), encoding="utf-8"
+    )
+    (bbl / "filament" / "Generic PETG @BBL H2C.json").write_text(
+        json.dumps({"name": "Generic PETG @BBL H2C"}), encoding="utf-8"
+    )
+
+    slicer_info = {"path": str(app_bin)}
+    printer_bridge._index_bbl_filament_bases.cache_clear()
+
+    # 1) Exact filament_id match (incl. nested brand subdirectory)
+    r_id = printer_bridge.resolve_slicer_profiles(
+        slicer_info, profile_id="bambu_h2d_h2c", material="PLA", layer_height_mm="0.20", filament_id="GFSNL05"
+    )
+    assert r_id is not None and r_id["filament_match_source"] == "filament_id"
+    assert r_id["filament"].endswith("SUNLU PLA+ @BBL H2C.json")
+
+    # 2) Exact filament_name match
+    r_name = printer_bridge.resolve_slicer_profiles(
+        slicer_info, profile_id="bambu_h2d_h2c", material="PETG", layer_height_mm="0.20", filament_name="Bambu PETG HF"
+    )
+    assert r_name is not None and r_name["filament_match_source"] == "filament_name"
+    assert r_name["filament"].endswith("Bambu PETG HF @BBL H2C.json")
+
+    # 3) Generic material fallback
+    r_gen = printer_bridge.resolve_slicer_profiles(
+        slicer_info, profile_id="bambu_h2d_h2c", material="PETG", layer_height_mm="0.20", filament_id="UNKNOWN99"
+    )
+    assert r_gen is not None and r_gen["filament_match_source"] == "generic_material"
+    assert r_gen["filament"].endswith("Generic PETG @BBL H2C.json")
+
+
+def test_sync_filaments_api_auth_redaction_and_slot_dispatch(
+    isolated_printers: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    total, missing, orphans = auth_matrix.audit_app_route_coverage(server_mod.app)
+    assert total > 0 and missing == [] and orphans == []
+    assert auth_matrix.policy_tier_for_request("/api/printers/filaments", "GET") == auth_matrix.TIER_PAIRED_DEVICE
+    assert auth_matrix.policy_tier_for_request("/api/printers/connections/c1/sync-filaments", "POST") == auth_matrix.TIER_MASTER
+
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "master-tok")
+    client = TestClient(server_mod.app)
+    assert client.get("/api/printers/filaments").status_code == 401
+    assert client.post("/api/printers/connections/active/sync-filaments").status_code == 401
+
+    hdr = {"Authorization": "Bearer master-tok"}
+    r_save = client.post(
+        "/api/printers/connections",
+        headers=hdr,
+        json={"name": "Shop H2C", "protocol": "bambu_lan", "host": "192.168.1.50", "serial": "01P00A999888777", "access_code": "87654321"},
+    )
+    assert r_save.status_code == 200
+    cid = r_save.json()["connection"]["id"]
+
+    async def _fake_mqtt(*args, **kwargs):
+        del args, kwargs
+        return {
+            "print": {
+                "gcode_state": "IDLE",
+                "ams": {
+                    "tray_now": "1",
+                    "ams": [
+                        {
+                            "id": "0",
+                            "tray": [
+                                {"id": "0", "tray_type": "PLA", "tray_sub_brands": "Bambu PLA Basic", "tray_color": "FFFFFFFF", "tray_info_idx": "GFA00", "remain": 50},
+                                {"id": "1", "tray_type": "PETG", "tray_sub_brands": "Bambu PETG HF", "tray_color": "00AE42FF", "tray_info_idx": "GFG02", "remain": 85},
+                            ],
+                        }
+                    ],
+                },
+                "vt_tray": {"id": "254", "tray_type": "TPU", "tray_sub_brands": "Generic TPU", "tray_color": "FF6A13FF", "remain": 30},
+            }
+        }
+
+    monkeypatch.setattr(printer_bridge, "_bambu_mqtt_exchange", _fake_mqtt)
+    r_sync = client.post("/api/printers/connections/active/sync-filaments", headers=hdr)
+    assert r_sync.status_code == 200, r_sync.text
+    sync_body = r_sync.json()
+    assert sync_body["count"] == 3
+    assert "01P00A999888777" not in json.dumps(sync_body)
+    assert "87654321" not in json.dumps(sync_body)
+
+    r_list = client.get("/api/printers/filaments", headers=hdr)
+    assert r_list.status_code == 200 and r_list.json()["count"] == 3
+
+    # Verify auto_match picks active matching PETG slot, ext:254 disables use_ams, mismatch is detected
+    raw_conn = printer_bridge.get_connection_raw(cid)
+    assert raw_conn is not None
+    sel_auto = printer_bridge.resolve_filament_selection(raw_conn, slot_key="auto_match", material="PETG")
+    assert sel_auto["matched"] is True and sel_auto["slot_key"] == "ams:0:1" and sel_auto["use_ams"] is True and sel_auto["ams_slot"] == 1
+    sel_ext = printer_bridge.resolve_filament_selection(raw_conn, slot_key="ext:254", material="PETG")
+    assert sel_ext["matched"] is True and sel_ext["use_ams"] is False and sel_ext["ams_slot"] == 254 and sel_ext["material_mismatch"] is True
+
+    # Verify host change clears synced filaments so stale spools never leak
+    r_move = client.post("/api/printers/connections", headers=hdr, json={"id": cid, "host": "192.168.1.90"})
+    assert r_move.status_code == 200
+    assert r_move.json()["connection"]["synced_filaments"] == []
+
+    # Verify dispatch_session_to_printer forwards explicit slot's use_ams and ams_slot to upload_to_printer
+    asyncio.run(printer_bridge.upsert_connection({"id": cid, "host": "192.168.1.50", "serial": "01P00A999888777", "access_code": "87654321"}))
+    asyncio.run(printer_bridge.sync_printer_filaments(cid))
+    sid = "scan_fil_disp"
+    sdir = isolated_printers / sid
+    (sdir / "output").mkdir(parents=True)
+    (sdir / "output" / "rebuilt_cad_mm.3mf").write_bytes(b"3mf")
+    sdata = {"id": sid, "name": "Part", "metrology": {"calibrated": True}}
+    (sdir / "session.json").write_text(json.dumps(sdata), encoding="utf-8")
+
+    seen_uploads: list[tuple[bool, int]] = []
+
+    async def _fake_slice(model_path, out_dir, conn_obj, session_material="PETG"):
+        del model_path, conn_obj, session_material
+        p = out_dir / "part.gcode.3mf"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        return {"sliced": True, "slicer_used": "Bambu Studio", "output_path": str(p), "filament_preset": "Bambu PETG HF @BBL H2C.json"}
+
+    async def _fake_upload(conn_obj, file_path, start_print=False, gcode_entry="Metadata/plate_1.gcode", timeout_s=60.0):
+        del file_path, gcode_entry, timeout_s
+        seen_uploads.append((bool(conn_obj.get("use_ams")), int(conn_obj.get("ams_slot"))))
+        return {"ok": True, "protocol": "bambu_lan", "remote_filename": "part.gcode.3mf", "print_started": start_print, "message": "ok"}
+
+    monkeypatch.setattr(printer_bridge, "slice_model_for_printer", _fake_slice)
+    monkeypatch.setattr(printer_bridge, "upload_to_printer", _fake_upload)
+
+    d1 = asyncio.run(printer_bridge.dispatch_session_to_printer(sid, sdir, sdata, conn_id=cid, filament_slot="ams:0:1"))
+    d2 = asyncio.run(printer_bridge.dispatch_session_to_printer(sid, sdir, sdata, conn_id=cid, filament_slot="ext:254"))
+    assert d1["ok"] is True and d1["filament_id"] == "GFG02"
+    assert d2["ok"] is True and d2["filament_slot"] == "ext:254"
+    assert seen_uploads == [(True, 1), (False, 254)]

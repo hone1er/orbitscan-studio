@@ -94,9 +94,44 @@ export function summarizeGateChecklist(gatesObj) {
     .map(([key, label]) => ({ key, label, passed: Boolean(g[key]) }));
 }
 
+export function isValidAmsSlot(slot) {
+  const n = Math.round(Number(slot));
+  if (!Number.isFinite(n)) return false;
+  return (n >= 0 && n <= 15) || (n >= 128 && n <= 135) || (n >= 254 && n <= 255);
+}
+
+export function sanitizeHexColor(rawHex) {
+  const s = String(rawHex || "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : "";
+}
+
+export function formatFilamentSlotOption(tray) {
+  if (!tray || typeof tray !== "object") return "Filament";
+  const unitLabel = String(tray.unit_label || "").trim();
+  const slotLabel = String(tray.slot_label || "").trim();
+  const slotPart = unitLabel && slotLabel && unitLabel !== slotLabel
+    ? `${unitLabel} · ${slotLabel}`
+    : (slotLabel || unitLabel || String(tray.slot_key || "Slot"));
+  const name = String(tray.filament_name || tray.material || "Filament").trim();
+  const details = [];
+  const colorName = String(tray.color_name || "").trim();
+  if (colorName) details.push(colorName);
+  const remain = Number(tray.remain_pct);
+  if (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(remain) && remain >= 0) {
+    details.push(`${Math.max(0, Math.min(100, Math.round(remain)))}%`);
+  }
+  const suffix = details.length ? ` (${details.join(", ")})` : "";
+  const active = tray.is_active ? " [Active]" : "";
+  return `${slotPart} — ${name}${suffix}${active}`;
+}
+
 export function buildConnectionPayload(fields = {}) {
   const protocol = String(fields.protocol || "bambu_lan").toLowerCase();
   const def = PROTOCOL_DEFAULTS[protocol] || PROTOCOL_DEFAULTS.bambu_lan;
+  const rawSlot = Number(fields.ams_slot);
+  const amsSlot = fields.ams_slot !== undefined && fields.ams_slot !== "" && isValidAmsSlot(rawSlot)
+    ? Math.round(rawSlot)
+    : 0;
   const out = {
     name: String(fields.name || "").trim(),
     protocol,
@@ -113,11 +148,14 @@ export function buildConnectionPayload(fields = {}) {
     auto_dispatch_mode: String(fields.auto_dispatch_mode || "off"),
     fallback_when_no_slicer: String(fields.fallback_when_no_slicer || "open_in_slicer"),
     use_ams: Boolean(fields.use_ams),
-    ams_slot: Number.isFinite(Number(fields.ams_slot)) ? Math.max(0, Math.min(15, Math.round(Number(fields.ams_slot)))) : 0,
+    ams_slot: amsSlot,
     bed_leveling: fields.bed_leveling !== false,
     enabled: fields.enabled !== false,
     set_default: fields.set_default === true,
   };
+  if (fields.selected_filament_slot !== undefined) {
+    out.selected_filament_slot = String(fields.selected_filament_slot || "").trim();
+  }
   if (fields.id) out.id = String(fields.id).trim();
   for (const sec of ["serial", "access_code", "api_key", "username", "password"]) {
     const val = String(fields[sec] || "").trim();
@@ -135,6 +173,7 @@ export function createPrinterConnectController({
   getCurrentSessionId = () => "",
   getActivePrinterProfileId = () => "bambu_h2d_h2c",
   onOpenPrintersDrawer = () => {},
+  onFilamentsSynced = () => {},
 } = {}) {
   let connections = [];
   let defaultConnectionId = "";
@@ -144,6 +183,10 @@ export function createPrinterConnectController({
   let dispatchState = null;
   let printConfirmOpen = false;
   let busy = false;
+  let stage3SelectedFilamentSlot = "printer_default";
+  let lastActiveConnId = "";
+  let drawerSelectedFilamentSlot = "";
+  let lastDrawerEditId = "";
 
   let formRefs = null;
 
@@ -163,6 +206,93 @@ export function createPrinterConnectController({
       sel.appendChild(opt);
     }
     return sel;
+  }
+
+  function mergeUpdatedConnection(updatedConn) {
+    if (!updatedConn || !updatedConn.id) return;
+    const idx = connections.findIndex((c) => c.id === updatedConn.id);
+    if (idx >= 0) {
+      connections[idx] = updatedConn;
+    } else {
+      connections.push(updatedConn);
+    }
+    if (dispatchState?.connection?.id === updatedConn.id) {
+      dispatchState.connection = updatedConn;
+    }
+  }
+
+  async function syncFilamentsForConnection(connId) {
+    if (!connId || busy) return null;
+    busy = true;
+    try {
+      const res = await apiFetch(`/api/printers/connections/${encodeURIComponent(connId)}/sync-filaments`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastFn("Filament sync failed", data.detail || `HTTP ${res.status}`, "error");
+        return null;
+      }
+      if (data.connection) mergeUpdatedConnection(data.connection);
+      if (data.status) lastTestById.set(connId, data.status);
+      const count = Number(data.count || (data.filaments || []).length || 0);
+      showToastFn(
+        count > 0 ? `Synced ${count} filament${count === 1 ? "" : "s"}` : "No loaded filaments reported",
+        count > 0
+          ? `Loaded from ${data.connection_name || "printer"}. Select an exact spool in Printers, Review, or Extensions.`
+          : "Ensure spools are loaded and the printer is idle on LAN, then retry.",
+        count > 0 ? "ok" : "warn"
+      );
+      renderDrawer();
+      renderStage3AndStage1();
+      try {
+        onFilamentsSynced(data);
+      } catch (_) {}
+      return data;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveQuickDefaultFilament(conn, nextSlotKey, tray = null) {
+    if (!conn || !conn.id || busy) return;
+    busy = true;
+    try {
+      const payload = {
+        id: conn.id,
+        selected_filament_slot: nextSlotKey,
+      };
+      if (tray) {
+        payload.use_ams = Boolean(tray.use_ams);
+        payload.ams_slot = Number(tray.ams_slot);
+      }
+      const res = await apiFetch("/api/printers/connections", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToastFn("Could not save default filament", data.detail || `HTTP ${res.status}`, "error");
+        return;
+      }
+      connections = Array.isArray(data.connections) ? data.connections : connections;
+      defaultConnectionId = data.default_connection_id || defaultConnectionId;
+      drawerSelectedFilamentSlot = data.connection?.selected_filament_slot || nextSlotKey;
+      if (data.connection) mergeUpdatedConnection(data.connection);
+      showToastFn(
+        "Default filament updated",
+        tray ? formatFilamentSlotOption(tray) : (nextSlotKey === "auto_match" ? "Auto-match loaded spool to material" : "Printer default"),
+        "ok"
+      );
+      renderDrawer();
+      renderStage3AndStage1();
+      try {
+        onFilamentsSynced(data);
+      } catch (_) {}
+    } finally {
+      busy = false;
+    }
   }
 
   function renderDrawer() {
@@ -206,6 +336,10 @@ export function createPrinterConnectController({
     }
 
     const editing = connections.find((c) => c.id === editingId) || null;
+    if ((editing?.id || "") !== lastDrawerEditId) {
+      lastDrawerEditId = editing?.id || "";
+      drawerSelectedFilamentSlot = editing?.selected_filament_slot || "";
+    }
     const protoInit = editing?.protocol || "bambu_lan";
     const protoMeta = PROTOCOL_DEFAULTS[protoInit] || PROTOCOL_DEFAULTS.bambu_lan;
 
@@ -374,6 +508,9 @@ export function createPrinterConnectController({
       "data-testid": "printer-conn-save-btn",
       on: { click: async () => {
         if (busy) return;
+        const selectedTray = Array.isArray(editing?.synced_filaments)
+          ? editing.synced_filaments.find((t) => t.slot_key === drawerSelectedFilamentSlot)
+          : null;
         const payload = buildConnectionPayload({
           id: editing?.id || "",
           name: nameIn.value,
@@ -387,6 +524,9 @@ export function createPrinterConnectController({
           auto_dispatch_mode: autoModeSel.value,
           fallback_when_no_slicer: fallbackSel.value,
           allow_auto_supports: supportsChk.checked,
+          use_ams: selectedTray ? Boolean(selectedTray.use_ams) : Boolean(editing?.use_ams),
+          ams_slot: selectedTray ? Number(selectedTray.ams_slot) : Number(editing?.ams_slot || 0),
+          selected_filament_slot: editing ? drawerSelectedFilamentSlot : "",
           set_default: !editing || editing.id === defaultConnectionId,
           serial: serialIn.value,
           access_code: codeIn.value,
@@ -437,6 +577,7 @@ export function createPrinterConnectController({
             return;
           }
           lastTestById.set(editing.id, data.status || {});
+          if (data.connection) mergeUpdatedConnection(data.connection);
           const pill = formatPrinterStatusPill(data.status);
           showToastFn(
             data.ok ? "Printer reachable" : "Printer offline / check settings",
@@ -444,11 +585,79 @@ export function createPrinterConnectController({
             data.ok ? "ok" : "warn"
           );
           renderDrawer();
+          renderStage3AndStage1();
+          if (Array.isArray(data.connection?.synced_filaments) && data.connection.synced_filaments.length > 0) {
+            try {
+              onFilamentsSynced(data);
+            } catch (_) {}
+          }
         } finally {
           busy = false;
         }
       } },
     }, "Test Connection");
+
+    const syncFilBtn = (editing && editing.protocol === "bambu_lan") ? el("button", {
+      type: "button",
+      class: "sm",
+      "data-testid": "printer-conn-sync-filaments-btn",
+      on: { click: () => syncFilamentsForConnection(editing.id) },
+    }, "Sync Filaments") : null;
+
+    let filamentsSection = null;
+    if (editing && editing.protocol === "bambu_lan") {
+      const trays = Array.isArray(editing.synced_filaments) ? editing.synced_filaments : [];
+      const syncedAt = String(editing.filaments_synced_at || "").trim();
+      const filChildren = [
+        el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:6px;" }, [
+          el("span", { style: "font-size:11px;font-weight:700;color:var(--text);" }, "Loaded Printer Filaments"),
+          el("span", { style: "font-size:10.5px;color:var(--muted);" }, syncedAt ? `Synced ${syncedAt}` : "Not synced yet"),
+        ]),
+      ];
+      if (trays.length > 0) {
+        const chipGrid = el("div", { style: "display:flex;flex-wrap:wrap;gap:5px;" });
+        const autoSelected = drawerSelectedFilamentSlot === "auto_match";
+        chipGrid.appendChild(el("button", {
+          type: "button",
+          class: `sm ${autoSelected ? "primary" : "ghost"}`,
+          style: "font-size:11px;padding:4px 8px;",
+          "data-testid": "printer-fil-chip-auto",
+          on: { click: () => saveQuickDefaultFilament(editing, "auto_match", null) },
+        }, "Auto-Match Material"));
+
+        for (const tray of trays) {
+          const isSel = drawerSelectedFilamentSlot === tray.slot_key;
+          const safeHex = sanitizeHexColor(tray.color_hex);
+          const dot = el("span", {
+            style: `display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid rgba(255,255,255,0.45);background-color:${safeHex || "#64748b"};flex-shrink:0;`,
+            "aria-hidden": "true",
+          });
+          const pctTxt = (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(Number(tray.remain_pct)))
+            ? ` ${Math.round(Number(tray.remain_pct))}%`
+            : "";
+          const labelTxt = `${tray.slot_label || tray.slot_key} · ${tray.filament_name || tray.material}${pctTxt}${tray.is_active ? " ★" : ""}`;
+          chipGrid.appendChild(el("button", {
+            type: "button",
+            class: `sm ${isSel ? "primary" : "ghost"}`,
+            style: "display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:4px 8px;",
+            title: formatFilamentSlotOption(tray),
+            "data-testid": `printer-fil-chip-${tray.slot_key}`,
+            on: { click: () => saveQuickDefaultFilament(editing, tray.slot_key, tray) },
+          }, [dot, el("span", {}, labelTxt)]));
+        }
+        filChildren.push(chipGrid);
+      } else {
+        filChildren.push(el(
+          "div",
+          { style: "font-size:11px;color:var(--muted);line-height:1.4;" },
+          "Click Sync Filaments to read loaded AMS & external spools from your Bambu printer."
+        ));
+      }
+      filamentsSection = el("div", {
+        style: "display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;border:1px solid var(--border);background:rgba(15,23,42,0.4);",
+        "data-testid": "printer-conn-filaments-list",
+      }, filChildren);
+    }
 
     const newBtn = editing ? el("button", {
       type: "button",
@@ -493,6 +702,7 @@ export function createPrinterConnectController({
       el("div", { style: "display:grid;grid-template-columns:1fr 90px;gap:6px;" }, [hostIn, portIn]),
       hintBox,
       bambuFields,
+      filamentsSection,
       apiFields,
       digestFields,
       el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:6px;" }, [slicerSel, layerSel]),
@@ -502,7 +712,7 @@ export function createPrinterConnectController({
       autoModeSel,
       el("label", { style: "font-size:11px;color:var(--muted);" }, "If no local slicer CLI is available:"),
       fallbackSel,
-      el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;" }, [saveBtn, testBtn, newBtn, delBtn]),
+      el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;" }, [saveBtn, testBtn, syncFilBtn, newBtn, delBtn]),
     ]);
     wrap.appendChild(form);
     drawerHostEl.appendChild(wrap);
@@ -554,6 +764,7 @@ export function createPrinterConnectController({
           start_print: Boolean(startPrint),
           confirm_bed_clear: Boolean(confirmBedClear),
           version: "best",
+          filament_slot: conn.protocol === "bambu_lan" ? stage3SelectedFilamentSlot : "printer_default",
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -575,6 +786,11 @@ export function createPrinterConnectController({
 
   function renderStage3AndStage1() {
     const conn = dispatchState?.connection || activeConnection();
+    const activeId = conn?.id || "";
+    if (activeId !== lastActiveConnId) {
+      lastActiveConnId = activeId;
+      stage3SelectedFilamentSlot = "printer_default";
+    }
     const arm = dispatchState?.auto_print_arm || { armed: false };
     const gates = summarizeGateChecklist(dispatchState?.gates);
     const lastDisp = dispatchState?.last_printer_dispatch || null;
@@ -620,6 +836,38 @@ export function createPrinterConnectController({
             }, `${g.passed ? "✓" : "○"} ${g.label}`));
           }
           card.appendChild(gateRow);
+        }
+
+        if (conn.protocol === "bambu_lan") {
+          const syncedTrays = Array.isArray(conn.synced_filaments) ? conn.synced_filaments : [];
+          const defSuffix = conn.selected_filament_slot ? ` (${conn.selected_filament_slot})` : "";
+          const filOptions = [
+            ["printer_default", `Use Printer Default${defSuffix}`],
+            ["auto_match", "Auto-Match Loaded Spool to Material"],
+            ...syncedTrays.map((t) => [String(t.slot_key || ""), formatFilamentSlotOption(t)]),
+          ];
+          if (!filOptions.some(([v]) => v === stage3SelectedFilamentSlot)) {
+            stage3SelectedFilamentSlot = "printer_default";
+          }
+          const filSel = makeSelect(filOptions, stage3SelectedFilamentSlot, "s4-filament-slot-select", "Printer filament slot");
+          filSel.style.cssText = "flex:1;min-width:0;font-size:11.5px;";
+          filSel.addEventListener("change", () => {
+            stage3SelectedFilamentSlot = filSel.value || "printer_default";
+          });
+          const quickSyncBtn = el("button", {
+            type: "button",
+            class: "ghost sm",
+            style: "white-space:nowrap;",
+            "data-testid": "s4-sync-filaments-btn",
+            on: { click: () => syncFilamentsForConnection(conn.id) },
+          }, "↻ Sync");
+          card.appendChild(el("div", {
+            style: "display:flex;align-items:center;gap:6px;",
+          }, [
+            el("span", { style: "font-size:11px;color:var(--muted);white-space:nowrap;" }, "Filament"),
+            filSel,
+            quickSyncBtn,
+          ]));
         }
 
         const armChk = el("input", {

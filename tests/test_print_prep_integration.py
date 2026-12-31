@@ -539,3 +539,140 @@ def test_print_prep_end_to_end_via_studio_advisor_proxy(
     assert out["job"]["plan"]["agent_advisor"]["via"] == "studio_proxy"
     assert out["job"]["plan"]["agent_advisor"]["used"] is True
     assert int(out["outputs"]["walls"]) >= 5
+
+
+def test_bambu_extension_synced_filaments_manifest_dispatch_and_mismatch_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import zipfile
+
+    from backend import printer_bridge
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir(parents=True)
+    monkeypatch.setattr(printer_bridge, "SCANS_DIR", scans_dir)
+    monkeypatch.setenv("ORBITSCAN_SKIP_PRINTER_DNS", "1")
+    monkeypatch.setenv("ORBITSCAN_SKIP_SLICER_LAUNCH", "1")
+
+    asyncio.run(printer_bridge.upsert_connection({
+        "name": "Lab H2C",
+        "protocol": "bambu_lan",
+        "host": "192.168.1.50",
+        "serial": "01P00A000111222",
+        "access_code": "11223344",
+    }))
+
+    async def _fake_mqtt(*args, **kwargs):
+        del args, kwargs
+        return {
+            "print": {
+                "gcode_state": "IDLE",
+                "ams": {
+                    "tray_now": "1",
+                    "ams": [
+                        {
+                            "id": "0",
+                            "tray": [
+                                {"id": "0", "tray_type": "PLA", "tray_sub_brands": "Bambu PLA Basic", "tray_color": "FFFFFFFF", "tray_info_idx": "GFA00", "remain": 70},
+                                {"id": "1", "tray_type": "PETG", "tray_sub_brands": "Bambu PETG HF", "tray_color": "00AE42FF", "tray_info_idx": "GFG02", "remain": 90},
+                            ],
+                        }
+                    ],
+                },
+                "vt_tray": {"id": "254", "tray_type": "TPU", "tray_sub_brands": "Generic TPU", "tray_color": "FF6A13FF", "remain": 45},
+            }
+        }
+
+    monkeypatch.setattr(printer_bridge, "_bambu_mqtt_exchange", _fake_mqtt)
+
+    bambu_mod = _load_module("ext_bambu_filaments_test_mod", BAMBU_SERVER_PATH)
+    monkeypatch.setattr(bambu_mod, "JOBS_DIR", tmp_path / "bambu_jobs")
+    (tmp_path / "bambu_jobs").mkdir(parents=True)
+    bambu_mod._JOBS.clear()
+
+    tc = TestClient(bambu_mod.app)
+
+    # Sync through extension endpoint
+    r_sync = tc.post("/sync-filaments", json={})
+    assert r_sync.status_code == 200, r_sync.text
+    assert r_sync.json()["count"] == 3
+    assert "11223344" not in json.dumps(r_sync.json())
+
+    r_fil = tc.get("/filaments")
+    assert r_fil.status_code == 200 and r_fil.json()["count"] == 3
+
+    # Dynamic manifest injects exact synced options (zero MQTT call)
+    r_man = tc.get("/manifest.json")
+    assert r_man.status_code == 200
+    fil_field = next(f for f in r_man.json()["fields"] if f["name"] == "filament_slot")
+    opt_values = [o["value"] for o in fil_field["options"]]
+    assert opt_values == ["printer_default", "auto_match", "ams:0:0", "ams:0:1", "ext:254"]
+
+    seen_uploads: list[tuple[bool, int, bool]] = []
+
+    async def _fake_probe(conn_obj, timeout_s=8.0):
+        del conn_obj, timeout_s
+        return {"connected": True, "printer_idle": True, "state": "idle"}
+
+    async def _fake_slice(model_path, out_dir, conn_obj, session_material="PETG"):
+        del model_path, conn_obj, session_material
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p = out_dir / "part.gcode.3mf"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        return {"sliced": True, "slicer_used": "Bambu Studio", "output_path": str(p)}
+
+    async def _fake_upload(conn_obj, file_path, start_print=False, gcode_entry="Metadata/plate_1.gcode", timeout_s=60.0):
+        del file_path, gcode_entry, timeout_s
+        seen_uploads.append((bool(conn_obj.get("use_ams")), int(conn_obj.get("ams_slot")), bool(start_print)))
+        return {"ok": True, "protocol": "bambu_lan", "remote_filename": "part.gcode.3mf", "print_started": start_print, "message": "ok"}
+
+    monkeypatch.setattr(printer_bridge, "probe_printer_status", _fake_probe)
+    monkeypatch.setattr(printer_bridge, "slice_model_for_printer", _fake_slice)
+    monkeypatch.setattr(printer_bridge, "upload_to_printer", _fake_upload)
+
+    b64 = _box_b64()
+
+    # Exact AMS slot (ams:0:1) matching PETG dispatches with use_ams=True, ams_slot=1
+    r_ams = tc.post(
+        "/run",
+        json={
+            "stl_filename": "part.stl",
+            "stl_base64": b64,
+            "fields": {"action": "upload_and_print", "material": "PETG", "filament_slot": "ams:0:1", "bed_clear_confirmed": True},
+        },
+    )
+    assert r_ams.status_code == 200 and r_ams.json()["status"] == "completed"
+    assert r_ams.json()["outputs"]["ams_slot"] == 1
+    assert r_ams.json()["outputs"]["filament_id"] == "GFG02"
+    assert seen_uploads[-1] == (True, 1, True)
+
+    # Exact External Spool (ext:254) matching TPU dispatches with use_ams=False, ams_slot=254
+    r_ext = tc.post(
+        "/run",
+        json={
+            "stl_filename": "part.stl",
+            "stl_base64": b64,
+            "fields": {"action": "upload_only", "material": "TPU", "filament_slot": "ext:254"},
+        },
+    )
+    assert r_ext.status_code == 200 and r_ext.json()["status"] == "completed"
+    assert r_ext.json()["outputs"]["ams_slot"] == 254
+    assert seen_uploads[-1] == (False, 254, False)
+
+    # Material mismatch (PLA slot vs PETG planned) pauses upload_and_print until user replies approve
+    r_mis = tc.post(
+        "/run",
+        json={
+            "stl_filename": "part.stl",
+            "stl_base64": b64,
+            "fields": {"action": "upload_and_print", "material": "PETG", "filament_slot": "ams:0:0", "bed_clear_confirmed": True},
+        },
+    )
+    assert r_mis.status_code == 200 and r_mis.json()["status"] == "waiting_input"
+    assert "does not match" in r_mis.json()["message"]
+    assert len(seen_uploads) == 2
+
+    r_ok = tc.post(f"/jobs/{r_mis.json()['job_id']}/reply", json={"message": "approve"})
+    assert r_ok.status_code == 200 and r_ok.json()["status"] == "completed"
+    assert seen_uploads[-1] == (True, 0, True)

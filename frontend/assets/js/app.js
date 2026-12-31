@@ -6965,6 +6965,54 @@ import {
       return `Inherits Studio agent: ${pName}${model}${execNote}`;
     }
 
+    async function syncBambuPrinterFilamentsFromExt(btnEl) {
+      const origText = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "Syncing…";
+      }
+      const prevExtValues = collectExtensionFieldValues().values;
+      try {
+        const res = await fetch("/api/printers/connections/active/sync-filaments", { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Filament sync failed", data.detail || `HTTP ${res.status}`, "error");
+          return;
+        }
+        const count = Number(data.count || (data.filaments || []).length || 0);
+        showToast(
+          count > 0 ? `Synced ${count} filament${count === 1 ? "" : "s"}` : "No loaded filaments reported",
+          count > 0
+            ? `Loaded from ${data.connection_name || "printer"}. Dropdown updated.`
+            : "Ensure spools are loaded and the printer is idle on LAN.",
+          count > 0 ? "ok" : "warn"
+        );
+        await printerConnectRef?.refreshConnections?.();
+        await fetchExtensions();
+        // Restore previously typed/selected field values where still valid
+        document.querySelectorAll("#extDynamicFields [data-ext-field]").forEach(ctrl => {
+          const k = ctrl.dataset.extField;
+          if (!(k in prevExtValues) || prevExtValues[k] == null) return;
+          if (ctrl.dataset.extType === "checkbox") {
+            ctrl.checked = Boolean(prevExtValues[k]);
+          } else if (ctrl.tagName === "SELECT") {
+            const want = String(prevExtValues[k]);
+            if (Array.from(ctrl.options).some(o => o.value === want)) ctrl.value = want;
+          } else {
+            ctrl.value = String(prevExtValues[k]);
+          }
+        });
+        if (activePipelineDraft) renderPipelineSteps();
+      } catch (err) {
+        showToast("Filament sync failed", err?.message || "Network error", "error");
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      }
+    }
+
     function renderExtensionFields(ext) {
       const grid = document.getElementById("extDynamicFields");
       if (!grid) return;
@@ -7040,7 +7088,30 @@ import {
           ctrl.dataset.extField = fname;
           ctrl.dataset.extType = ftype;
           if (f.required) ctrl.required = true;
-          wrap.appendChild(ctrl);
+          if (fname === "filament_slot") {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;gap:6px;align-items:center;";
+            ctrl.style.flex = "1";
+            ctrl.style.minWidth = "0";
+            const syncBtn = document.createElement("button");
+            syncBtn.type = "button";
+            syncBtn.className = "ghost sm";
+            syncBtn.style.whiteSpace = "nowrap";
+            syncBtn.textContent = "↻ Sync Printer Filaments";
+            syncBtn.addEventListener("click", () => syncBambuPrinterFilamentsFromExt(syncBtn));
+            row.appendChild(ctrl);
+            row.appendChild(syncBtn);
+            wrap.appendChild(row);
+            const trayCount = Math.max(0, (Array.isArray(f.options) ? f.options.length : 0) - 2);
+            const fHint = document.createElement("div");
+            fHint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
+            fHint.textContent = trayCount > 0
+              ? `${trayCount} synced spool${trayCount === 1 ? "" : "s"} available from your connected printer.`
+              : "No synced spools yet — click Sync Printer Filaments to load AMS & external spools.";
+            wrap.appendChild(fHint);
+          } else {
+            wrap.appendChild(ctrl);
+          }
           if (fname === "agent_mode") {
             agentModeCtrl = ctrl;
             const hint = document.createElement("div");
@@ -7881,7 +7952,7 @@ import {
               include_session_stl: false,
               forward_upstream_artifacts: true,
               promote_upstream_mesh: true,
-              fields: { slicer: "auto", action: "upload_and_print", printer_preset: "Bambu Lab H2D / H2C (325x320)", bed_clear_confirmed: false },
+              fields: { slicer: "auto", filament_slot: "auto_match", action: "upload_and_print", printer_preset: "Bambu Lab H2D / H2C (325x320)", bed_clear_confirmed: false },
               input_mappings: [
                 { source: "prev.outputs.material", target_field: "material", mode: "field" },
                 { source: "prev.outputs.layer_height_mm", target_field: "layer_height_mm", mode: "field" },
@@ -8493,7 +8564,30 @@ import {
               }
               ctrl.id = fieldDomId;
               ctrl.setAttribute("aria-label", `${f.label || fname} (Step ${idx + 1})`);
-              fWrap.appendChild(ctrl);
+              if (fname === "filament_slot") {
+                const row = document.createElement("div");
+                row.style.cssText = "display:flex;gap:6px;align-items:center;";
+                ctrl.style.flex = "1";
+                ctrl.style.minWidth = "0";
+                const syncBtn = document.createElement("button");
+                syncBtn.type = "button";
+                syncBtn.className = "ghost sm";
+                syncBtn.style.whiteSpace = "nowrap";
+                syncBtn.textContent = "↻ Sync Filaments";
+                syncBtn.addEventListener("click", () => syncBambuPrinterFilamentsFromExt(syncBtn));
+                row.appendChild(ctrl);
+                row.appendChild(syncBtn);
+                fWrap.appendChild(row);
+                const trayCount = Math.max(0, (Array.isArray(f.options) ? f.options.length : 0) - 2);
+                const fHint = document.createElement("div");
+                fHint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
+                fHint.textContent = trayCount > 0
+                  ? `${trayCount} synced spool${trayCount === 1 ? "" : "s"} available.`
+                  : "Click Sync Filaments to load exact AMS & external spools.";
+                fWrap.appendChild(fHint);
+              } else {
+                fWrap.appendChild(ctrl);
+              }
               if (fname === "agent_mode") {
                 const hint = document.createElement("div");
                 hint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
@@ -17004,6 +17098,7 @@ import {
       getCurrentSessionId: () => currentSession?.id || "",
       getActivePrinterProfileId: () => activePrinterId || defaultPrinterId || "bambu_h2d_h2c",
       onOpenPrintersDrawer: () => studioShellRef?.setRigDrawerOpen?.(true, "printers"),
+      onFilamentsSynced: () => { fetchExtensions(); },
     });
     // Expose safe non-PII diagnostic handle for browser verification tests
     window.__orbitscanStudio = {

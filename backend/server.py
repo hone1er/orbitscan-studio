@@ -3341,11 +3341,35 @@ async def test_printer_connection(conn_id: str) -> Dict:
     if conn is None:
         raise HTTPException(status_code=404, detail=f"Printer connection '{conn_id}' not found")
     status = await printer_bridge.probe_printer_status(conn)
+    refreshed = printer_bridge.get_connection_raw(conn_id) or conn
     return {
         "ok": bool(status.get("connected")),
-        "connection": printer_bridge.sanitize_connection_public(conn),
+        "connection": printer_bridge.sanitize_connection_public(refreshed),
         "status": status,
     }
+
+
+@app.get("/api/printers/filaments")
+async def get_synced_printer_filaments(connection_id: Optional[str] = None) -> Dict:
+    """Return cached synced printer filaments (AMS, AMS HT, external spool) without network I/O."""
+    from backend import printer_bridge
+
+    return await asyncio.to_thread(printer_bridge.list_synced_filaments_payload, connection_id)
+
+
+@app.post("/api/printers/connections/{conn_id}/sync-filaments")
+async def sync_printer_connection_filaments(conn_id: str) -> Dict:
+    """Query a saved Bambu LAN printer over MQTT TLS to refresh loaded AMS and external spool filaments."""
+    from backend import printer_bridge
+
+    try:
+        return await printer_bridge.sync_printer_filaments(conn_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Filament sync failed: {str(exc)[:240]}") from exc
 
 
 @app.get("/api/sessions/{session_id}/printer/dispatch-status")
@@ -3441,6 +3465,7 @@ async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Bod
     start_print = _parse_strict_bool(payload, "start_print", False)
     confirm_bed_clear = _parse_strict_bool(payload, "confirm_bed_clear", False)
     version = str(payload.get("version") or "best").strip().lower()
+    filament_slot = str(payload.get("filament_slot") or "").strip() or None
     if version not in ("best", "cad", "scan"):
         raise HTTPException(status_code=400, detail="version must be 'best', 'cad', or 'scan'")
     if start_print and not confirm_bed_clear:
@@ -3462,6 +3487,7 @@ async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Bod
             auto_triggered=False,
             confirm_bed_clear=confirm_bed_clear,
             version=version,
+            filament_slot=filament_slot,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
