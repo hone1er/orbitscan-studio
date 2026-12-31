@@ -398,6 +398,12 @@ def rescale_with_edits(sdir: Path, rescale: Callable[[Optional[Path]], Dict[str,
         return result
 
 
+def change_scan(sdir: Path, change: Callable[[], Any]) -> Any:
+    """Run `change()`, which replaces the scan, while nobody can edit or resize it. Call `scan_changed` afterwards."""
+    with _lock_for(sdir):
+        return change()
+
+
 def _stop_work(session_id: str) -> None:
     task = _TASKS.pop(session_id, None)
     if task is not None:

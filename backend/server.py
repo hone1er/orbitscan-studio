@@ -75,10 +75,12 @@ from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
     _require_cad_agent_mutation_gate,
     active_job_ids,
+    api_cad_agent_job_cancel,
     cancel_jobs_for_scan,
     has_active_job_for_scan,
     router as cad_agent_router,
     set_ws_broadcaster,
+    unfinished_jobs_for_scan,
 )
 from backend.cad_agent.prompts import (
     CAD_CONTEXT_FEATURE_FLAGS,
@@ -163,6 +165,7 @@ from backend import notifier
 from backend.notifier import router as notifier_router
 from backend.part_models import has_real_size, model_dimensions, pick_part_model
 from backend import pipelines
+from backend import support_choice
 from backend.pipelines import forget_session_runs, router as pipelines_router
 from backend.photometric_stereo import process_photometric_stereo_files
 from backend.print_kits import (
@@ -5427,6 +5430,7 @@ def _import_existing_mesh_sync(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     _invalidate_derived_outputs(out_dir)
+    support_choice.forget_versions(out_dir)
     cad_stl = ensure_within_dir(out_dir, out_dir / "print_ready_cad_mm.stl")
     cal_stl = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.stl")
     cal_obj = ensure_within_dir(out_dir, out_dir / "calibrated_part_mm.obj")
@@ -6078,6 +6082,7 @@ async def _clear_session_frames_atomic(
             data.pop("flip_pass", None)
             data["active_scan_pass"] = 1
             data["coverage"] = compute_coverage_radar([])
+            data.pop("under_part_choice", None)  # the next scan can stand on something else
             if reset_scan_outputs:
                 data.pop("metrology", None)
                 data.pop("cad_cleanup", None)
@@ -8251,6 +8256,63 @@ async def rescale_session_model(session_id: str, payload: Optional[Dict[str, Any
     await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
     await hub.broadcast(session_id, {"type": "session_updated", "session": data})
     return result
+
+
+@app.post("/api/sessions/{session_id}/under-part")
+async def choose_under_part(session_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    """Use the part with or without the thing it was standing on. The answer also counts for the next build."""
+    left_out = (payload or {}).get("left_out")
+    if not isinstance(left_out, bool):
+        raise HTTPException(status_code=400, detail="left_out must be true or false")
+    before = _load_session(session_id).get("metrology") or {}
+    if not support_choice.has_other_version(before):
+        raise HTTPException(status_code=404, detail="Studio found nothing under this part, so there is only one version of it.")
+    _ensure_session_no_active_work(session_id)
+    changes = bool(before["under_part"]["left_out"]) != left_out
+    stopped = unfinished_jobs_for_scan(session_id) if changes else []
+    for job_id in stopped:
+        await api_cad_agent_job_cancel(job_id)  # it works with the version that is about to be replaced
+    sdir = _session_dir(session_id)
+    out_dir = sdir / "output"
+
+    def _choose() -> Dict[str, Any]:
+        done = support_choice.choose_version(out_dir, left_out)
+        if changes:
+            _invalidate_derived_outputs(out_dir)
+            if (out_dir / _PASS1_STL_NAME).is_file():
+                _atomic_copy_regular_file(
+                    out_dir / support_choice.PART_STL, out_dir / _PASS1_STL_NAME, root_dir=SCANS_DIR
+                )
+        return done
+
+    try:
+        report = await asyncio.to_thread(mesh_edit_sessions.change_scan, sdir, _choose)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    report["flip_recommendation"] = await _get_or_compute_flip_advisory(session_id, sdir, report)
+    try:
+        report["printer_fit"] = check_part_fit(report["dimensions_mm"])
+    except (KeyError, ValueError):
+        pass
+
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        data["metrology"] = report
+        data["under_part_choice"] = "remove" if left_out else "keep"
+        if changes:
+            for stale_key in ("cad_cleanup", "dual_pass_stitch", "cad_rebuild", "derived_outputs_outdated"):
+                data.pop(stale_key, None)
+            if isinstance(data.get("flip_pass"), dict) and data["flip_pass"].get("pass1_metrology"):
+                data["flip_pass"]["pass1_metrology"] = report
+        _save_session(session_id, data)
+    if changes:
+        await mesh_edit_sessions.scan_changed(session_id)
+        asyncio.create_task(asyncio.to_thread(prewarm_viewport_mesh_safe, out_dir / support_choice.PART_STL, out_dir))
+    await hub.broadcast(session_id, {"type": "metrology_updated", "metrology": report})
+    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
+    return {"ok": True, "changed": changes, "stopped_cad_jobs": len(stopped), "metrology": report}
 
 
 # Which file each `version` of a project's model is, and where it came from.
@@ -13526,6 +13588,8 @@ async def _run_reconstruction_pipeline(
             cal_sig = {}
         if "already_calibrated_mm" in cal_sig and hypermesh_succeeded:
             cal_kwargs["already_calibrated_mm"] = True
+        if "under_part" in cal_sig and data.get("under_part_choice") in support_choice.CHOICES:
+            cal_kwargs["under_part"] = data["under_part_choice"]
         poses_cand = raw_out / "rk_poses.json"
         if "rk_poses_path" in cal_sig:
             cal_kwargs["rk_poses_path"] = poses_cand if poses_cand.is_file() else None
@@ -13654,6 +13718,8 @@ async def _run_reconstruction_pipeline(
                         outs["ortho_debug_png"] = str(p2_ortho_dst)
                     else:
                         outs["ortho_debug_png"] = None
+                if isinstance(report.get("under_part"), dict):
+                    report["under_part"].update(other=None, picture=None)  # side 2 keeps only the version in use
                 _atomic_write_json_safe(p2_rep_dst, report, root_dir=SCANS_DIR)
 
             await asyncio.to_thread(_commit_pass2_output)
@@ -13790,6 +13856,9 @@ async def _run_reconstruction_pipeline(
                 f"{report['dimensions_mm']['x']} × {report['dimensions_mm']['y']} × {report['dimensions_mm']['z']} mm"
                 + (f" | ArUco RMS error: ±{report['rms_error_mm']} mm" if report.get("rms_error_mm") is not None else "")
             )
+            under_note = support_choice.describe(report.get("under_part"))
+            if under_note:
+                job["log"].append(under_note)
             data["reconstruction"] = job
             _save_session(session_id, data)
         await mesh_edit_sessions.scan_changed(session_id)
@@ -13826,7 +13895,7 @@ async def _run_reconstruction_pipeline(
                     "recon_complete",
                     session_id,
                     f"OrbitScan: {part_name} STL ready",
-                    f"{dim_str} ({cal_txt}). Open OrbitScan Studio to inspect or export.",
+                    f"{dim_str} ({cal_txt}). {support_choice.note(report.get('under_part')) or 'Open OrbitScan Studio to inspect or export.'}",
                     dedupe_key=f"{session_id}:recon_complete:{int(job.get('started_at') or 0)}",
                 )
             except Exception:

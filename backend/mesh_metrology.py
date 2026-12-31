@@ -27,6 +27,7 @@ from scipy.sparse.csgraph import connected_components
 import trimesh
 from PIL import Image
 
+from backend import support_choice
 from backend.cad_cleanup import close_mesh_watertight
 from backend.calibration_mat import (
     PresetName,
@@ -1811,6 +1812,77 @@ def _detect_ortho_aruco_polarity(
     return c_std, ids_std, h_std
 
 
+def _platter_color(
+    layout: Dict[str, Any], face_lab: Optional[np.ndarray], face_r: np.ndarray, flat: np.ndarray
+) -> Optional[np.ndarray]:
+    """The color of the platter or the printed mat, taken outside the part zone: a sheet under the part ends there."""
+    if face_lab is None:
+        return None
+    zone_r, edge_r = 0.5 * float(layout["part_zone_diameter_mm"]), 0.5 * float(layout["outer_border_mm"])
+    for low, high in ((zone_r, edge_r), (0.5 * zone_r, zone_r)):  # some scans end before the edge of the platter
+        ring = flat & (face_r >= low) & (face_r <= high)
+        if int(np.sum(ring)) >= 100:
+            return np.median(face_lab[ring], axis=0)
+    return None
+
+
+def _cut_out_part(verts_mm: np.ndarray, faces: np.ndarray, *, keep_largest_component: bool = True) -> trimesh.Trimesh:
+    """The faces that belong to the part as a mesh of their own, standing on Z = 0."""
+    # Remap vertex indices cleanly
+    used_verts, inv_idx = np.unique(faces.reshape(-1), return_inverse=True)
+    part_verts = verts_mm[used_verts].copy()
+    part_faces = inv_idx.reshape(-1, 3)
+
+    part_mesh = trimesh.Trimesh(vertices=part_verts, faces=part_faces, process=True)
+
+    # Keep largest physical component (effective volume, not triangle count) to drop floating noise specks (M13)
+    if keep_largest_component:
+        comps = part_mesh.split(only_watertight=False)
+        if len(comps) > 1:
+            def _comp_size(c: trimesh.Trimesh) -> tuple[float, float, float]:
+                if c.is_watertight:
+                    eff_vol = abs(float(c.volume))
+                else:
+                    try:
+                        eff_vol = float(c.convex_hull.volume) * 0.5
+                    except Exception:
+                        ext = np.asarray(c.extents, dtype=np.float64)
+                        eff_vol = float(ext[0] * ext[1] * ext[2]) * 0.25
+                return (eff_vol, float(c.area), float(np.linalg.norm(c.extents)) if len(c.vertices) else 0.0)
+
+            comps.sort(key=_comp_size, reverse=True)
+            part_mesh = comps[0]
+
+    # Clamp resting base cleanly to Z = 0.0 mm
+    min_z = float(part_mesh.vertices[:, 2].min())
+    part_mesh.vertices[:, 2] -= min_z
+    return part_mesh
+
+
+def _close_part(part_mesh: trimesh.Trimesh) -> Tuple[trimesh.Trimesh, Dict[str, Any]]:
+    """Closes the open lower side of a part where that is safe. Returns the part and how it was closed."""
+    # H6: Close open mat-resting base into a watertight solid while preserving calibrated geometry
+    # and refusing flat-slab bridging across hollow open arches between separate contact ears.
+    closure_info: Dict[str, Any] = {"closure_method": "already_watertight" if part_mesh.is_watertight else "open"}
+    try:
+        trimesh.repair.fix_normals(part_mesh)
+        if not part_mesh.is_watertight:
+            from backend.cad_cleanup import close_mesh_watertight
+
+            closed_part, closure_info = close_mesh_watertight(part_mesh, taubin_iterations=0)
+            if closed_part is not None and len(closed_part.faces) >= 4:
+                part_mesh = closed_part
+                min_z2 = float(part_mesh.vertices[:, 2].min())
+                part_mesh.vertices[:, 2] -= min_z2
+    except Exception:
+        try:
+            if not part_mesh.is_watertight and closure_info.get("closure_method") != "skipped_arch_bridge":
+                trimesh.repair.fill_holes(part_mesh)
+        except Exception:
+            pass
+    return part_mesh, closure_info
+
+
 def calibrate_and_export_mesh(
     raw_mesh_path: Path,
     output_dir: Path,
@@ -1832,8 +1904,12 @@ def calibrate_and_export_mesh(
     verified_markers: int = 0,
     depth_source: Optional[str] = None,
     photometric_stereo_meta: Optional[Dict[str, Any]] = None,
+    under_part: str = "auto",
 ) -> Dict:
-    """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes."""
+    """Level, ArUco-calibrate to exact millimeters, crop turntable mat, and export CAD meshes.
+
+    `under_part` says what to do with something the part was standing on: "auto", "remove" or "keep".
+    """
     norm_depth_source = _normalize_optional_depth_source(depth_source)
     ps_meta_clean = dict(photometric_stereo_meta) if isinstance(photometric_stereo_meta, dict) else None
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1974,6 +2050,8 @@ def calibrate_and_export_mesh(
     pose_direct_meta: Optional[Dict[str, Any]] = None
     platter_crop_ctx: Optional[Dict[str, Any]] = None
     platter_crop_diag: Optional[Dict[str, Any]] = None
+    under_part_info: Optional[Dict[str, Any]] = None
+    under_part_notes: Dict[str, Any] = {}
 
     # Fast Path: Pose-Direct 3D Umeyama Sim(3) from RealityKit Request.poses paired with EITHER:
     #   (a) 2D ArUco camera centers (when detect_aruco_mat=True; skips 4K albedo + 1600px ortho
@@ -2373,59 +2451,39 @@ def calibrate_and_export_mesh(
                         keep_mask &= ~is_mat_crust
 
         if int(np.sum(keep_mask)) >= 4:
-            cropped_faces = faces[keep_mask]
-            # Remap vertex indices cleanly
-            used_verts, inv_idx = np.unique(cropped_faces.reshape(-1), return_inverse=True)
-            part_verts = verts_mm[used_verts].copy()
-            part_faces = inv_idx.reshape(-1, 3)
-
-            part_mesh = trimesh.Trimesh(vertices=part_verts, faces=part_faces, process=True)
-
-            # Keep largest physical component (effective volume, not triangle count) to drop floating noise specks (M13)
-            if keep_largest_component:
-                comps = part_mesh.split(only_watertight=False)
-                if len(comps) > 1:
-                    def _comp_size(c: trimesh.Trimesh) -> tuple[float, float, float]:
-                        if c.is_watertight:
-                            eff_vol = abs(float(c.volume))
-                        else:
-                            try:
-                                eff_vol = float(c.convex_hull.volume) * 0.5
-                            except Exception:
-                                ext = np.asarray(c.extents, dtype=np.float64)
-                                eff_vol = float(ext[0] * ext[1] * ext[2]) * 0.25
-                        return (eff_vol, float(c.area), float(np.linalg.norm(c.extents)) if len(c.vertices) else 0.0)
-
-                    comps.sort(key=_comp_size, reverse=True)
-                    part_mesh = comps[0]
-
-            # Clamp resting base cleanly to Z = 0.0 mm
-            min_z = float(part_mesh.vertices[:, 2].min())
-            part_mesh.vertices[:, 2] -= min_z
+            part_mesh = _cut_out_part(verts_mm, faces[keep_mask], keep_largest_component=keep_largest_component)
         else:
             part_mesh = full_calibrated.copy()
             min_z = float(part_mesh.vertices[:, 2].min())
             part_mesh.vertices[:, 2] -= min_z
+        part_mesh, closure_info = _close_part(part_mesh)
 
-        # H6: Close open mat-resting base into a watertight solid while preserving calibrated geometry
-        # and refusing flat-slab bridging across hollow open arches between separate contact ears.
-        closure_info: Dict[str, Any] = {"closure_method": "already_watertight" if part_mesh.is_watertight else "open"}
-        try:
-            trimesh.repair.fix_normals(part_mesh)
-            if not part_mesh.is_watertight:
-                from backend.cad_cleanup import close_mesh_watertight
-
-                closed_part, closure_info = close_mesh_watertight(part_mesh, taubin_iterations=0)
-                if closed_part is not None and len(closed_part.faces) >= 4:
-                    part_mesh = closed_part
-                    min_z2 = float(part_mesh.vertices[:, 2].min())
-                    part_mesh.vertices[:, 2] -= min_z2
-        except Exception:
+        # Paper, cardboard, a roll or putty under the part: finish the part without it, too.
+        support_choice.forget_versions(output_dir)
+        if crop_outside_mat_zone:
             try:
-                if not part_mesh.is_watertight and closure_info.get("closure_method") != "skipped_arch_bridge":
-                    trimesh.repair.fill_holes(part_mesh)
-            except Exception:
-                pass
+                if platter_crop_ctx is None:
+                    face_lab = _sample_face_albedo_lab(faces, uv, albedo_rgb)
+                platter_lab = _platter_color(layout, face_lab, face_r_mean, (np.abs(face_z_mean) <= 2.0) & (nz >= 0.80))
+                if platter_lab is not None:
+                    versions = support_choice.finish_both(
+                        output_dir,
+                        verts_mm,
+                        faces,
+                        face_lab,
+                        platter_lab=platter_lab,
+                        part_radius_mm=part_radius_mm,
+                        scale_factor=scale_mm_per_unit,
+                        whole=(part_mesh, closure_info),
+                        finish=lambda v, f: _close_part(_cut_out_part(v, f)),
+                        choice=under_part,
+                        notes=under_part_notes,
+                    )
+                    if versions is not None:
+                        part_mesh, closure_info, under_part_info = versions
+            except Exception as exc:  # an extra: it must never cost the user the scan itself
+                support_choice.forget_versions(output_dir)
+                under_part_notes["error"] = f"{type(exc).__name__}: {exc}"[:300]
 
     # 5. Export CAD-ready millimeter STL synchronously; export optional OBJ/PLY when requested
     stl_path = output_dir / "calibrated_part_mm.stl"
@@ -2469,6 +2527,8 @@ def calibrate_and_export_mesh(
         "pose_direct_calibration": pose_direct_meta,
         "platter_crop": platter_crop_diag,
         "closure": closure_info,
+        "under_part": under_part_info,
+        "under_part_notes": under_part_notes or None,
         "flip_recommendation": flip_recommendation,
         "handheld_extraction": handheld_diag,
         "depth_source": norm_depth_source,

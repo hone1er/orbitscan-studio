@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""10-flow headless Chromium Playwright smoke suite for OrbitScan Studio.
+"""11-flow headless Chromium Playwright smoke suite for OrbitScan Studio.
 
 Runs against a single ephemeral local `uvicorn` instance backed by an isolated
 `tmp_path` `SCANS_DIR`, blocking all non-localhost network requests to prove
@@ -846,3 +846,65 @@ def test_flow_10_mobile_375px_one_handed_zero_horizontal_overflow(
     finally:
         page.unroute_all(behavior="ignoreErrors")
         ctx.close()
+
+
+def test_flow_11_what_lay_under_the_part_is_one_click_away(live_server: Dict[str, Any], browser: Any, tmp_path: Path) -> None:
+    """Flow 11: A scan made on a roll comes without the roll. One click puts it back, in every open window."""
+    from backend import calibration_mat, mesh_metrology
+    from tests import under_part_scenes as scenes
+
+    sid = _create_project_api(live_server["base_url"], "Housing on a roll")
+    scan = scenes.make_scan(scenes.roll(40, 32), scenes.housing(32))
+    raw = scenes.write_raw_scan(tmp_path, scan, calibration_mat.compute_xl_platter_layout(), white_markers=True)
+    raw_poses, marker_poses = scenes.camera_places(tmp_path)
+    report = mesh_metrology.calibrate_and_export_mesh(
+        raw,
+        live_server["scans_dir"] / sid / "output",
+        preset_name="xl_450",
+        rk_poses_path=raw_poses,
+        frame_aruco_poses=marker_poses,
+        export_alt_formats=False,
+    )
+    session_file = live_server["scans_dir"] / sid / "session.json"
+    data = json.loads(session_file.read_text(encoding="utf-8"))
+    data.update(metrology=report, reconstruction={"status": "completed", "progress": 1.0, "log": []})
+    session_file.write_text(json.dumps(data), encoding="utf-8")
+
+    def open_window(**kwargs: Any) -> tuple[Any, Any, List[str]]:
+        ctx, page, console_errors, page_errors, blocked_external = _open_offline_context(browser, **kwargs)
+        page.goto(live_server["base_url"], wait_until="domcontentloaded", timeout=15000)
+        page.get_by_test_id("under-part-card").wait_for(state="visible", timeout=10000)
+        return ctx, page, [console_errors, page_errors, blocked_external]
+
+    height_shown = "(mm) => document.getElementById('viewerDimsHud').textContent.includes(mm)"
+    alone, with_roll = (f"{d['dimensions_mm']['z']}" for d in (report, report["under_part"]["other"]))
+    req = urllib.request.Request(
+        f"{live_server['base_url']}/api/projects/{sid}/open",
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    urllib.request.urlopen(req, timeout=5.0).close()
+
+    ctx, page, problems = open_window()
+    phone_ctx, phone, phone_problems = open_window(viewport={"width": 375, "height": 812})
+    try:
+        card = page.get_by_test_id("under-part-card")
+        assert "Studio left out what your part was standing on" in card.inner_text()
+        assert card.locator("img").evaluate("(img) => img.decode().then(() => img.naturalWidth)") > 100
+        page.wait_for_function(height_shown, arg=alone, timeout=10000)
+        assert phone.evaluate("() => document.documentElement.scrollWidth") <= 375
+
+        card.get_by_role("button", name="put it back").click()
+        page.wait_for_function(height_shown, arg=with_roll, timeout=10000)
+        phone.wait_for_function(height_shown, arg=with_roll, timeout=10000)
+        assert "Kept" in card.inner_text() and card.locator("img").count() == 0
+
+        phone.get_by_test_id("under-part-card").get_by_role("button", name="Leave it out").click()
+        phone.wait_for_function(height_shown, arg=alone, timeout=10000)
+        page.wait_for_function(height_shown, arg=alone, timeout=10000)
+        assert problems == phone_problems == [[], [], []]
+    finally:
+        for context, window in ((ctx, page), (phone_ctx, phone)):
+            window.unroute_all(behavior="ignoreErrors")
+            context.close()

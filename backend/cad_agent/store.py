@@ -17,7 +17,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Request
 
@@ -717,6 +717,16 @@ def has_active_job_for_scan(scan_id: str) -> bool:
         job.get("scan_id") == scan_id and str(job.get("status") or "").lower() in ("running", "waiting_input")
         for job in _JOBS.values()
     )
+
+
+def unfinished_jobs_for_scan(scan_id: str) -> List[str]:
+    """Jobs that still work, or wait for someone to go on, with the model of this scan."""
+    waiting = ("queued", "running", "waiting_input", "handoff_ready")
+    return [
+        job_id
+        for job_id, job in _JOBS.items()
+        if job.get("scan_id") == scan_id and str(job.get("status") or "").lower() in waiting
+    ]
 
 
 def _persist_session_cad_context(sdir: Path, cad_context: Optional[Dict[str, Any]]) -> None:

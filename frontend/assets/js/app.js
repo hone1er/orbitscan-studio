@@ -131,6 +131,13 @@ import {
   shouldShowFlipRecommendation,
   formatFlipPassBannerState,
 } from "./dual_pass_flow.js";
+import {
+  describeUnderPartChange,
+  isOtherModel,
+  renderUnderPartCard,
+  underPartChangeWarning,
+  underPartNote,
+} from "./under_part.js";
 import { createBenchWizardController } from "./bench_wizard.js";
 import { createGuidesHubController } from "./guides_hub.js";
 import { createRigCalWizardController, resolveRigCalBadgeState } from "./rig_cal_wizard.js";
@@ -526,7 +533,7 @@ import {
         const triTxt = Number.isFinite(triCount) && triCount > 0 ? ` · ${triCount.toLocaleString()} tris` : "";
         const calTxt = metrology?.calibrated ? "Calibrated mm" : "Uncalibrated — 1-click rescale ready";
         const title = `STL Ready: ${partName}`;
-        const body = `${dimTxt}${triTxt} (${calTxt}). Inspect in 3D, download STL, or convert to CAD.`;
+        const body = `${dimTxt}${triTxt} (${calTxt}). ${underPartNote(metrology) || "Inspect in 3D, download STL, or convert to CAD."}`;
         if (doneBanner) {
           document.getElementById("reconDoneTitle").textContent = `✓ ${title}`;
           document.getElementById("reconDoneBody").textContent = body;
@@ -2672,6 +2679,8 @@ import {
         progressFill.style.width = "0%";
         resetReconMonitor();
       }
+      // Another window or the phone can change the model while this page shows it
+      const modelChanged = !switchedSession && currentSession?.id === s.id && isOtherModel(currentSession.metrology, s.metrology);
       currentSession = s;
       pinManagerRef?.setSession(s.id);
       agentChatRef?.setSession(s.id);
@@ -2928,7 +2937,7 @@ import {
       else if (reconJobState.status !== "idle") resetReconMonitor();
       const reconRunning = ["queued", "running"].includes(String(s.reconstruction?.status || "").toLowerCase());
       if (s.metrology) {
-        renderMetrology(s.metrology, s.id, switchedSession);
+        renderMetrology(s.metrology, s.id, switchedSession || modelChanged, { keepView: modelChanged });
         if (visibleFrames.length === 0 && !reconRunning) {
           liveMeshGeneration += 1;
           lastLiveMeshSeq = 0;
@@ -2967,6 +2976,7 @@ import {
         syncCadViewportFromSession(s, switchedSession);
       }
       renderProTools(s);
+      renderUnderPart(s);
       renderFlipWorkflowUI(s);
       hydrateProjectBriefFromSession(s, { switchedSession });
       renderAutopilotUI(s);
@@ -3628,6 +3638,39 @@ import {
       }
     }
 
+    async function chooseUnderPart(leftOut) {
+      if (!currentSession) return;
+      const running = activeCadJobObj?.scan_id === currentSession.id && ["queued", "running", "waiting_input"].includes(activeCadJobObj?.status);
+      const changes = Boolean(currentSession.metrology?.under_part?.left_out) !== leftOut;
+      const warning = changes ? underPartChangeWarning(currentSession, { cadJobRunning: running }) : "";
+      if (warning && !window.confirm(warning)) return;
+      const res = await projectFetch(`/api/sessions/${encodeURIComponent(currentSession.id)}/under-part`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ left_out: leftOut }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        showToast("The model was not changed", err.detail || `HTTP ${res.status}`, "error");
+        return;
+      }
+      const out = await res.json();
+      if (out.changed) {
+        showNewMetrology(out.metrology, { crossFadeMs: 300, keepView: true });
+        const said = describeUnderPartChange(out);
+        showToast(said.title, said.text, "ok", 6500);
+      } else {
+        currentSession.metrology = out.metrology;
+      }
+      renderUnderPart(currentSession);
+    }
+
+    function renderUnderPart(s) {
+      renderUnderPartCard(document.getElementById("underPartCard"), s, (leftOut, button) =>
+        withButtonBusy(button, "One moment…", () => chooseUnderPart(leftOut))
+      );
+    }
+
     let dismissedFlipRecKey = null;
 
     function renderAiFlipRequestBanner(req) {
@@ -4142,6 +4185,7 @@ import {
       }
       showScanModel(scan, { force: forceViewerReload, keepView, crossFadeMs });
       syncCadViewportFromSession(currentSession, forceViewerReload);
+      if (currentSession) renderUnderPart(currentSession);
       if (currentSession) renderFlipWorkflowUI(currentSession);
     }
 

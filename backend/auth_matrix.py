@@ -219,6 +219,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/sessions/{session_id}/settings", TIER_PAIRED_DEVICE),
     RoutePolicy("DELETE", "/api/sessions/{session_id}/stitch-flip", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/stitch-flip", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/sessions/{session_id}/under-part", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/thumbs/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/upload", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/upload-focus-bracket", TIER_PAIRED_DEVICE),
