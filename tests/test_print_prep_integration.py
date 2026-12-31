@@ -676,3 +676,118 @@ def test_bambu_extension_synced_filaments_manifest_dispatch_and_mismatch_guard(
     r_ok = tc.post(f"/jobs/{r_mis.json()['job_id']}/reply", json={"message": "approve"})
     assert r_ok.status_code == 200 and r_ok.json()["status"] == "completed"
     assert seen_uploads[-1] == (True, 0, True)
+
+
+def test_studio_agent_summary_metadata_for_override_selector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend import cad_agent, extensions_advisor
+
+    monkeypatch.setattr(
+        cad_agent,
+        "_load_raw_config",
+        lambda: {
+            "ai_provider": "t3_code",
+            "model": "claudeAgent:claude-opus-5-6",
+            "api_key": "NEVER_EXPOSE_THIS_KEY",
+            "recent_models": {"google_gemini": ["gemini-2.5-pro", "gemini-2.5-flash"]},
+        },
+    )
+    summary = extensions_advisor.get_studio_agent_summary()
+    assert "NEVER_EXPOSE_THIS_KEY" not in json.dumps(summary)
+    by_id = {p["id"]: p for p in summary["available_providers"]}
+    assert "custom_openai" in by_id
+    assert by_id["google_gemini"]["requires_api_key"] is True
+    assert by_id["google_gemini"]["supports_live_discovery"] is True
+    assert by_id["google_gemini"]["recent_models"] == ["gemini-2.5-pro", "gemini-2.5-flash"]
+    assert len(by_id["google_gemini"]["models"]) >= 2
+    assert by_id["t3_code"]["needs_local_exec"] is True
+
+
+def test_dispatch_extension_run_inherits_global_part_filament_and_preserves_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans_dir = tmp_path / "scans"
+    sid = "scan_global_fil"
+    sdir = scans_dir / sid
+    (sdir / "output").mkdir(parents=True)
+    trimesh.creation.box(extents=(30.0, 20.0, 10.0)).export(sdir / "output" / "rebuilt_cad_mm.stl")
+    (sdir / "session.json").write_text(
+        json.dumps({
+            "id": sid,
+            "name": "Global Filament Part",
+            "auto_pipeline": {"material": "PETG", "filament_slot": "ams:0:1"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(extensions, "SCANS_DIR", scans_dir)
+
+    from backend import printer_bridge
+
+    monkeypatch.setattr(printer_bridge, "SCANS_DIR", scans_dir)
+    monkeypatch.setenv("ORBITSCAN_SKIP_PRINTER_DNS", "1")
+    asyncio.run(printer_bridge.upsert_connection({
+        "name": "Workshop H2C",
+        "protocol": "bambu_lan",
+        "host": "192.168.1.50",
+        "serial": "01P00A000000111",
+        "access_code": "11223344",
+    }))
+    conn = printer_bridge.get_active_connection_raw()
+    assert conn is not None
+    printer_bridge._persist_synced_filaments(conn["id"], [{
+        "slot_key": "ams:0:1",
+        "source": "ams",
+        "unit_id": 0,
+        "tray_id": 1,
+        "use_ams": True,
+        "ams_slot": 1,
+        "unit_label": "AMS 1",
+        "slot_label": "A2",
+        "material": "PETG",
+        "filament_name": "Bambu PETG HF",
+        "filament_id": "GFG02",
+        "color_hex": "#00AE42",
+        "color_name": "Green",
+        "remain_pct": 85,
+        "is_active": True,
+    }])
+
+    captured: list[dict[str, Any]] = []
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url: str, json: dict[str, Any] | None = None, **kw: Any):
+            del kw
+            captured.append(json or {})
+            return httpx.Response(200, request=httpx.Request("POST", url), json={"ok": True, "job_id": "j_fil"})
+
+    monkeypatch.setattr(extensions.httpx, "AsyncClient", lambda **kw: _FakeClient())
+
+    async def _fake_resolve(ext_id: str):
+        return {"id": ext_id, "connected": True, "url": "http://127.0.0.1:8520"}
+
+    monkeypatch.setattr(extensions, "_resolve_live_extension", _fake_resolve)
+
+    # 1) Omitting material/slot inherits part's global filament and enriched swatch metadata
+    asyncio.run(extensions.dispatch_extension_run("bambu-studio", {"session_id": sid, "fields": {"action": "stage_only"}}))
+    out1 = captured[-1]
+    assert out1["fields"]["material"] == "PETG"
+    assert out1["fields"]["filament_slot"] == "ams:0:1"
+    assert out1["part_filament"]["color_hex"] == "#00AE42"
+    assert out1["part_filament"]["filament_id"] == "GFG02"
+    assert "11223344" not in json.dumps(out1)
+
+    # 2) Stage 1 specific spool overrides generic auto_match / printer_default
+    asyncio.run(extensions.dispatch_extension_run("bambu-studio", {"session_id": sid, "fields": {"filament_slot": "auto_match"}}))
+    assert captured[-1]["fields"]["filament_slot"] == "ams:0:1"
+
+    # 3) Explicit non-FDM override (e.g. CNC material) and explicit slot override are preserved
+    asyncio.run(extensions.dispatch_extension_run("cost-estimator", {"session_id": sid, "fields": {"material": "6061-T6 Aluminum (CNC)", "filament_slot": "ext:254"}}))
+    assert captured[-1]["fields"]["material"] == "6061-T6 Aluminum (CNC)"
+    assert captured[-1]["fields"]["filament_slot"] == "ext:254"

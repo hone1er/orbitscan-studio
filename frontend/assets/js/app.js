@@ -98,6 +98,11 @@ import {
 } from "./cad_cards.js";
 
 import { createPrinterConnectController } from "./printer_connect.js";
+import {
+  buildOverrideProviderOptions,
+  mountAgentOverrideModelPicker,
+  resolveEffectiveOverrideProvider,
+} from "./agent_override_picker.js";
 
 import {
   CAD_GOAL_HINTS,
@@ -179,11 +184,13 @@ import {
         activePrinterId,
         printerFilaments: {
           printerName: activePrinterConn?.name || "",
+          canSync: activePrinterConn?.protocol === "bambu_lan",
           filaments: Array.isArray(activePrinterConn?.synced_filaments) ? activePrinterConn.synced_filaments : [],
         },
         studioDefaults,
         rigCalBadge: lastRigCalBadgeState || { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
       });
+      refreshInheritedFilamentBadges();
     }
 
     let THREE = null, OrbitControls = null, STLLoader = null;
@@ -6955,11 +6962,120 @@ import {
       });
     }
 
-    function applyAgentFieldVisibility(containerEl, agentModeValue) {
+    let activeExtOverridePickers = [];
+    let activePipeOverridePickers = [];
+
+    function destroyOverridePickers(list) {
+      while (list.length) {
+        try {
+          list.pop().destroy();
+        } catch (_) {}
+      }
+    }
+
+    function getCurrentPartFilamentDisplay() {
+      const ap = currentSession?.auto_pipeline && typeof currentSession.auto_pipeline === "object"
+        ? currentSession.auto_pipeline
+        : {};
+      const material = String(ap.material || document.getElementById("cadMaterial")?.value || studioDefaults?.default_material || "PETG").trim() || "PETG";
+      const filamentSlot = String(ap.filament_slot || "").trim();
+      const activeConn = printerConnectRef?.getState?.()?.activeConnection || null;
+      const trays = Array.isArray(activeConn?.synced_filaments) ? activeConn.synced_filaments : [];
+      const tray = filamentSlot ? trays.find(t => t && t.slot_key === filamentSlot) || null : null;
+      if (tray) {
+        const slot = String(tray.slot_label || tray.slot_key || "").trim();
+        const name = String(tray.filament_name || tray.material || material).trim();
+        const colorName = String(tray.color_name || "").trim();
+        const rawHex = String(tray.color_hex || "").trim();
+        const colorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex.toUpperCase() : "";
+        const colorPart = colorName && colorHex ? ` — ${colorName} (${colorHex})` : (colorName ? ` — ${colorName}` : "");
+        return {
+          material,
+          filamentSlot,
+          tray,
+          colorHex,
+          label: `${slot ? `${slot} · ` : ""}${name}${colorPart}`,
+        };
+      }
+      return { material, filamentSlot, tray: null, colorHex: "", label: filamentSlot ? `${material} (${filamentSlot})` : material };
+    }
+
+    function isInheritedFilamentField(extId, field, currentFieldValues = {}) {
+      const fname = String(field?.name || "");
+      if (fname === "filament_slot") return true;
+      if (fname !== "material") return false;
+      const opts = Array.isArray(field?.options) ? field.options : [];
+      const optTexts = opts.map(o => String(o && typeof o === "object" ? (o.label ?? o.value ?? "") : o).toLowerCase());
+      const hasNonFdmOptions = optTexts.some(t => /cnc|resin|aluminum|steel|\bsls\b/.test(t));
+      if (!hasNonFdmOptions) return true;
+      const proc = String(currentFieldValues.process || "").trim().toLowerCase();
+      return !proc || proc.includes("fdm");
+    }
+
+    function buildInheritedFilamentRow(testId) {
+      const info = getCurrentPartFilamentDisplay();
+      const wrap = document.createElement("div");
+      wrap.className = "field";
+      wrap.style.gridColumn = "1 / -1";
+      wrap.dataset.testid = testId;
+
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:rgba(15,23,42,0.45);flex-wrap:wrap;";
+
+      const left = document.createElement("div");
+      left.style.cssText = "display:flex;align-items:center;gap:7px;min-width:0;flex:1;";
+
+      const tag = document.createElement("span");
+      tag.style.cssText = "font-size:11px;color:var(--muted);white-space:nowrap;";
+      tag.textContent = "Part Filament (inherited)";
+      left.appendChild(tag);
+
+      const dot = document.createElement("span");
+      dot.setAttribute("aria-hidden", "true");
+      dot.dataset.partFilamentDot = "1";
+      dot.style.cssText = `display:${info.colorHex ? "inline-block" : "none"};width:9px;height:9px;border-radius:50%;border:1px solid rgba(255,255,255,0.45);background-color:${info.colorHex || "#64748b"};flex-shrink:0;`;
+      left.appendChild(dot);
+
+      const valEl = document.createElement("span");
+      valEl.dataset.partFilamentLabel = "1";
+      valEl.style.cssText = "font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      valEl.textContent = info.label;
+      left.appendChild(valEl);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ghost sm";
+      btn.style.whiteSpace = "nowrap";
+      btn.textContent = "Change in Scan & Mesh";
+      btn.addEventListener("click", () => studioShellRef?.openPartFilamentPicker?.());
+
+      row.appendChild(left);
+      row.appendChild(btn);
+      wrap.appendChild(row);
+      return wrap;
+    }
+
+    function refreshInheritedFilamentBadges() {
+      const info = getCurrentPartFilamentDisplay();
+      document.querySelectorAll("[data-part-filament-label='1']").forEach(node => {
+        node.textContent = info.label;
+      });
+      document.querySelectorAll("[data-part-filament-dot='1']").forEach(node => {
+        if (info.colorHex) {
+          node.style.display = "inline-block";
+          node.style.backgroundColor = info.colorHex;
+        } else {
+          node.style.display = "none";
+        }
+      });
+    }
+
+    function applyAgentFieldVisibility(containerEl, agentModeValue, onRevealOverride = null) {
       const showOverride = String(agentModeValue || "inherit_studio") === "custom_override";
       containerEl.querySelectorAll("[data-agent-override-wrap='1']").forEach(node => {
         node.style.display = showOverride ? "" : "none";
       });
+      if (showOverride && typeof onRevealOverride === "function") onRevealOverride();
     }
 
     function formatStudioAgentHint() {
@@ -7024,6 +7140,7 @@ import {
     function renderExtensionFields(ext) {
       const grid = document.getElementById("extDynamicFields");
       if (!grid) return;
+      destroyOverridePickers(activeExtOverridePickers);
       grid.innerHTML = "";
       const fields = Array.isArray(ext?.fields) ? ext.fields : [];
       if (!fields.length) {
@@ -7032,8 +7149,27 @@ import {
       }
       grid.style.display = "grid";
       let agentModeCtrl = null;
+      let aiProviderCtrl = null;
+      let aiModelMountSpec = null;
+      let extModelPicker = null;
+      let addedInheritedFilamentRow = false;
+      const defaultFieldValues = {};
+      fields.forEach(f => {
+        if (f && f.name) defaultFieldValues[f.name] = f.default ?? "";
+      });
+
+      const maybeInsertInheritedRow = () => {
+        if (addedInheritedFilamentRow) return;
+        addedInheritedFilamentRow = true;
+        grid.appendChild(buildInheritedFilamentRow("ext-inherited-filament"));
+      };
+
       fields.forEach((f, idx) => {
         const fname = String(f.name || `field_${idx}`);
+        if (isInheritedFilamentField(ext?.id, f, defaultFieldValues)) {
+          maybeInsertInheritedRow();
+          return;
+        }
         const fid = `extField_${idx}_${fname.replace(/[^A-Za-z0-9_-]/g, "_")}`;
         const ftype = String(f.type || "text").toLowerCase();
         const wrap = document.createElement("div");
@@ -7056,15 +7192,25 @@ import {
         } else {
           const lbl = document.createElement("label");
           lbl.htmlFor = fid;
-          lbl.innerHTML = `<span>${escHtml(f.label || fname)}${f.required ? " *" : ""}</span>`;
+          const lblSpan = document.createElement("span");
+          lblSpan.textContent = `${f.label || fname}${f.required ? " *" : ""}`;
+          lbl.appendChild(lblSpan);
           wrap.appendChild(lbl);
 
           let ctrl;
-          if (ftype === "select" && Array.isArray(f.options)) {
+          if (fname === "ai_provider" && ftype === "select") {
             ctrl = document.createElement("select");
-            const readyMap = new Map(
-              (extensionsStudioAgent?.available_providers || []).map(p => [String(p.id), p])
-            );
+            const opts = buildOverrideProviderOptions(f.options, extensionsStudioAgent, cadAgentStatus?.providers);
+            opts.forEach(optMeta => {
+              const opt = document.createElement("option");
+              opt.value = optMeta.value;
+              opt.textContent = optMeta.label;
+              if (f.default != null && opt.value === String(f.default)) opt.selected = true;
+              ctrl.appendChild(opt);
+            });
+            aiProviderCtrl = ctrl;
+          } else if (ftype === "select" && Array.isArray(f.options)) {
+            ctrl = document.createElement("select");
             f.options.forEach(optVal => {
               const opt = document.createElement("option");
               if (optVal && typeof optVal === "object") {
@@ -7073,10 +7219,6 @@ import {
               } else {
                 opt.value = String(optVal);
                 opt.textContent = String(optVal);
-              }
-              if (fname === "ai_provider" && opt.value && readyMap.has(opt.value)) {
-                const pInfo = readyMap.get(opt.value);
-                if (!pInfo.ready) opt.textContent += " (not configured)";
               }
               if (f.default != null && opt.value === String(f.default)) opt.selected = true;
               ctrl.appendChild(opt);
@@ -7096,27 +7238,8 @@ import {
           ctrl.dataset.extField = fname;
           ctrl.dataset.extType = ftype;
           if (f.required) ctrl.required = true;
-          if (fname === "filament_slot") {
-            const row = document.createElement("div");
-            row.style.cssText = "display:flex;gap:6px;align-items:center;";
-            ctrl.style.flex = "1";
-            ctrl.style.minWidth = "0";
-            const syncBtn = document.createElement("button");
-            syncBtn.type = "button";
-            syncBtn.className = "ghost sm";
-            syncBtn.style.whiteSpace = "nowrap";
-            syncBtn.textContent = "↻ Sync Printer Filaments";
-            syncBtn.addEventListener("click", () => syncBambuPrinterFilamentsFromExt(syncBtn));
-            row.appendChild(ctrl);
-            row.appendChild(syncBtn);
-            wrap.appendChild(row);
-            const trayCount = Math.max(0, (Array.isArray(f.options) ? f.options.length : 0) - 2);
-            const fHint = document.createElement("div");
-            fHint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
-            fHint.textContent = trayCount > 0
-              ? `${trayCount} synced spool${trayCount === 1 ? "" : "s"} available from your connected printer.`
-              : "No synced spools yet — click Sync Printer Filaments to load AMS & external spools.";
-            wrap.appendChild(fHint);
+          if (fname === "ai_model") {
+            aiModelMountSpec = { wrap, lbl, ctrl };
           } else {
             wrap.appendChild(ctrl);
           }
@@ -7126,12 +7249,47 @@ import {
             hint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
             hint.textContent = formatStudioAgentHint();
             wrap.appendChild(hint);
-            ctrl.addEventListener("change", () => applyAgentFieldVisibility(grid, ctrl.value));
+            ctrl.addEventListener("change", () => applyAgentFieldVisibility(
+              grid,
+              ctrl.value,
+              () => extModelPicker?.syncForProvider({ clearStaleModel: false })
+            ));
           }
         }
         grid.appendChild(wrap);
       });
-      if (agentModeCtrl) applyAgentFieldVisibility(grid, agentModeCtrl.value);
+
+      if (aiModelMountSpec) {
+        extModelPicker = mountAgentOverrideModelPicker({
+          doc: document,
+          win: window,
+          wrapEl: aiModelMountSpec.wrap,
+          labelEl: aiModelMountSpec.lbl,
+          inputEl: aiModelMountSpec.ctrl,
+          getProviderId: () => resolveEffectiveOverrideProvider(aiProviderCtrl?.value || "", extensionsStudioAgent, cadAgentStatus?.config),
+          getChoices: (provId) => modelChoicesFor(provId),
+          getRecentModels: (provId) => recentModelsFor(provId),
+          getDefaultModel: (provId) => defaultModelFor(provId),
+          getStatusText: (provId) => describeModelDiscovery(provId, modelEntryFor(provId), ""),
+          supportsDiscovery: (provId) => providerSupportsDiscovery(provId),
+          needsKey: (provId) => providerNeedsKey(provId, ""),
+          fetchModels: (provId, opts) => fetchProviderModels(provId, opts),
+          formatLabel: (id, label) => formatModelLabel(id, label),
+          onValueChange: () => {},
+        });
+        activeExtOverridePickers.push(extModelPicker);
+        aiProviderCtrl?.addEventListener("change", () => {
+          extModelPicker.syncForProvider({ clearStaleModel: true });
+        });
+      }
+
+      if (agentModeCtrl) {
+        applyAgentFieldVisibility(
+          grid,
+          agentModeCtrl.value,
+          () => extModelPicker?.syncForProvider({ clearStaleModel: false })
+        );
+      }
     }
 
     async function selectExtension(extId, userClicked = false) {
@@ -7940,7 +8098,6 @@ import {
               promote_upstream_mesh: false,
               fields: {
                 printer_preset: "Bambu Lab H2D / H2C (325x320)",
-                material: "PETG",
                 quality_goal: "max_quality",
                 visible_faces: "auto",
                 nozzle_mm: "0.4",
@@ -8267,6 +8424,7 @@ import {
       if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
       const listEl = document.getElementById("pipeStepsList");
       if (!listEl) return;
+      destroyOverridePickers(activePipeOverridePickers);
       listEl.innerHTML = "";
 
       const steps = activePipelineDraft.steps || [];
@@ -8500,10 +8658,28 @@ import {
 
           const isCncProcess = String(step.fields.process || "").toLowerCase().includes("cnc");
           const stepAgentMode = String(step.fields.agent_mode || "inherit_studio");
+          let stepAiProviderCtrl = null;
+          let stepAiModelMountSpec = null;
+          let addedStepInheritedRow = false;
+
+          const maybeInsertStepInheritedRow = () => {
+            if (addedStepInheritedRow) return;
+            addedStepInheritedRow = true;
+            fieldsGrid.appendChild(buildInheritedFilamentRow("pipe-inherited-filament"));
+          };
+
           extFields.forEach((f, fIdx) => {
             const fname = String(f.name || `field_${fIdx}`);
             if (isCncProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) return;
             if ((fname === "ai_provider" || fname === "ai_model") && stepAgentMode !== "custom_override") return;
+            if (isInheritedFilamentField(step.extension_id, f, step.fields)) {
+              if (fname === "material") delete step.fields.material;
+              if (fname === "filament_slot" && step.fields.filament_slot !== "auto_match") {
+                delete step.fields.filament_slot;
+              }
+              maybeInsertStepInheritedRow();
+              return;
+            }
             const ftype = String(f.type || "text").toLowerCase();
             const fWrap = document.createElement("div");
             fWrap.className = "field";
@@ -8526,14 +8702,29 @@ import {
             } else {
               const lbl = document.createElement("label");
               lbl.htmlFor = fieldDomId;
-              lbl.textContent = `${f.label || fname}${f.required ? " *" : ""}`;
+              const lblSpan = document.createElement("span");
+              lblSpan.textContent = `${f.label || fname}${f.required ? " *" : ""}`;
+              lbl.appendChild(lblSpan);
               fWrap.appendChild(lbl);
               let ctrl;
-              if (ftype === "select" && Array.isArray(f.options)) {
+              if (fname === "ai_provider" && ftype === "select") {
                 ctrl = document.createElement("select");
-                const readyMap = new Map(
-                  (extensionsStudioAgent?.available_providers || []).map(p => [String(p.id), p])
-                );
+                const opts = buildOverrideProviderOptions(f.options, extensionsStudioAgent, cadAgentStatus?.providers);
+                const curStr = curVal != null ? String(curVal) : "";
+                if (curStr && !opts.some(o => o.value === curStr)) {
+                  opts.push({ value: curStr, label: curStr });
+                }
+                opts.forEach(optMeta => {
+                  const opt = document.createElement("option");
+                  opt.value = optMeta.value;
+                  opt.textContent = optMeta.label;
+                  ctrl.appendChild(opt);
+                });
+                ctrl.value = curStr;
+                step.fields[fname] = ctrl.value;
+                stepAiProviderCtrl = ctrl;
+              } else if (ftype === "select" && Array.isArray(f.options)) {
+                ctrl = document.createElement("select");
                 f.options.forEach(ov => {
                   const opt = document.createElement("option");
                   if (ov && typeof ov === "object") {
@@ -8542,9 +8733,6 @@ import {
                   } else {
                     opt.value = String(ov);
                     opt.textContent = String(ov);
-                  }
-                  if (fname === "ai_provider" && opt.value && readyMap.has(opt.value) && !readyMap.get(opt.value).ready) {
-                    opt.textContent += " (not configured)";
                   }
                   ctrl.appendChild(opt);
                 });
@@ -8566,33 +8754,16 @@ import {
                 if (ftype === "number") ctrl.step = "any";
                 ctrl.placeholder = f.placeholder || "";
                 ctrl.value = curVal != null ? String(curVal) : "";
-                ctrl.addEventListener("input", () => {
-                  step.fields[fname] = ftype === "number" ? (ctrl.value === "" ? null : Number(ctrl.value)) : ctrl.value;
-                });
+                if (fname !== "ai_model") {
+                  ctrl.addEventListener("input", () => {
+                    step.fields[fname] = ftype === "number" ? (ctrl.value === "" ? null : Number(ctrl.value)) : ctrl.value;
+                  });
+                }
               }
               ctrl.id = fieldDomId;
               ctrl.setAttribute("aria-label", `${f.label || fname} (Step ${idx + 1})`);
-              if (fname === "filament_slot") {
-                const row = document.createElement("div");
-                row.style.cssText = "display:flex;gap:6px;align-items:center;";
-                ctrl.style.flex = "1";
-                ctrl.style.minWidth = "0";
-                const syncBtn = document.createElement("button");
-                syncBtn.type = "button";
-                syncBtn.className = "ghost sm";
-                syncBtn.style.whiteSpace = "nowrap";
-                syncBtn.textContent = "↻ Sync Filaments";
-                syncBtn.addEventListener("click", () => syncBambuPrinterFilamentsFromExt(syncBtn));
-                row.appendChild(ctrl);
-                row.appendChild(syncBtn);
-                fWrap.appendChild(row);
-                const trayCount = Math.max(0, (Array.isArray(f.options) ? f.options.length : 0) - 2);
-                const fHint = document.createElement("div");
-                fHint.style.cssText = "font-size:11px;color:var(--muted);margin-top:3px;";
-                fHint.textContent = trayCount > 0
-                  ? `${trayCount} synced spool${trayCount === 1 ? "" : "s"} available.`
-                  : "Click Sync Filaments to load exact AMS & external spools.";
-                fWrap.appendChild(fHint);
+              if (fname === "ai_model") {
+                stepAiModelMountSpec = { fWrap, lbl, ctrl };
               } else {
                 fWrap.appendChild(ctrl);
               }
@@ -8605,6 +8776,39 @@ import {
             }
             fieldsGrid.appendChild(fWrap);
           });
+
+          if (stepAiModelMountSpec) {
+            const stepPicker = mountAgentOverrideModelPicker({
+              doc: document,
+              win: window,
+              wrapEl: stepAiModelMountSpec.fWrap,
+              labelEl: stepAiModelMountSpec.lbl,
+              inputEl: stepAiModelMountSpec.ctrl,
+              getProviderId: () => resolveEffectiveOverrideProvider(stepAiProviderCtrl?.value || step.fields.ai_provider || "", extensionsStudioAgent, cadAgentStatus?.config),
+              getChoices: (provId) => modelChoicesFor(provId),
+              getRecentModels: (provId) => recentModelsFor(provId),
+              getDefaultModel: (provId) => defaultModelFor(provId),
+              getStatusText: (provId) => describeModelDiscovery(provId, modelEntryFor(provId), ""),
+              supportsDiscovery: (provId) => providerSupportsDiscovery(provId),
+              needsKey: (provId) => providerNeedsKey(provId, ""),
+              fetchModels: (provId, opts) => fetchProviderModels(provId, opts),
+              formatLabel: (id, label) => formatModelLabel(id, label),
+              onValueChange: (val) => {
+                step.fields.ai_model = val;
+              },
+            });
+            activePipeOverridePickers.push(stepPicker);
+            stepAiProviderCtrl?.addEventListener("change", () => {
+              step.fields.ai_provider = stepAiProviderCtrl.value;
+              stepPicker.syncForProvider({ clearStaleModel: true });
+            });
+            stepPicker.syncForProvider({ clearStaleModel: false });
+          } else if (stepAiProviderCtrl) {
+            stepAiProviderCtrl.addEventListener("change", () => {
+              step.fields.ai_provider = stepAiProviderCtrl.value;
+            });
+          }
+
           card.appendChild(fieldsGrid);
         }
 
@@ -11126,7 +11330,8 @@ import {
       const needsKey = meta && typeof meta.requires_api_key === "boolean" ? meta.requires_api_key : CLOUD_PROVIDERS.has(provId);
       if (!needsKey) return false;
       const cfg = cadAgentStatus?.config || {};
-      return !(cfg.ai_provider === provId && cfg.api_key_configured);
+      const extReady = extensionsStudioAgent?.available_providers?.find(p => p && p.id === provId)?.ready === true;
+      return !(Boolean(meta?.api_key_configured) || (cfg.ai_provider === provId && cfg.api_key_configured) || extReady);
     }
 
     function providerSourceName(provId) {
@@ -11146,12 +11351,18 @@ import {
 
     function recentModelsFor(provId) {
       const list = cadAgentStatus?.config?.recent_models?.[provId];
-      return Array.isArray(list) ? list.filter(m => typeof m === "string" && m.trim()) : [];
+      const extRecent = extensionsStudioAgent?.available_providers?.find(p => p && p.id === provId)?.recent_models;
+      const merged = [
+        ...(Array.isArray(list) ? list : []),
+        ...(Array.isArray(extRecent) ? extRecent : []),
+      ];
+      return [...new Set(merged.filter(m => typeof m === "string" && m.trim()).map(m => m.trim()))];
     }
 
     /** Every model we know for a provider: live discovery first, then installed, then the built-in defaults. */
     function modelChoicesFor(provId, cacheKey = provId) {
       const meta = providerMeta(provId);
+      const extProv = extensionsStudioAgent?.available_providers?.find(p => p && p.id === provId) || null;
       const installed = cachedLocalModels && ["ollama", "lmstudio", "opencode"].includes(provId)
         ? (cachedLocalModels[provId]?.models || []).map(id => ({ id, source: "live" }))
         : [];
@@ -11160,7 +11371,8 @@ import {
         installed,
         Array.isArray(meta?.model_items) ? meta.model_items : [],
         Array.isArray(meta?.models) ? meta.models : [],
-        meta?.default_model ? [meta.default_model] : [],
+        Array.isArray(extProv?.models) ? extProv.models : [],
+        meta?.default_model ? [meta.default_model] : (extProv?.default_model ? [extProv.default_model] : []),
       );
     }
 
@@ -17080,6 +17292,7 @@ import {
           return ok;
         },
         aimRigToCurrentView: ({ layer, btnEl }) => aimRigToCurrentView({ layer, btnEl }),
+        syncPrinterFilaments: (btnEl) => syncBambuPrinterFilamentsFromExt(btnEl),
         onStage2AiChanged: () => { void persistStage2AiSelection({ saveGlobal: true }); },
         restartCadJob: (btnEl) => { void restartCadJobWithCurrentSettings(activeCadJobObj, btnEl); },
         saveProjectSetup: (patch) => persistAutopilotSettings(patch),
@@ -17108,7 +17321,9 @@ import {
       getCurrentSessionId: () => currentSession?.id || "",
       getActivePrinterProfileId: () => activePrinterId || defaultPrinterId || "bambu_h2d_h2c",
       getCurrentSessionFilamentSlot: () => currentSession?.auto_pipeline?.filament_slot || "",
+      getCurrentSessionMaterial: () => currentSession?.auto_pipeline?.material || document.getElementById("cadMaterial")?.value || "PETG",
       onOpenPrintersDrawer: () => studioShellRef?.setRigDrawerOpen?.(true, "printers"),
+      onChangePartFilament: () => studioShellRef?.openPartFilamentPicker?.(),
       onConnectionsChanged: () => syncStudioShellState(),
       onFilamentsSynced: () => { syncStudioShellState(); fetchExtensions(); },
     });

@@ -1125,6 +1125,34 @@ def _collect_session_payload(
                     except Exception:
                         continue
 
+    ap = data.get("auto_pipeline") if isinstance(data.get("auto_pipeline"), dict) else {}
+    part_material = str(ap.get("material") or "PETG").strip() or "PETG"
+    part_slot = str(ap.get("filament_slot") or "").strip()
+    part_filament: Dict[str, Any] = {
+        "material": part_material,
+        "filament_slot": part_slot,
+    }
+    if part_slot:
+        try:
+            from backend import printer_bridge
+
+            cached = printer_bridge.list_synced_filaments_payload()
+            matched_tray = next(
+                (t for t in (cached.get("filaments") or []) if isinstance(t, dict) and str(t.get("slot_key") or "") == part_slot),
+                None,
+            )
+            if matched_tray is not None:
+                part_filament.update({
+                    "filament_name": str(matched_tray.get("filament_name") or part_material),
+                    "filament_id": str(matched_tray.get("filament_id") or ""),
+                    "color_hex": str(matched_tray.get("color_hex") or ""),
+                    "color_name": str(matched_tray.get("color_name") or ""),
+                    "slot_label": str(matched_tray.get("slot_label") or ""),
+                    "label": printer_bridge.format_filament_label(matched_tray),
+                })
+        except Exception:
+            pass
+
     return {
         "session_id": safe_sid,
         "session_name": data.get("name") or safe_sid,
@@ -1133,6 +1161,9 @@ def _collect_session_payload(
         "stl_base64": stl_base64,
         "dimensions_mm": dims,
         "calibrated": bool((data.get("metrology") or {}).get("calibrated", False)),
+        "material": part_material,
+        "filament_slot": part_slot,
+        "part_filament": part_filament,
         "reference_photos": photos,
     }
 
@@ -1238,6 +1269,19 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
             session_bundle["stl_filename"] = None
             session_bundle["stl_base64"] = None
         outbound.update(session_bundle)
+
+        # Inherit the part's single global filament selector into extension fields
+        # unless the caller or an upstream mapping supplied an explicit override.
+        pf = session_bundle.get("part_filament") if isinstance(session_bundle.get("part_filament"), dict) else {}
+        part_mat = str(pf.get("material") or "").strip()
+        part_slot = str(pf.get("filament_slot") or "").strip()
+        out_fields = outbound["fields"]
+        cur_mat = out_fields.get("material")
+        if part_mat and (cur_mat is None or str(cur_mat).strip() in ("", "inherit_part")):
+            out_fields["material"] = part_mat
+        cur_slot = str(out_fields.get("filament_slot") or "").strip()
+        if part_slot and cur_slot in ("", "inherit_part", "printer_default", "auto_match"):
+            out_fields["filament_slot"] = part_slot
 
     if has_promoted_mesh:
         if not isinstance(promoted_b64, str):

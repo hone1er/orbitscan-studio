@@ -2032,6 +2032,7 @@ export function createStudioShell({
     showDefaultLayer: () => setStageLayer(defaultLayerFor(activeStage)),
     startNewProject,
     focusProjectNotes: () => { setStage(1); setup.focusNotes(); },
+    openPartFilamentPicker: () => { setStage(1); setup.focusFilament(); },
     isDrafting: () => setup.isDrafting(),
     endDraft: () => setup.endDraft(),
     getScanBlend: () => ghostPct,

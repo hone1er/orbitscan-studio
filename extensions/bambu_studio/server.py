@@ -534,7 +534,19 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     upstream_message = str(upstream.get("message") or "").strip()
     field_notes = str(fields.get("notes") or "").strip()
 
-    requested_filament_slot = str(fields.get("filament_slot") or "printer_default").strip() or "printer_default"
+    part_fil = payload.get("part_filament") if isinstance(payload.get("part_filament"), dict) else {}
+    inherited_material = str(payload.get("material") or part_fil.get("material") or "PETG").strip() or "PETG"
+    inherited_slot = str(payload.get("filament_slot") or part_fil.get("filament_slot") or "").strip()
+
+    raw_req_mat = str(fields.get("material") or "").strip()
+    eff_material = inherited_material if raw_req_mat in ("", "inherit_part") else raw_req_mat
+
+    raw_req_slot = str(fields.get("filament_slot") or "").strip()
+    if raw_req_slot in ("", "inherit_part", "printer_default"):
+        requested_filament_slot = inherited_slot or "printer_default"
+    else:
+        requested_filament_slot = raw_req_slot
+
     cached_fil_meta: Dict[str, Any] = {}
     if requested_filament_slot not in ("", "printer_default"):
         try:
@@ -544,7 +556,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
                 cached_fil_meta = pb.resolve_filament_selection(
                     conn,
                     slot_key=requested_filament_slot,
-                    material=str(fields.get("material") or "PETG"),
+                    material=eff_material,
                 )
         except Exception:
             cached_fil_meta = {}
@@ -558,7 +570,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "selected_filament": str(cached_fil_meta.get("label") or ""),
         "ams_slot": cached_fil_meta.get("ams_slot"),
         "filament_id": str(cached_fil_meta.get("filament_id") or ""),
-        "material": str(fields.get("material") or "PETG"),
+        "material": eff_material,
         "layer_height_mm": str(fields.get("layer_height_mm") or "0.20"),
         "walls": str(fields.get("walls") or "4"),
         "infill_pct": str(fields.get("infill_pct") or "20"),

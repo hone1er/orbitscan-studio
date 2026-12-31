@@ -440,6 +440,8 @@ export function createSetupPanel({
     }
     if ($("btnS1EditBrief")) $("btnS1EditBrief").hidden = Boolean(draft);
     if ($("s1ReadinessHost")) $("s1ReadinessHost").hidden = Boolean(draft);
+    const syncFilBtn = $("btnS1SyncFilaments");
+    if (syncFilBtn) syncFilBtn.hidden = !Boolean(state.printerFilaments?.canSync);
     syncPrinter();
   }
 
@@ -594,6 +596,7 @@ export function createSetupPanel({
     on("btnS1Printer", "click", () => callbacks.openPrinters?.());
     on("btnS1CalibrateRig", "click", () => $("btnOpenRigCalWizard")?.click());
     on("btnS1ArmAiRig", "click", (e) => callbacks.toggleArmAiRig?.(e.currentTarget));
+    on("btnS1SyncFilaments", "click", (e) => callbacks.syncPrinterFilaments?.(e.currentTarget));
 
     const handleNameEdit = (e) => {
       if (draft || !session()?.id) return;
@@ -676,6 +679,14 @@ export function createSetupPanel({
     el?.focus?.();
   }
 
+  function focusFilament() {
+    openChoice = { id: session()?.id || null, open: true };
+    sync();
+    const el = $("s1FilamentSelect");
+    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    el?.focus?.();
+  }
+
   function openForCurrentProject() {
     endDraft();
     openChoice = { id: session()?.id || null, open: true };
@@ -702,6 +713,7 @@ export function createSetupPanel({
     setCreatingProject,
     endDraft,
     focusNotes,
+    focusFilament,
     isDrafting: () => Boolean(draft),
     getDraftBudget: () => (draft ? draft.budget : null),
     setDraftBudget: (n) => { if (draft) draft.budget = n; },

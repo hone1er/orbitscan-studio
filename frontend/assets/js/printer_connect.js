@@ -173,7 +173,9 @@ export function createPrinterConnectController({
   getCurrentSessionId = () => "",
   getActivePrinterProfileId = () => "bambu_h2d_h2c",
   getCurrentSessionFilamentSlot = () => "",
+  getCurrentSessionMaterial = () => "PETG",
   onOpenPrintersDrawer = () => {},
+  onChangePartFilament = () => {},
   onFilamentsSynced = () => {},
   onConnectionsChanged = () => {},
 } = {}) {
@@ -776,7 +778,9 @@ export function createPrinterConnectController({
           start_print: Boolean(startPrint),
           confirm_bed_clear: Boolean(confirmBedClear),
           version: "best",
-          filament_slot: conn.protocol === "bambu_lan" ? stage3SelectedFilamentSlot : "printer_default",
+          filament_slot: conn.protocol === "bambu_lan"
+            ? (String(getCurrentSessionFilamentSlot() || "").trim() || stage3SelectedFilamentSlot || "printer_default")
+            : "printer_default",
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -856,37 +860,39 @@ export function createPrinterConnectController({
           card.appendChild(gateRow);
         }
 
-        if (conn.protocol === "bambu_lan") {
-          const syncedTrays = Array.isArray(conn.synced_filaments) ? conn.synced_filaments : [];
-          const defSuffix = conn.selected_filament_slot ? ` (${conn.selected_filament_slot})` : "";
-          const filOptions = [
-            ["printer_default", `Use Printer Default${defSuffix}`],
-            ["auto_match", "Auto-Match Loaded Spool to Material"],
-            ...syncedTrays.map((t) => [String(t.slot_key || ""), formatFilamentSlotOption(t)]),
-          ];
-          if (!filOptions.some(([v]) => v === stage3SelectedFilamentSlot)) {
-            stage3SelectedFilamentSlot = "printer_default";
-          }
-          const filSel = makeSelect(filOptions, stage3SelectedFilamentSlot, "s4-filament-slot-select", "Printer filament slot");
-          filSel.style.cssText = "flex:1;min-width:0;font-size:11.5px;";
-          filSel.addEventListener("change", () => {
-            stage3SelectedFilamentSlot = filSel.value || "printer_default";
-          });
-          const quickSyncBtn = el("button", {
-            type: "button",
-            class: "ghost sm",
-            style: "white-space:nowrap;",
-            "data-testid": "s4-sync-filaments-btn",
-            on: { click: () => syncFilamentsForConnection(conn.id) },
-          }, "↻ Sync");
-          card.appendChild(el("div", {
-            style: "display:flex;align-items:center;gap:6px;",
-          }, [
-            el("span", { style: "font-size:11px;color:var(--muted);white-space:nowrap;" }, "Filament"),
-            filSel,
-            quickSyncBtn,
-          ]));
+        const syncedTrays = Array.isArray(conn.synced_filaments) ? conn.synced_filaments : [];
+        const partSlot = String(getCurrentSessionFilamentSlot() || "").trim();
+        const partMaterial = String(getCurrentSessionMaterial() || "PETG").trim() || "PETG";
+        const matchedTray = partSlot ? syncedTrays.find((t) => t.slot_key === partSlot) || null : null;
+        const filChildren = [
+          el("span", { style: "font-size:11px;color:var(--muted);white-space:nowrap;" }, "Part Filament"),
+        ];
+        const filValueChildren = [];
+        if (matchedTray) {
+          const safeHex = sanitizeHexColor(matchedTray.color_hex);
+          filValueChildren.push(el("span", {
+            style: `display:inline-block;width:9px;height:9px;border-radius:50%;border:1px solid rgba(255,255,255,0.45);background-color:${safeHex || "#64748b"};flex-shrink:0;`,
+            "aria-hidden": "true",
+          }));
+          filValueChildren.push(el("span", { style: "font-size:11.5px;color:var(--text);" }, formatFilamentSlotOption(matchedTray)));
+        } else {
+          const suffix = conn.protocol === "bambu_lan" ? " · Auto/Default slot" : "";
+          filValueChildren.push(el("span", { style: "font-size:11.5px;color:var(--text);" }, `${partMaterial}${suffix}`));
         }
+        filChildren.push(el("div", {
+          style: "display:flex;align-items:center;gap:5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;",
+          "data-testid": "s4-inherited-filament",
+        }, filValueChildren));
+        filChildren.push(el("button", {
+          type: "button",
+          class: "ghost sm",
+          style: "white-space:nowrap;",
+          "data-testid": "s4-change-filament-btn",
+          on: { click: () => onChangePartFilament() },
+        }, "Change…"));
+        card.appendChild(el("div", {
+          style: "display:flex;align-items:center;gap:6px;",
+        }, filChildren));
 
         const armChk = el("input", {
           type: "checkbox",

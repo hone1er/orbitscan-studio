@@ -121,15 +121,27 @@ def get_studio_agent_summary() -> Dict[str, Any]:
     active_model = str(cfg.get("model") or (active_spec.default_model if active_spec else "")).strip()
 
     available: List[Dict[str, Any]] = []
+    recent_map = cfg.get("recent_models") if isinstance(cfg.get("recent_models"), dict) else {}
     for pid, spec in cad_agent.PROVIDER_SPECS.items():
         if spec.kind == "external":
             continue
+        raw_recent = recent_map.get(pid)
+        recent_models = (
+            [str(m).strip() for m in raw_recent if isinstance(m, str) and m.strip()][:8]
+            if isinstance(raw_recent, list)
+            else []
+        )
         available.append(
             {
                 "id": pid,
                 "name": spec.name,
                 "kind": spec.kind,
                 "default_model": spec.default_model,
+                "models": list(spec.models),
+                "recent_models": recent_models,
+                "requires_api_key": bool(spec.requires_api_key),
+                "supports_live_discovery": pid in cad_agent.LIVE_DISCOVERY_PROVIDERS,
+                "needs_local_exec": spec.kind == "harness",
                 "ready": _provider_is_ready(cfg, pid),
             }
         )
