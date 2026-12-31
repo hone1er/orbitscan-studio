@@ -31,7 +31,14 @@ from typing import Any
 
 import manifold3d as m3d
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_fill_holes, distance_transform_edt, gaussian_filter
+from scipy.ndimage import (
+    binary_dilation,
+    binary_erosion,
+    binary_fill_holes,
+    distance_transform_edt,
+    gaussian_filter,
+    map_coordinates,
+)
 from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 from skimage.measure import marching_cubes
@@ -1213,6 +1220,263 @@ def _cap_open_boundary_loops(mesh: trimesh.Trimesh, *, skirt_drop: float = 0.0) 
     return out
 
 
+def _compute_consistent_face_normals(
+    v_local: np.ndarray,
+    faces: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, trimesh.Trimesh]:
+    """Return consistently wound face indices, unit face normals, face areas, and helper mesh."""
+    m_tmp = trimesh.Trimesh(vertices=v_local, faces=faces.copy(), process=False)
+    try:
+        trimesh.repair.fix_winding(m_tmp)
+    except Exception:
+        pass
+    f_use = np.asarray(m_tmp.faces, dtype=np.int64)
+    v0 = v_local[f_use[:, 0]]
+    v1 = v_local[f_use[:, 1]]
+    v2 = v_local[f_use[:, 2]]
+    cross = np.cross(v1 - v0, v2 - v0)
+    dbl_area = np.linalg.norm(cross, axis=1)
+    fn = cross / np.maximum(dbl_area[:, None], 1e-12)
+    return f_use, fn, 0.5 * dbl_area, m_tmp
+
+
+def _area_weighted_vertex_normals(
+    n_verts: int,
+    faces: np.ndarray,
+    fn: np.ndarray,
+    areas: np.ndarray,
+) -> np.ndarray:
+    """Compute area-weighted unit vertex normals from oriented face normals."""
+    if n_verts == 0 or len(faces) == 0:
+        return np.zeros((n_verts, 3), dtype=np.float64)
+    f_flat = faces.reshape(-1)
+    weighted_fn = np.repeat(fn * areas[:, None], 3, axis=0)
+    vn_sum = np.column_stack([
+        np.bincount(f_flat, weights=weighted_fn[:, 0], minlength=n_verts),
+        np.bincount(f_flat, weights=weighted_fn[:, 1], minlength=n_verts),
+        np.bincount(f_flat, weights=weighted_fn[:, 2], minlength=n_verts),
+    ])
+    vn_len = np.linalg.norm(vn_sum, axis=1, keepdims=True)
+    fallback = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    return np.where(vn_len > 1e-12, vn_sum / np.maximum(vn_len, 1e-12), fallback)
+
+
+def _orient_open_shell_normals_outward(
+    v_local: np.ndarray,
+    f_use: np.ndarray,
+    fn: np.ndarray,
+    areas: np.ndarray,
+    m_tmp: trimesh.Trimesh,
+    longest: float,
+) -> np.ndarray:
+    """Orient open-shell face normals consistently outward (away from the open-shell centroid)."""
+    total_area = float(np.sum(areas))
+    if total_area <= 1e-12 or len(f_use) == 0:
+        return fn
+    fn_out = fn.copy()
+    fc = v_local[f_use].mean(axis=1)
+    c_surf = np.sum(fc * areas[:, None], axis=0) / total_area
+
+    try:
+        face_comps = trimesh.graph.connected_components(
+            m_tmp.face_adjacency,
+            nodes=np.arange(len(f_use), dtype=np.int64),
+        )
+    except Exception:
+        face_comps = [np.arange(len(f_use), dtype=np.int64)]
+
+    for comp in face_comps:
+        c_idx = np.asarray(comp, dtype=np.int64)
+        if len(c_idx) == 0:
+            continue
+        c_areas = areas[c_idx]
+        c_area_sum = float(np.sum(c_areas))
+        if c_area_sum <= 1e-12:
+            continue
+        c_score = float(np.sum(c_areas * np.einsum("ij,ij->i", fc[c_idx] - c_surf, fn_out[c_idx])))
+        thresh = 1e-3 * c_area_sum * max(longest, 1e-3)
+        if c_score < -thresh or (abs(c_score) <= thresh and float(np.sum(c_areas * fn_out[c_idx, 2])) < 0.0):
+            fn_out[c_idx] *= -1.0
+    return fn_out
+
+
+def _query_crease_aware_signed_offset(
+    tree: cKDTree,
+    surf_pts: np.ndarray,
+    surf_norms: np.ndarray,
+    world_near: np.ndarray,
+    pitch: float,
+    workers: int,
+    chunk_size: int = 65_536,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Chunked, memory-bounded k-NN signed normal offset with convex/concave crease classification.
+
+    Returns ``(d_surf_vox, s_out_vox)`` where ``s_out_vox > 0`` is outside the exterior surface
+    and ``s_out_vox < 0`` is behind/inside it.
+    """
+    n_pts = len(world_near)
+    k_nn = min(4, len(surf_pts))
+    d_surf = np.empty(n_pts, dtype=np.float32)
+    s_out = np.empty(n_pts, dtype=np.float32)
+    inv_pitch = 1.0 / pitch
+
+    for start in range(0, n_pts, chunk_size):
+        end = min(n_pts, start + chunk_size)
+        pts = world_near[start:end]
+        d_k, idx_k = tree.query(pts, k=k_nn, workers=workers)
+        if k_nn == 1:
+            d_k = d_k[:, None]
+            idx_k = idx_k[:, None]
+        d0_vox = (d_k[:, 0] * inv_pitch).astype(np.float32)
+        d_surf[start:end] = d0_vox
+
+        q_k = surf_pts[idx_k]
+        n_k = surf_norms[idx_k]
+        s_k = np.einsum("ijk,ijk->ij", pts[:, None, :] - q_k, n_k) * inv_pitch
+
+        if k_nn == 1:
+            s_out[start:end] = s_k[:, 0].astype(np.float32)
+            continue
+
+        q0 = q_k[:, 0, :]
+        n0 = n_k[:, 0, :]
+        cos_0 = np.einsum("ijk,ik->ij", n_k, n0)
+        same_face = cos_0 > 0.70
+        w = np.where(same_face, 1.0 / (np.square(d_k * inv_pitch) + 1e-3), 0.0)
+        w_sum = np.maximum(np.sum(w, axis=1, keepdims=True), 1e-12)
+        s_smooth = np.sum((w / w_sum) * s_k, axis=1)
+
+        close_other = (~same_face) & ((d_k * inv_pitch) <= (d0_vox[:, None] + 0.75))
+        if np.any(close_other):
+            dq = q_k - q0[:, None, :]
+            bend = np.einsum("ijk,ik->ij", dq, n0) - np.einsum("ijk,ijk->ij", dq, n_k)
+            convex_mask = close_other & (bend < -0.05 * pitch)
+            if np.any(convex_mask):
+                s_conv = np.where(convex_mask, s_k, -1e9).max(axis=1)
+                s_smooth = np.where(np.any(convex_mask, axis=1), np.maximum(s_smooth, s_conv), s_smooth)
+            concave_mask = close_other & (bend > 0.05 * pitch)
+            if np.any(concave_mask):
+                s_conc = np.where(concave_mask, s_k, 1e9).min(axis=1)
+                s_smooth = np.where(np.any(concave_mask, axis=1), np.minimum(s_smooth, s_conc), s_smooth)
+
+        s_out[start:end] = s_smooth.astype(np.float32)
+
+    return d_surf, s_out
+
+
+def _extract_significant_rim_points(
+    v_local: np.ndarray,
+    faces: np.ndarray,
+    fn: np.ndarray,
+    pitch: float,
+    min_loop_span_vox: float = 2.0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample points & outward in-plane tangents along open boundary loops larger than tiny pinholes."""
+    n_f = len(faces)
+    if n_f == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.float64)
+
+    u = np.concatenate([faces[:, 0], faces[:, 1], faces[:, 2]])
+    v = np.concatenate([faces[:, 1], faces[:, 2], faces[:, 0]])
+    w = np.concatenate([faces[:, 2], faces[:, 0], faces[:, 1]])
+    f_owner = np.tile(np.arange(n_f, dtype=np.int64), 3)
+
+    lo = np.minimum(u, v)
+    hi = np.maximum(u, v)
+    keys = (lo.astype(np.uint64) << np.uint64(32)) | hi.astype(np.uint64)
+    order = np.argsort(keys)
+    keys_s = keys[order]
+    is_diff_prev = np.empty(len(keys_s), dtype=bool)
+    is_diff_prev[0] = True
+    is_diff_prev[1:] = keys_s[1:] != keys_s[:-1]
+    is_diff_next = np.empty(len(keys_s), dtype=bool)
+    is_diff_next[-1] = True
+    is_diff_next[:-1] = keys_s[:-1] != keys_s[1:]
+    open_pos = order[is_diff_prev & is_diff_next]
+    if len(open_pos) == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.float64)
+
+    ou, ov, ow, of = u[open_pos], v[open_pos], w[open_pos], f_owner[open_pos]
+    adj: dict[int, list[int]] = {}
+    for idx_e in range(len(open_pos)):
+        a, b = int(ou[idx_e]), int(ov[idx_e])
+        adj.setdefault(a, []).append(idx_e)
+        adj.setdefault(b, []).append(idx_e)
+
+    visited = np.zeros(len(open_pos), dtype=bool)
+    keep_edges = np.zeros(len(open_pos), dtype=bool)
+    min_span_mm = min_loop_span_vox * pitch
+
+    for start_e in range(len(open_pos)):
+        if visited[start_e]:
+            continue
+        comp_edges: list[int] = []
+        comp_verts: set[int] = set()
+        stack = [start_e]
+        visited[start_e] = True
+        while stack:
+            ce = stack.pop()
+            comp_edges.append(ce)
+            va, vb = int(ou[ce]), int(ov[ce])
+            comp_verts.add(va)
+            comp_verts.add(vb)
+            for nxt_v in (va, vb):
+                for ne in adj.get(nxt_v, ()):
+                    if not visited[ne]:
+                        visited[ne] = True
+                        stack.append(ne)
+        pts_c = v_local[list(comp_verts)]
+        if float(np.linalg.norm(pts_c.max(axis=0) - pts_c.min(axis=0))) >= min_span_mm:
+            keep_edges[comp_edges] = True
+
+    if not np.any(keep_edges):
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.float64)
+
+    ou, ov, ow, of = ou[keep_edges], ov[keep_edges], ow[keep_edges], of[keep_edges]
+    p_u, p_v, p_w = v_local[ou], v_local[ov], v_local[ow]
+    e_vec = p_v - p_u
+    e_len = np.linalg.norm(e_vec, axis=1)
+    n_e = fn[of]
+    t_rim = np.cross(e_vec, n_e)
+    t_rim = t_rim / np.maximum(np.linalg.norm(t_rim, axis=1, keepdims=True), 1e-12)
+    mid = 0.5 * (p_u + p_v)
+    t_rim[np.einsum("ij,ij->i", t_rim, mid - p_w) < 0.0] *= -1.0
+
+    step_mm = max(0.35 * pitch, 1e-4)
+    n_sub = np.clip(np.ceil(e_len / step_mm).astype(int), 1, 64)
+    pts_list: list[np.ndarray] = []
+    tan_list: list[np.ndarray] = []
+    for k in np.unique(n_sub):
+        mask = n_sub == k
+        if k == 1:
+            pts_list.append(mid[mask])
+            tan_list.append(t_rim[mask])
+        else:
+            ts = (np.arange(k, dtype=np.float64) + 0.5) / float(k)
+            pts_k = p_u[mask][:, None, :] + ts[None, :, None] * (p_v[mask] - p_u[mask])[:, None, :]
+            pts_list.append(pts_k.reshape(-1, 3))
+            tan_list.append(np.repeat(t_rim[mask], k, axis=0))
+
+    rim_v_ids = np.unique(np.concatenate([ou, ov]))
+    inv_map = np.empty(len(v_local), dtype=np.int64)
+    inv_map[rim_v_ids] = np.arange(len(rim_v_ids), dtype=np.int64)
+    iu, iv = inv_map[ou], inv_map[ov]
+    n_rv = len(rim_v_ids)
+    wt = t_rim * np.maximum(e_len, 1e-6)[:, None]
+    v_tan_sum = np.column_stack([
+        np.bincount(iu, weights=wt[:, 0], minlength=n_rv) + np.bincount(iv, weights=wt[:, 0], minlength=n_rv),
+        np.bincount(iu, weights=wt[:, 1], minlength=n_rv) + np.bincount(iv, weights=wt[:, 1], minlength=n_rv),
+        np.bincount(iu, weights=wt[:, 2], minlength=n_rv) + np.bincount(iv, weights=wt[:, 2], minlength=n_rv),
+    ])
+    v_tan_len = np.linalg.norm(v_tan_sum, axis=1, keepdims=True)
+    valid_rv = v_tan_len[:, 0] > 1e-9
+    if np.any(valid_rv):
+        pts_list.append(v_local[rim_v_ids[valid_rv]])
+        tan_list.append(v_tan_sum[valid_rv] / v_tan_len[valid_rv])
+
+    return np.vstack(pts_list), np.vstack(tan_list)
+
+
 def _precompute_level_set_grid(
     mesh: trimesh.Trimesh,
     *,
@@ -1239,26 +1503,6 @@ def _precompute_level_set_grid(
     origin_shift = np.array([xy_center[0], xy_center[1], float(verts[:, 2].min())], dtype=np.float64)
     v_local = (verts - origin_shift) @ R3
 
-    # Dense area-weighted surface point cloud for accurate distance field
-    areas = np.asarray(mesh.area_faces, dtype=np.float64)
-    total_area = float(np.sum(areas))
-    rng = np.random.default_rng(42)
-    n_samples = min(150_000, max(40_000, len(faces) * 4))
-    if total_area > 1e-12:
-        probs = areas / total_area
-        f_idx = rng.choice(len(faces), size=n_samples, replace=True, p=probs)
-        tris = v_local[faces[f_idx]]
-        r1 = np.sqrt(rng.random(n_samples))
-        r2 = rng.random(n_samples)
-        surf_pts = (
-            tris[:, 0] * (1.0 - r1)[:, None]
-            + tris[:, 1] * (r1 * (1.0 - r2))[:, None]
-            + tris[:, 2] * (r1 * r2)[:, None]
-        )
-        surf_pts = np.vstack([surf_pts, v_local])
-    else:
-        surf_pts = v_local
-
     bmin = v_local.min(axis=0)
     bmax = v_local.max(axis=0)
     span = np.maximum(bmax - bmin, 1e-3)
@@ -1274,8 +1518,30 @@ def _precompute_level_set_grid(
         dims = np.ceil(span / pitch).astype(int) + 2 * pad_vox
     dims = np.maximum(dims, 12)
     nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
-
     grid_origin = bmin - pad_vox * pitch
+
+    # Dense area-weighted surface point cloud with consistently wound face/vertex normals
+    f_use, fn, areas, m_tmp = _compute_consistent_face_normals(v_local, faces)
+    total_area = float(np.sum(areas))
+    rng = np.random.default_rng(42)
+    target_density_n = int(total_area / max((0.36 * pitch) ** 2, 1e-4)) if total_area > 1e-12 else 0
+    n_samples = min(180_000, max(50_000, len(f_use) * 4, target_density_n))
+    f_idx: np.ndarray | None = None
+    if total_area > 1e-12 and len(f_use) > 0:
+        probs = areas / total_area
+        f_idx = rng.choice(len(f_use), size=n_samples, replace=True, p=probs)
+        tris = v_local[f_use[f_idx]]
+        r1 = np.sqrt(rng.random(n_samples))
+        r2 = rng.random(n_samples)
+        surf_pts_f = (
+            tris[:, 0] * (1.0 - r1)[:, None]
+            + tris[:, 1] * (r1 * (1.0 - r2))[:, None]
+            + tris[:, 2] * (r1 * r2)[:, None]
+        )
+        surf_pts = np.vstack([surf_pts_f, v_local])
+    else:
+        surf_pts = v_local
+
     # Rasterize surface points into binary wall occupancy
     ijk = np.floor((surf_pts - grid_origin) / pitch + 0.5).astype(int)
     ijk[:, 0] = np.clip(ijk[:, 0], 1, nx - 2)
@@ -1287,47 +1553,154 @@ def _precompute_level_set_grid(
 
     # Seal tiny 1-voxel pinholes & optionally seal bottom XY footprint before 3D interior fill
     wall_sealed = binary_dilation(wall, iterations=1)
+    bottom_cap_mask: np.ndarray | None = None
     if seal_bottom_z:
         z_bot = int(np.clip(pad_vox, 1, nz - 2))
         z_band = np.any(wall_sealed[:, :, z_bot : min(nz - 1, z_bot + 3)], axis=2)
         if np.any(z_band):
             z_filled = binary_fill_holes(z_band)
             wall_sealed[:, :, z_bot] |= z_filled
+            if z_bot > 1:
+                # Match the 1-voxel outward dilation on the bottom cap so erosion recovers z = 0 cleanly
+                wall_sealed[:, :, z_bot - 1] |= z_filled
+            bottom_cap_mask = binary_erosion(z_filled, iterations=1)
 
     filled_3d = binary_fill_holes(wall_sealed)
-    dist_in = distance_transform_edt(filled_3d)
-    dist_out = distance_transform_edt(~filled_3d)
-    # Subtract 0.85 voxel from 1-voxel dilation so the zero-crossing hugs the true scanned surface
-    sdf_grid = (dist_in - dist_out - 0.85).astype(np.float32)
+    interior_core = filled_3d & (~wall_sealed)
+    wall_count = int(np.count_nonzero(wall))
+    core_count = int(np.count_nonzero(interior_core))
+    # Require a substantial enclosed interior so 1-2 trapped corner voxels on an open shell never misclassify it
+    has_interior_core = core_count >= max(16, int(0.04 * wall_count))
+    kdtree_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
 
-    # Refine near the zero-crossing with exact cKDTree surface distance ONCE for sub-voxel fidelity
-    near_band = np.abs(sdf_grid) <= 2.5
-    if np.any(near_band):
-        bx, by, bz = np.nonzero(near_band)
-        world_near = np.column_stack([
-            grid_origin[0] + bx * pitch,
-            grid_origin[1] + by * pitch,
-            grid_origin[2] + bz * pitch,
-        ])
-        tree = cKDTree(surf_pts)
-        kdtree_workers = min(4, max(1, (os.cpu_count() or 2) // 2))
-        d_exact, _ = tree.query(world_near, workers=kdtree_workers)
-        d_vox = (d_exact / pitch).astype(np.float32)
-        interior_core = filled_3d & (~wall_sealed)
-        has_interior_core = bool(np.any(interior_core))
-        is_in = interior_core[bx, by, bz]
-        if has_interior_core:
-            # Solid interior present: keep tight 0.75-voxel wall envelope near exterior surface
-            shell_sdf = np.float32(0.75) - d_vox
-            refined = np.where(is_in, np.maximum(d_vox, np.float32(0.75)), shell_sdf)
-            sdf_grid[bx, by, bz] = 0.35 * sdf_grid[bx, by, bz] + 0.65 * refined
+    if has_interior_core:
+        # Solid part: erode back the 1-voxel wall_sealed dilation so zero-crossing sits on the scanned surface
+        solid_mask = binary_erosion(filled_3d, iterations=1)
+        if not np.any(solid_mask):
+            solid_mask = filled_3d
+
+        vn = _area_weighted_vertex_normals(len(v_local), f_use, fn, areas)
+        surf_norms = np.vstack([fn[f_idx], vn]) if f_idx is not None else vn
+
+        if bottom_cap_mask is not None and np.any(bottom_cap_mask):
+            ci, cj = np.nonzero(bottom_cap_mask)
+            cap_pts = np.column_stack([
+                grid_origin[0] + ci * pitch,
+                grid_origin[1] + cj * pitch,
+                np.zeros(len(ci), dtype=np.float64),
+            ])
+            cap_norms = np.tile(np.array([[0.0, 0.0, -1.0]], dtype=np.float64), (len(ci), 1))
+            surf_pts_use = np.vstack([surf_pts, cap_pts])
+            surf_norms_use = np.vstack([surf_norms, cap_norms])
         else:
-            # Genuinely thin open shell (no enclosed interior): use a perforation-safe 1.25-voxel
-            # half-thickness so Gaussian smoothing never punches Swiss-cheese tunnels!
-            shell_sdf = np.float32(1.25) - d_vox
-            sdf_grid[bx, by, bz] = 0.25 * sdf_grid[bx, by, bz] + 0.75 * shell_sdf
+            surf_pts_use = surf_pts
+            surf_norms_use = surf_norms
+
+        dist_in = distance_transform_edt(solid_mask)
+        dist_out = distance_transform_edt(~solid_mask)
+        # Zero-crossing passes through the surface voxel centers (positive inside, negative outside)
+        sdf_grid = np.where(solid_mask, dist_in - 1.0, -dist_out).astype(np.float32)
+
+        # Orient surface normals robustly against the volumetric solid_mask gradient (handles flipped faces)
+        sdf_grad_field = gaussian_filter(sdf_grid, sigma=1.2).astype(np.float32)
+        p_plus = (surf_pts_use + (0.8 * pitch) * surf_norms_use - grid_origin) / pitch
+        p_minus = (surf_pts_use - (0.8 * pitch) * surf_norms_use - grid_origin) / pitch
+        val_plus = map_coordinates(sdf_grad_field, p_plus.T, order=1, mode="nearest")
+        val_minus = map_coordinates(sdf_grad_field, p_minus.T, order=1, mode="nearest")
+        flip_mask = (val_plus - val_minus) > 0.05
+        if np.any(flip_mask):
+            surf_norms_use = surf_norms_use.copy()
+            surf_norms_use[flip_mask] *= -1.0
+
+        # Refine near the zero-crossing with exact signed surface distance (zero outward inflation!)
+        near_band = np.abs(sdf_grid) <= 2.5
+        if np.any(near_band):
+            bx, by, bz = np.nonzero(near_band)
+            world_near = np.column_stack([
+                grid_origin[0] + bx * pitch,
+                grid_origin[1] + by * pitch,
+                grid_origin[2] + bz * pitch,
+            ])
+            tree = cKDTree(surf_pts_use)
+            d_vox, s_out = _query_crease_aware_signed_offset(
+                tree, surf_pts_use, surf_norms_use, world_near, pitch, kdtree_workers
+            )
+            strict_in = interior_core[bx, by, bz]
+            strict_out = (~filled_3d)[bx, by, bz]
+            sdf_exact = np.where(s_out > 0.35, -d_vox, -s_out)
+            sdf_exact = np.where(strict_in, np.maximum(d_vox, sdf_exact), sdf_exact)
+            sdf_exact = np.where(strict_out, np.minimum(-d_vox, sdf_exact), sdf_exact)
+            sdf_grid[bx, by, bz] = sdf_exact.astype(np.float32)
+
+            if seal_bottom_z:
+                z_local_near = ((grid_origin[2] + bz * pitch) / pitch).astype(np.float32)
+                m_bot = z_local_near < 0.5
+                if np.any(m_bot):
+                    sdf_grid[bx[m_bot], by[m_bot], bz[m_bot]] = np.minimum(
+                        sdf_grid[bx[m_bot], by[m_bot], bz[m_bot]],
+                        z_local_near[m_bot],
+                    )
     else:
-        has_interior_core = bool(np.any(filled_3d & (~wall_sealed)))
+        # Genuinely thin open shell (no substantial enclosed interior):
+        # Thicken strictly INWARD behind the seen exterior surface along -n_out so outer dimensions,
+        # bottom resting plane z_local >= 0, and openings/slots stay faithful without Swiss-cheese tunnels!
+        fn = _orient_open_shell_normals_outward(v_local, f_use, fn, areas, m_tmp, longest)
+        vn = _area_weighted_vertex_normals(len(v_local), f_use, fn, areas)
+        surf_norms = np.vstack([fn[f_idx], vn]) if f_idx is not None else vn
+
+        # Inward-shifted medial surface at depth h_vox behind exterior surface (total wall ~2.5 voxels)
+        h_vox = np.float32(1.25)
+        medial_pts = surf_pts - (float(h_vox) * pitch) * surf_norms
+
+        ijk_m = np.floor((medial_pts - grid_origin) / pitch + 0.5).astype(int)
+        ijk_m[:, 0] = np.clip(ijk_m[:, 0], 1, nx - 2)
+        ijk_m[:, 1] = np.clip(ijk_m[:, 1], 1, ny - 2)
+        ijk_m[:, 2] = np.clip(ijk_m[:, 2], 1, nz - 2)
+        shell_band_seed = wall.copy()
+        shell_band_seed[ijk_m[:, 0], ijk_m[:, 1], ijk_m[:, 2]] = True
+        dist_band = distance_transform_edt(~shell_band_seed).astype(np.float32)
+
+        sdf_grid = -(dist_band + np.float32(1.0))
+        near_band = dist_band <= 3.5
+        if np.any(near_band):
+            bx, by, bz = np.nonzero(near_band)
+            world_near = np.column_stack([
+                grid_origin[0] + bx * pitch,
+                grid_origin[1] + by * pitch,
+                grid_origin[2] + bz * pitch,
+            ])
+
+            tree_mid = cKDTree(medial_pts)
+            d_mid_raw, _ = tree_mid.query(world_near, workers=kdtree_workers)
+            d_mid = (d_mid_raw / pitch).astype(np.float32)
+            sdf_shell = h_vox - d_mid
+
+            # Exterior half-space guard: s_out <= 0 prevents any outward inflation beyond the seen surface
+            tree_surf = cKDTree(surf_pts)
+            d_surf, s_out = _query_crease_aware_signed_offset(
+                tree_surf, surf_pts, surf_norms, world_near, pitch, kdtree_workers
+            )
+            sdf_ext_guard = np.where(s_out > 0.35, -d_surf, -s_out)
+            sdf_val = np.minimum(sdf_shell, sdf_ext_guard)
+
+            # Lateral open-rim guard: prevents outer borders and slots/openings (>~2*pitch) from bloating
+            rim_pts, rim_tans = _extract_significant_rim_points(v_local, f_use, fn, pitch, min_loop_span_vox=2.0)
+            if len(rim_pts) > 0:
+                tree_rim = cKDTree(rim_pts)
+                d_rim_raw, idx_rim = tree_rim.query(world_near, workers=kdtree_workers)
+                d_rim = (d_rim_raw / pitch).astype(np.float32)
+                rim_active = d_rim <= (d_surf + np.float32(0.75))
+                if np.any(rim_active):
+                    diff_r = world_near[rim_active] - rim_pts[idx_rim[rim_active]]
+                    s_rim = (np.einsum("ij,ij->i", diff_r, rim_tans[idx_rim[rim_active]]) / pitch).astype(np.float32)
+                    sdf_val[rim_active] = np.minimum(sdf_val[rim_active], -s_rim)
+
+            # Bottom resting plane guard: prevent downward bulge below z_local = 0 on 3D shells
+            if span[2] >= 2.5 * pitch:
+                z_local_vox = ((grid_origin[2] + bz * pitch) / pitch).astype(np.float32)
+                sdf_val = np.minimum(sdf_val, z_local_vox)
+
+            sdf_grid[bx, by, bz] = sdf_val
 
     # Ensure outer border is strictly outside (-2.0) so isosurface extraction always closes completely
     sdf_grid[0, :, :] = -2.0
@@ -1385,6 +1758,15 @@ def _level_set_watertight_solid(
 
     if float(sdf_smooth.max()) <= 0.0 or float(sdf_smooth.min()) >= 0.0:
         return mesh
+
+    # Nudge exact-zero grid nodes away from 0.0 so Marching Cubes never emits degenerate zero-area triangles
+    near_zero = np.abs(sdf_smooth) < np.float32(1e-4)
+    if np.any(near_zero):
+        sdf_smooth[near_zero] = np.where(
+            sdf_smooth[near_zero] >= np.float32(0.0),
+            np.float32(1e-4),
+            np.float32(-1e-4),
+        )
 
     try:
         v_grid, f_out, _, _ = marching_cubes(sdf_smooth, level=0.0, gradient_direction="ascent")
