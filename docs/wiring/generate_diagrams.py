@@ -623,7 +623,7 @@ def build_schematic_silent_pro() -> str:
     _eng_gnd_symbol(svg, swx + 92, swy + 28, "GND")
     svg.add(f'<text x="{swx - 80}" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>')
     svg.add(f'<text x="{swx - 80}" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 5: OPTIONAL 4-LED PHOTOMETRIC STEREO STAGE (Bottom-Left)
@@ -868,7 +868,7 @@ def build_schematic_standard() -> str:
     _eng_gnd_symbol(svg, swx + 92, swy + 28, "GND")
     svg.add(f'<text x="{swx - 80}" y="628" font-size="9.2" font-weight="700" fill="#0F172A">INPUT_PULLUP (50ms debounce):</text>')
     svg.add(f'<text x="{swx - 80}" y="643" font-size="9" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add(f'<text x="{swx - 80}" y="657" font-size="9" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 5: OPTIONAL 4-LED PHOTOMETRIC STEREO STAGE
@@ -1008,7 +1008,7 @@ def build_schematic_xl_dual_stepper() -> str:
     _eng_gnd_symbol(svg, 466, 582, "GND")
     svg.add('<text x="312" y="634" font-size="8.9" font-weight="700" fill="#0F172A">INPUT_PULLUP (active-LOW):</text>')
     svg.add('<text x="312" y="649" font-size="8.8" fill="#334155">• Short (&lt;1.2s): Start 360° Scan</text>')
-    svg.add('<text x="312" y="663" font-size="8.8" fill="#334155">• Long (≥1.5s): Abort &amp; Home</text>')
+    svg.add('<text x="312" y="663" font-size="8.8" fill="#334155">• Long (≥1.5s): Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # ZONE 2 (Center): U1 ESP32-WROOM-32 DevKitC
@@ -1518,7 +1518,7 @@ def build_beginner_silent_pro() -> str:
     svg.add('<text x="1384" y="594" font-size="11.5" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1384" y="615" font-size="11.5" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1384" y="640" font-size="10.2" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Stop the motors</text>')
     _beg_step_badge(svg, 1276, 514, "6", "#0EA5B7")
 
     # Optional 4-LED Ring Note Card (Bottom-Center/Right: y=732..972)
@@ -1733,7 +1733,7 @@ def build_beginner_standard() -> str:
     svg.add('<text x="1384" y="594" font-size="11.5" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1384" y="615" font-size="11.5" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1384" y="640" font-size="10.2" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1384" y="657" font-size="10.2" fill="#334155">Hold 1.5s: Stop the motors</text>')
     _beg_step_badge(svg, 1276, 514, "6", "#0EA5B7")
 
     # Optional 4-LED Card
@@ -2036,7 +2036,7 @@ def build_beginner_xl_dual_stepper() -> str:
     svg.add('<text x="1370" y="716" font-size="11.2" font-weight="800" fill="#0E7490">Pin 1 → ESP32 GPIO 27</text>')
     svg.add('<text x="1370" y="736" font-size="11.2" font-weight="800" fill="#0F172A">Pin 2 → Black GND</text>')
     svg.add('<text x="1370" y="758" font-size="10.0" fill="#334155">Short tap: Start 360° Scan</text>')
-    svg.add('<text x="1370" y="776" font-size="10.0" fill="#334155">Hold 1.5s: Abort &amp; Home</text>')
+    svg.add('<text x="1370" y="776" font-size="10.0" fill="#334155">Hold 1.5s: Stop the motors</text>')
 
     # -------------------------------------------------------------------------
     # OPTIONAL 4-LED PHOTOMETRIC STEREO HALO STRIP (Bottom: y=828..978)

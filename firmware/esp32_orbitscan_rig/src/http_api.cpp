@@ -1380,7 +1380,7 @@ static void handleSetupPage() {
               "});</script>");
   }
   html += F("<p class='hint'>Start Scan button (GPIO 27): short press (&lt;1.2s) starts 360&deg; scan; "
-            "long press (&ge;1.5s) aborts &amp; homes; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
+            "long press (&ge;1.5s) stops the motors; hold &ge;2s during power-on to re-enter Setup AP.</p></div></body></html>");
 
   server.send(200, "text/html", html);
 }
