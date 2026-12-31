@@ -834,6 +834,11 @@ void codeScenario() {
   assert(shownAsCode(LINK) && page.timeLeft > 40 && page.timeLeft < 80 && page.light == 100);  // Nor does it turn dark
   run(8000.0);
   assert(closed() && home());
+  lcdWake();
+  assert(studioSends(pairPhone(), LINK, 118));
+  run(70000.0);
+  press();
+  assert(closed());  // The first press counts, because the screen was not dark
   g_menuSettings.darkAfterMin = 0;
 
   // A phone has used it: Studio's message comes instead. One that can wait does not close it. And when Studio has
