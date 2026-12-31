@@ -7059,11 +7059,11 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         hub.calibration_work_dirs[run_id] = work_dir
 
         elevation_angles = (
-            [42.0, 28.0, 60.0]
+            [42.0, 28.0, 50.0, 60.0]
             if (mat_preset == "xl_450" or hub.rig.rig_profile == "xl_450")
-            else [42.0, 28.0, 58.0]
+            else [42.0, 28.0, 50.0, 58.0]
         )
-        shots_per_ring = 6
+        shots_per_ring = 5
         step_deg = 360.0 / shots_per_ring
         total_shots = len(elevation_angles) * shots_per_ring
 
@@ -7104,7 +7104,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
             # Monotonic forward turntable & upward arm backlash preload: focus at middle ring (42°) first!
             start_tt = float(hub.rig.turntable_deg)
-            sign = -1.0 if (start_tt + 800.0 > 35500.0) else 1.0
+            sign = -1.0 if (start_tt + (len(elevation_angles) * 360.0 + 100.0) > 35500.0) else 1.0
             base_tt = round(start_tt + sign * 15.0, 2)
             first_elev = float(elevation_angles[0])
             preload_elev = max(15.0, round(first_elev - _RIG_CAL_ARM_PRELOAD_DEG, 1))

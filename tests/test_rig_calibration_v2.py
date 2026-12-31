@@ -402,7 +402,7 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert cal["marker_polarity"] == "inverted"
             assert "focus_position" not in (cal.get("device_fingerprint") or {})
 
-            # Verify monotonic forward turntable sweep (preload + 18 shots across 3 rings, zero reversal!)
+            # Verify monotonic forward turntable sweep (preload + 20 shots across 4 rings, zero reversal!)
             tt_seq = [m[0] for m in captured_moves]
             assert tt_seq[0] == 15.0
             assert all(b >= a for a, b in zip(tt_seq, tt_seq[1:], strict=False))
@@ -410,18 +410,20 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             arm_pairs = list(zip(arm_moves, arm_moves[1:], strict=False))
             assert (39.0, 42.0) in arm_pairs
             assert (25.0, 28.0) in arm_pairs
-            assert (28.0, 60.0) in arm_pairs
+            assert (28.0, 50.0) in arm_pairs
+            assert (50.0, 60.0) in arm_pairs
             shot_arms = [d["arm_deg"] for d in cal["per_frame_diagnostics"]]
-            assert shot_arms == [42.0] * 6 + [28.0] * 6 + [60.0] * 6
-            assert len(sent_capture_cmds) == 18
+            assert shot_arms == [42.0] * 5 + [28.0] * 5 + [50.0] * 5 + [60.0] * 5
+            assert len(sent_capture_cmds) == 20
             assert sent_capture_cmds[0]["upload_path"] == "/api/rig/calibrate/upload"
             assert sent_capture_cmds[0]["purpose"] == "rig_calibration"
             assert sent_capture_cmds[0]["refocus_sweep"] is True
             assert all(c["refocus_sweep"] is False for c in sent_capture_cmds[1:])
             assert cal["per_frame_diagnostics"]
-            assert len(cal["per_frame_diagnostics"]) == 18
+            assert len(cal["per_frame_diagnostics"]) == 20
             assert "_per_frame_map" not in cal
-            assert cal["calibration_focus_positions"] == [0.58] * 18
+            assert cal["elevation_count"] == 4
+            assert cal["calibration_focus_positions"] == [0.58] * 20
             d0 = cal["per_frame_diagnostics"][0]
             d1 = cal["per_frame_diagnostics"][1]
             assert d0["focus_lens_position"] == 0.58
@@ -429,7 +431,7 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
                 assert d0[field] is not None and math.isfinite(float(d0[field]))
             assert d0["d_az_deg"] is None
             assert d1["d_az_deg"] is not None and math.isfinite(float(d1["d_az_deg"]))
-            assert abs(float(d1["d_az_deg"]) - 60.0) < 0.5
+            assert abs(float(d1["d_az_deg"]) - 72.0) < 0.5
             assert cal["turntable_step_audit"]["detected"] is False
             assert cal["turntable_step_audit"]["slip_count"] == 0
 
