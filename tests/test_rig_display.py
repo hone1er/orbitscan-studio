@@ -240,6 +240,20 @@ def test_set_display_handles_404_undetected_and_timeout_silently() -> None:
     asyncio.run(_run())
 
 
+def test_studio_sees_when_a_rig_that_moves_by_itself_is_done() -> None:
+    """Someone turns the table with the knob just when Studio asks how the rig is doing."""
+
+    async def _run() -> None:
+        rig = _rig_with_screen(_RecordingClient(_FakeResponse(200, {"busy": True, "turntable_deg": 5.0})))
+        await rig.poll_once()
+        assert rig.busy is True
+        rig._client = _RecordingClient(_FakeResponse(200, {"busy": False, "turntable_deg": 15.0}))  # type: ignore[assignment]
+        await rig.poll_once()
+        assert (rig.busy, rig.turntable_deg) == (False, 15.0)
+
+    asyncio.run(_run())
+
+
 def _rig_with_screen(client: _RecordingClient) -> RigController:
     rig = RigController()
     rig.connected = True

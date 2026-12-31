@@ -132,6 +132,7 @@ class RigController:
         self.arm_deg: float = 20.0
         self.led_mask: int = 0
         self.busy: bool = False
+        self._moves_by_itself: bool = False  # Someone uses the knob at the rig
         self.motor_type: str = "28BYJ-48"
         self.fw_version: str = "0.2.0"
         self.elev_mode: str = "servo"
@@ -728,7 +729,7 @@ class RigController:
         if "arm_deg" in data and data["arm_deg"] is not None:
             self.arm_deg = float(data["arm_deg"])
         if "busy" in data:
-            self.busy = bool(data["busy"])
+            self.busy = self._moves_by_itself = bool(data["busy"])
         if "motor_type" in data and data["motor_type"] is not None:
             self.motor_type = str(data["motor_type"])
         if "fw_version" in data and data["fw_version"] is not None:
@@ -1167,7 +1168,8 @@ class RigController:
         """Poll connected real ESP32 `/status` for health telemetry and pending physical button presses."""
         if not self.connected or not self.url or self.is_simulated:
             return None
-        if self.busy or self._get_lock().locked():
+        # Studio watches its own motions. When the rig moves by itself, only asking again shows that it is done.
+        if self._get_lock().locked() or (self.busy and not self._moves_by_itself):
             return None
         try:
             prev_tt = self.turntable_deg
