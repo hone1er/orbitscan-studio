@@ -42,6 +42,9 @@ struct Rig {
   int servoUs = 0;     // 0 while it is switched off, so nobody knows where it is
   std::string servoOnWith;  // What was highlighted when it was switched on
   bool armHeld = false;  // The driver holds the arm. Without it, a heavy arm falls
+  bool tableHeld = false;
+  bool knobStarts = false;   // The knob is starting a motor right now, to set where it goes
+  bool followsKnob = false;  // That is how the last motion has started
   long moves = 0;  // Every step of a motor, and every new position of the servo
 
   int saves = 0;
@@ -87,6 +90,7 @@ struct FakeScreen : orbitscan::ScreenDriver {
     take(p);
   }
   void flush(const orbitscan::ScreenPage& p, uint32_t maxMs) override {
+    rig.followsKnob = rig.knobStarts;  // A servo has no pin for the direction
     mayTake = maxMs;
     intro = false;
     take(p);
@@ -125,9 +129,10 @@ struct FakeScreen : orbitscan::ScreenDriver {
       default: return "";
     }
   }
-  // With something moving, a press either stops it, or the knob itself is moving it
+  // With something moving, a press stops it. Only a value that the knob itself is setting stays on the screen.
   bool fitForMotion() const {
-    return page.menu.open ? page.menu.setting : (highlighted() == "Stop" && page.code == nullptr);
+    if (rig.followsKnob) return page.menu.open && page.menu.setting;
+    return highlighted() == "Stop" && !page.menu.open && page.code == nullptr;
   }
 
   void take(const orbitscan::ScreenPage& p) {
@@ -193,6 +198,7 @@ void menuScenario();
 void settingsScenario();
 void pressesScenario();
 void motorsScenario();
+void takeOverScenario();
 void stopScenario();
 void servoScenario();
 void menuLimitsScenario();

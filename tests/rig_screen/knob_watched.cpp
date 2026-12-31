@@ -6,14 +6,18 @@ static void note(const std::string& what) { rig.done.push_back(what); }
 static std::string to(float deg) { return " to " + std::to_string(lroundf(deg)); }
 
 // Only Studio may start a motion on top of another one
-static void watchedTableMove(float deg) {
+static void watchedTableMove(float deg, bool followsKnob = false) {
   assert(!isMotionActive());
-  startTurntableMove(deg);
+  rig.knobStarts = true;
+  startTurntableMove(deg, followsKnob);
+  rig.knobStarts = false;
   note("table" + to(deg));
 }
-static bool watchedArmMove(float deg) {
+static bool watchedArmMove(float deg, float degPerSec = ARM_SPEED_DEG_S, bool followsKnob = false) {
   assert(!isMotionActive());
-  const bool allowed = startArmMove(deg);
+  rig.knobStarts = true;
+  const bool allowed = startArmMove(deg, degPerSec, followsKnob);
+  rig.knobStarts = false;
   if (allowed) note("arm" + to(g_armTargetDeg));
   return allowed;
 }

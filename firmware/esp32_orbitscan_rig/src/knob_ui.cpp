@@ -125,10 +125,11 @@ static bool armIsHeld() { return g_interlock.elevMode == 1 && !g_interlock.elevE
 static void change(MenuItem item, int clicks) {
   switch (item) {
     case MENU_TABLE:
-      startTurntableMove(currentTurntableDeg() + static_cast<float>(clicks) * TABLE_DEG_PER_CLICK);
+      startTurntableMove(currentTurntableDeg() + static_cast<float>(clicks) * TABLE_DEG_PER_CLICK, true);
       return;
     case MENU_ARM:
-      startArmMove(g_armDeg + static_cast<float>(clicks) * ARM_DEG_PER_CLICK);  // Keeps to the limits of the arm
+      // Keeps to the limits of the arm
+      startArmMove(g_armDeg + static_cast<float>(clicks) * ARM_DEG_PER_CLICK, ARM_SPEED_DEG_S, true);
       return;
     case MENU_PHOTOS:
       g_menuSettings.photos = nextChoice(PHOTOS, g_menuSettings.photos, clicks);
@@ -192,12 +193,8 @@ enum View : uint8_t {
   VIEW_CODE
 };
 
-// The knob itself is moving the table or the arm. The screen keeps showing that value, and more clicks can follow.
-static bool setsMotor() {
-  if (!g_menu.setting()) return false;
-  const MenuItem item = g_menu.line(g_menu.chosen()).item;
-  return item == MENU_TABLE || item == MENU_ARM;
-}
+// The table or the arm is following the knob. The screen keeps showing that value, and more clicks can come.
+static bool setsMotor() { return g_menu.setting() && motorFollowsKnob(); }
 
 static View view() {
   if (lcdScreenInUse() == nullptr) return VIEW_NONE;
@@ -262,7 +259,7 @@ void knobService() {
   look(now);                           // the knob itself is setting where that motor goes.
   if (g_settingEnds) {
     g_settingEnds = false;
-    g_menu.press(static_cast<uint32_t>(now));  // Does nothing if a stop has closed it
+    g_menu.press(static_cast<uint32_t>(now));
     usersChange();
   } else if (clicks != 0 && !g_down) {  // Pressing the knob may turn it a little, and must not hit something else
     turned(clicks, now);
@@ -276,6 +273,7 @@ void knobService() {
 
 void knobForget() {
   g_menu.close();
+  g_settingEnds = false;
   codePageClose();
   g_button.forget();
 }

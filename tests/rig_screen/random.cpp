@@ -228,23 +228,20 @@ static void turnWhatIsSeen() {
   assert(menu.chosen == (before.setting ? at : max(0, min(menu.count - 1, at + forward * clicks))));
 }
 
-// While a motor moves, the page shows how to stop it. Only the knob's own motion goes on, and ends with the last click.
+// While Studio moves something, the page shows how to stop it, whatever the knob was just doing
 static void useOnTheWay() {
   lookAtThePage();
+  if (any(2) == 0) turnContacts(any(33) - 16), run(20.0);
   rig.done.clear();
   studioMoves();
-  if (!isMotionActive()) return;  // The arm could not
-  const bool setting = menu.open;
-  assert(setting ? menu.setting : serialScreen.highlighted() == "Stop");
+  if (!isMotionActive() || rig.followsKnob) return;  // The arm could not, or is already there
+  assert(serialScreen.highlighted() == "Stop");
   turnContacts(any(25) - 12);
   run(any(100));
-  assert(rig.done.empty() || setting);
+  assert(rig.done.empty());
   if (!isMotionActive() || !stillMovesAfter(60.0)) return;
-  rig.done.clear();
   press(60.0 + any(200));
-  if (!setting) return assert(!isMotionActive() && rig.did("stop"));
-  untilItStands();
-  assert(rig.done.empty() && !menu.setting);
+  assert(!isMotionActive() && rig.did("stop"));
 }
 
 static void hold() {

@@ -37,6 +37,8 @@ void digitalWrite(int pin, int level) {
   const bool rises = level == HIGH && levels[pin] == LOW;
   levels[pin] = level;
   if (pin == PIN_ELEV_EN) rig.armHeld = level == LOW;
+  if (pin == PIN_TMC_EN) rig.tableHeld = level == LOW;
+  if (pin == PIN_DIR || pin == PIN_ELEV_DIR) rig.followsKnob = rig.knobStarts;  // The first thing about every motion
   if (!rises) return;
   if (pin == PIN_ELEV_EN) assert(!isMotionActive());  // Now the arm lets go
   if (pin == PIN_STEP && g_motorType == 1 && levels[PIN_TMC_EN] == LOW) {

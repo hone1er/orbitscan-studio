@@ -2,6 +2,8 @@
 /** Turning only moves the highlight, pressing only does what is highlighted, and holding always stops everything. */
 #include <qrcode.h>
 
+#include <functional>
+
 #include "pretend_rig.h"
 
 static const orbitscan::ScreenPage& page = serialScreen.page;
@@ -583,6 +585,107 @@ void motorsScenario() {
   assert(rig.did("restart into setup"));
 }
 
+// Someone is setting an angle with the knob, and then Studio moves something. The knob has not started that, so the
+// screen shows how to stop it, whether the knob's own motor stood still or not.
+void takeOverScenario() {
+  rig.motorizedArm = true;
+  powerUp(false);
+  goToStart();
+  untilItStands();
+  orbitscan::SweepRequest sweep;
+  sweep.sweepId = "one";
+  sweep.hasDeltaTt = true;
+  sweep.deltaTtDeg = 90.0f;
+  double table = 0.0, arm = 0.0;  // Where the motors have to be in the end
+  const std::vector<std::function<bool()>> motions = {
+      [&] {
+        table += 90.0;
+        startTurntableMove(currentTurntableDeg() + 90.0f);
+        return true;
+      },
+      [&] {
+        arm = arm > 40.0 ? 25.0 : 60.0;
+        return startArmMove(static_cast<float>(arm));
+      },
+      [&] {
+        table = 360.0 * round(table / 360.0);
+        arm = ARM_PARK_DEG;
+        goToStart();
+        return true;
+      },
+      [&] {
+        table += 90.0;
+        return startContinuousSweep(sweep, IPAddress()).allowed;
+      },
+  };
+
+  for (const char* what : {"Turn table", "Tilt arm"}) {
+    for (const bool onTheWay : {false, true}) {
+      for (const bool stopped : {false, true}) {
+        for (const auto& studioStarts : motions) {
+          run(600.0);
+          if (!g_interlock.armHomed) {  // The round before has stopped it on its way there
+            goToStart();
+            untilItStands();
+          }
+          choose("Menu");
+          choose("Move");
+          choose(what);
+          turnContacts(g_armDeg > 40.0f ? -16 : 16);
+          run(20.0);
+          assert(menu.setting && isMotionActive() && rig.done.size() == 1);
+          if (!onTheWay) untilItStands();
+          rig.done.clear();
+          run(100.0);
+          const double from = arm = rig.armDeg;
+          table = rig.tableDeg;
+          if (!studioStarts()) {  // A sweep has to wait until the rig stands, so the knob's motion just goes on
+            assert(onTheWay && isMotionActive() && menu.setting);
+            studioStops();
+            nothingStartsAgain();
+            continue;
+          }
+          assert(isMotionActive() && on("Stop") && home());
+          turnContacts(20);  // Nobody can see what that would set
+          run(300.0);
+          assert(isMotionActive() && (rig.armDeg == from) == (arm == from));
+          if (stopped) {
+            press();
+            assert(!isMotionActive() && rig.did("stop"));
+            nothingStartsAgain();
+            continue;
+          }
+          untilItStands();
+          assert(menu.setting && on(what) && near(rig.tableDeg, table) && near(rig.armDeg, arm));
+          assert(near(currentTurntableDeg(), table) && near(g_armDeg, arm));
+          const long moves = rig.moves;
+          run(3500.0);
+          assert(rig.moves == moves && rig.done.empty() && rig.armHeld && !rig.tableHeld);
+          turnContacts(4);  // From here on it sets the angle again
+          run(20.0);
+          assert(isMotionActive() && rig.done.size() == 1);
+          untilItStands();
+          rig.done.clear();
+          press(1700.0);
+          assert(rig.did("stop"));
+          run(4500.0);
+        }
+      }
+    }
+  }
+
+  // The knob was already done with it when Studio came
+  choose("Menu");
+  choose("Move");
+  choose("Turn table");
+  turnContacts(16);
+  run(20.0);
+  press();
+  startArmMove(50.0f);
+  untilItStands();
+  assert(in("Move") && on("Turn table") && !menu.setting);
+}
+
 void stopScenario() {
   rig.motorizedArm = true;
   powerUp(false);
@@ -664,10 +767,11 @@ void stopScenario() {
 void servoScenario() {  // The small rig, where a servo tilts the arm
   powerUp(false);
   assert(rig.servoUs == 0);
-  startArmMove(20.5f);
-  assert(isMotionActive() && rig.servoOnWith == "Stop");  // Switching it on may already move it
-  startArmMove(20.0f);
+  startArmMove(20.0f);  // It should be there, but switching it on moves it if someone has tilted the arm by hand
+  assert(isMotionActive() && rig.servoOnWith == "Stop");
   untilItStands();
+  startArmMove(20.0f);
+  assert(!isMotionActive());
   run(500.0);
   choose("Menu");
   choose("Move");
@@ -679,6 +783,15 @@ void servoScenario() {  // The small rig, where a servo tilts the arm
   assert(isMotionActive() && rig.did("arm to 22"));
   untilItStands();
   assert(set("22.0 deg"));
+  turnContacts(40);
+  run(100.0);
+  assert(isMotionActive() && rig.did("arm to 32") && menu.setting);
+  startTurntableMove(currentTurntableDeg() + 30.0f);  // By Studio
+  const int us = rig.servoUs;
+  assert(on("Stop"));
+  untilItStands();
+  assert(rig.servoUs == us && menu.setting && !set("32.0 deg"));
+  run(500.0);
   press();
 
   // It stops where it is too

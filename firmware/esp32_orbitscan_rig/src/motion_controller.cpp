@@ -37,6 +37,7 @@ static bool          g_servoAttached = false;
 static long          g_moveStartSteps = 0;
 static unsigned long g_lastStepUs = 0;
 static unsigned long g_ttNextStepIntervalUs = 1500UL;
+static bool          g_followsKnob = false;  // The motion that goes on, or the last one
 static bool          g_ttCoilHoldPending = false;
 static unsigned long g_ttCoilReleaseAtMs = 0;
 
@@ -146,6 +147,8 @@ bool isMotionActive() {
   return !orbitscan::isMotorIdle(g_interlock) || (g_sweep.phase != orbitscan::SWEEP_IDLE);
 }
 
+bool motorFollowsKnob() { return g_followsKnob; }
+
 bool isSweepActive() {
   return g_sweep.phase != orbitscan::SWEEP_IDLE;
 }
@@ -197,6 +200,33 @@ static void sendSweepBeaconPacket(bool active) {
   g_sweep.lastBeaconMs = nowMs;
 }
 
+// The table is where it should be. A NEMA 17 holds it for a moment, until it has settled.
+static void turntableArrived() {
+  g_interlock.stepperMoving = false;
+  if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
+    g_sweep.currentVelDegS = 0.0f;
+    sendSweepBeaconPacket(false);
+    g_sweep.phase = orbitscan::SWEEP_IDLE;
+  }
+  if (g_motorType == 1) {
+    g_ttCoilHoldPending = true;
+    g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
+  } else {
+    releaseStepperCoils();
+  }
+}
+
+// Before every motion, because the screen cannot change while a motor moves
+static void prepareForMotion(const char* line1, const char* line2, bool followsKnob = false) {
+  if (g_followsKnob && isMotionActive()) {
+    // Studio takes over. What the knob has started ends here, so that the screen can show "Stop" before the motors go on.
+    if (g_interlock.stepperMoving) turntableArrived();
+    g_interlock.armMoving = false;
+  }
+  g_followsKnob = followsKnob;
+  lcdPrepareForMotion(line1, line2);
+}
+
 static void beginSweepTurntableMotion() {
   long tgt = lroundf((g_sweep.plan.targetTtDeg / 360.0f) * stepsPerRev());
   long totalSteps = labs(tgt - g_currSteps);
@@ -238,7 +268,7 @@ orbitscan::InterlockResult startContinuousSweep(const orbitscan::SweepRequest& r
   if (!check.allowed) {
     return check;
   }
-  lcdPrepareForMotion("Turntable Move", "Continuous");
+  prepareForMotion("Turntable Move", "Continuous");
 
   g_sweep = orbitscan::SweepRuntimeState{};
   g_sweep.plan = plan;
@@ -463,7 +493,7 @@ void startElevationHoming() {
     startArmMove(ARM_PARK_DEG);
     return;
   }
-  lcdPrepareForMotion("Homing Arm...", "Seeking 15 deg");
+  prepareForMotion("Homing Arm...", "Seeking 15 deg");
   // AutoRig XL Planetary NEMA 17 Homing Routine via KW11-3Z 15.0° microswitch on GPIO 14
   g_interlock.elevProbeActive = false;
   g_elevProbeStepsRemaining = 0;
@@ -515,7 +545,7 @@ bool startArmProbe(float deltaDeg) {
   }
   char probeBuf[17];
   snprintf(probeBuf, sizeof(probeBuf), "%+.1f deg @3d/s", deltaDeg);
-  lcdPrepareForMotion("Arm Dir Probe", probeBuf);
+  prepareForMotion("Arm Dir Probe", probeBuf);
   bool movingUp = (deltaDeg > 0.0f);
   g_elevProbeDir = movingUp ? 1 : -1;
   g_elevProbeStepsRemaining = steps;
@@ -530,7 +560,7 @@ bool startArmProbe(float deltaDeg) {
   return true;
 }
 
-bool startArmMove(float targetDeg, float degPerSec) {
+bool startArmMove(float targetDeg, float degPerSec, bool followsKnob) {
   if (!isfinite(targetDeg)) return false;
   targetDeg = constrain(targetDeg, ARM_MIN_DEG, ARM_MAX_DEG);
   char armBuf[17];
@@ -550,7 +580,7 @@ bool startArmMove(float targetDeg, float degPerSec) {
       g_interlock.armMoving = false;
       return true;
     }
-    lcdPrepareForMotion("Elevation Move", armBuf);
+    prepareForMotion("Elevation Move", armBuf, followsKnob);
     g_elevMoveStartSteps = g_elevCurrSteps;
     g_elevTargetSteps = tgtSteps;
     g_armStartDeg = g_armDeg;
@@ -566,12 +596,12 @@ bool startArmMove(float targetDeg, float degPerSec) {
   }
 
   float delta = fabsf(targetDeg - g_armDeg);
-  if (delta >= 0.2f) lcdPrepareForMotion("Elevation Move", armBuf);
-  ensureServoAttached();  // Which can already make it twitch
-  if (delta < 0.2f) {
+  if (delta < 0.2f && g_servoAttached) {
     g_interlock.armMoving = false;
     return true;
   }
+  prepareForMotion("Elevation Move", armBuf, followsKnob);
+  ensureServoAttached();  // Which already moves it, if someone has tilted the arm by hand
   g_armStartDeg = g_armDeg;
   g_armTargetDeg = targetDeg;
   g_armMoveStartMs = millis();
@@ -607,7 +637,7 @@ static unsigned long computeTurntableStepIntervalUs(long done, long rem, long to
   return constrain(intervalUs, limits.minStepIntervalUs, 6000UL);
 }
 
-void startTurntableMove(float targetDeg) {
+void startTurntableMove(float targetDeg, bool followsKnob) {
   if (!isfinite(targetDeg)) return;
   float clamped = constrain(targetDeg, TURNTABLE_MIN_DEG, TURNTABLE_MAX_DEG);
   long tgt = lroundf((clamped / 360.0f) * stepsPerRev());
@@ -617,7 +647,7 @@ void startTurntableMove(float targetDeg) {
   }
   char ttBuf[17];
   snprintf(ttBuf, sizeof(ttBuf), "TT %+.1f deg", clamped);
-  lcdPrepareForMotion("Turntable Move", ttBuf);
+  prepareForMotion("Turntable Move", ttBuf, followsKnob);
   long totalSteps = labs(tgt - g_currSteps);
   g_ttCoilHoldPending = false;
   g_moveStartSteps = g_currSteps;
@@ -855,18 +885,7 @@ void updateMotion() {
     long rem = labs(g_targetSteps - g_currSteps);
 
     if (rem == 0) {
-      g_interlock.stepperMoving = false;
-      if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
-        g_sweep.currentVelDegS = 0.0f;
-        sendSweepBeaconPacket(false);
-        g_sweep.phase = orbitscan::SWEEP_IDLE;
-      }
-      if (g_motorType == 1) {
-        g_ttCoilHoldPending = true;
-        g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
-      } else {
-        releaseStepperCoils();
-      }
+      turntableArrived();
       return;
     }
 
@@ -887,18 +906,7 @@ void updateMotion() {
         digitalWrite(PIN_STEP, LOW);
       }
       if (g_currSteps == g_targetSteps) {
-        g_interlock.stepperMoving = false;
-        if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
-          g_sweep.currentVelDegS = 0.0f;
-          sendSweepBeaconPacket(false);
-          g_sweep.phase = orbitscan::SWEEP_IDLE;
-        }
-        if (g_motorType == 1) {
-          g_ttCoilHoldPending = true;
-          g_ttCoilReleaseAtMs = millis() + TT_NEMA_COIL_HOLD_MS;
-        } else {
-          releaseStepperCoils();
-        }
+        turntableArrived();
       } else if (g_sweep.phase == orbitscan::SWEEP_RUNNING) {
         float spd = stepsPerRev() / 360.0f;
         orbitscan::SweepStepProfile prof = orbitscan::computeSweepStepProfile(

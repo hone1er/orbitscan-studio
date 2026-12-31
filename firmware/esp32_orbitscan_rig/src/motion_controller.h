@@ -68,8 +68,12 @@ void startElevationHoming();
 void goToStart();  // The table to its last full turn, and the arm home
 void changeElevationDrive(int elevMode, float gearRatio, bool dirInvert);  // Only after checkHardwareConfigChange()
 bool startArmProbe(float deltaDeg);
-bool startArmMove(float targetDeg, float degPerSec = 24.0f);
-void startTurntableMove(float targetDeg);
+// followsKnob: someone is setting this angle with the knob, so the screen goes on showing it. For every other motion, the
+// screen shows how to stop it. If that one comes while a motor follows the knob, it takes over.
+static constexpr float ARM_SPEED_DEG_S = 24.0f;
+bool startArmMove(float targetDeg, float degPerSec = ARM_SPEED_DEG_S, bool followsKnob = false);
+void startTurntableMove(float targetDeg, bool followsKnob = false);
+bool motorFollowsKnob();  // The one that moves, or is just about to
 bool isSweepActive();
 const char* currentSweepId();
 bool isLedSequenceActive();
