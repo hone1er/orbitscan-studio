@@ -881,26 +881,39 @@ def refine_calibration_observations_with_joint_intrinsics(
         return [], None
 
     f0 = float(np.median([float(x["K_init"][0, 0]) for x in group]))
-    K_guess = np.array([[f0, 0.0, w / 2.0], [0.0, f0, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    K_guess_center = np.array([[f0, 0.0, w / 2.0], [0.0, f0, h / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    cx_vals = [float(x["K_init"][0, 2]) for x in group if math.isfinite(float(x["K_init"][0, 2]))]
+    cy_vals = [float(x["K_init"][1, 2]) for x in group if math.isfinite(float(x["K_init"][1, 2]))]
+    cx_init = float(np.median(cx_vals)) if cx_vals else (w / 2.0)
+    cy_init = float(np.median(cy_vals)) if cy_vals else (h / 2.0)
+    cx_init = min(0.58 * w, max(0.42 * w, cx_init))
+    cy_init = min(0.58 * h, max(0.42 * h, cy_init))
+    K_guess_pp = np.array([[f0, 0.0, cx_init], [0.0, f0, cy_init], [0.0, 0.0, 1.0]], dtype=np.float64)
     dist_guess = np.zeros((5, 1), dtype=np.float64)
 
     use_k3 = bool(len(group) >= 12 and total_corners >= 160)
     base_flags = (
         cv2.CALIB_USE_INTRINSIC_GUESS
         | cv2.CALIB_FIX_ASPECT_RATIO
-        | cv2.CALIB_FIX_PRINCIPAL_POINT
         | cv2.CALIB_ZERO_TANGENT_DIST
     )
     obj_list = [x["obj"].astype(np.float32) for x in group]
     img_list = [x["img"].astype(np.float32) for x in group]
 
-    def _run_cam_cal(enable_k3: bool):
-        f_use = base_flags if enable_k3 else (base_flags | cv2.CALIB_FIX_K3)
+    def _run_cam_cal(enable_k3: bool, free_pp: bool = False):
+        f_use = base_flags
+        if not free_pp:
+            f_use = f_use | cv2.CALIB_FIX_PRINCIPAL_POINT
+        if not enable_k3:
+            f_use = f_use | cv2.CALIB_FIX_K3
+        k_init_use = K_guess_pp if free_pp else K_guess_center
         rms_c, K_c, dist_c, _, _ = cv2.calibrateCamera(
-            obj_list, img_list, (w, h), K_guess.copy(), dist_guess.copy(), flags=f_use
+            obj_list, img_list, (w, h), k_init_use.copy(), dist_guess.copy(), flags=f_use
         )
         df = np.asarray(dist_c, dtype=np.float64).reshape(-1)
         fx_c = float(K_c[0, 0])
+        cx_c = float(K_c[0, 2])
+        cy_c = float(K_c[1, 2])
         k1_c = float(df[0]) if len(df) >= 1 else 0.0
         k2_c = float(df[1]) if len(df) >= 2 else 0.0
         k3_c = float(df[4]) if len(df) >= 5 else 0.0
@@ -909,6 +922,8 @@ def refine_calibration_observations_with_joint_intrinsics(
             and np.all(np.isfinite(df))
             and math.isfinite(rms_c)
             and 0.65 * f0 <= fx_c <= 1.45 * f0
+            and abs(cx_c - w / 2.0) <= 0.08 * w
+            and abs(cy_c - h / 2.0) <= 0.08 * h
             and abs(k1_c) < 0.8
             and abs(k2_c) < 1.5
             and abs(k3_c) < 2.0
@@ -916,19 +931,28 @@ def refine_calibration_observations_with_joint_intrinsics(
         return ok_c, rms_c, K_c, dist_c, df
 
     cal_ok = False
-    rms_px, K_cal, dist_cal, d_flat = 0.0, K_guess, dist_guess, np.zeros(5, dtype=np.float64)
+    rms_px, K_cal, dist_cal, d_flat = 0.0, K_guess_center, dist_guess, np.zeros(5, dtype=np.float64)
     if use_k3:
         try:
-            cal_ok, rms_px, K_cal, dist_cal, d_flat = _run_cam_cal(True)
+            cal_ok, rms_px, K_cal, dist_cal, d_flat = _run_cam_cal(True, free_pp=False)
         except Exception:
             cal_ok = False
     if not cal_ok:
         try:
-            cal_ok, rms_px, K_cal, dist_cal, d_flat = _run_cam_cal(False)
+            cal_ok, rms_px, K_cal, dist_cal, d_flat = _run_cam_cal(False, free_pp=False)
         except Exception:
             return [], None
     if not cal_ok:
         return [], None
+    if use_k3:
+        for try_k3 in (True, False):
+            try:
+                ok_pp, rms_pp, K_pp, dist_pp, df_pp = _run_cam_cal(try_k3, free_pp=True)
+            except Exception:
+                continue
+            if ok_pp and rms_pp < rms_px:
+                rms_px, K_cal, dist_cal, d_flat = rms_pp, K_pp, dist_pp, df_pp
+                break
     fx = float(K_cal[0, 0])
 
     diag_px = math.hypot(float(w), float(h))
@@ -1037,10 +1061,13 @@ def _evaluate_kinematic_2d_metrics(
     k2: float,
     k3: float = 0.0,
     sag_cos_deg: float = 0.0,
+    cx: Optional[float] = None,
+    cy: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Project all observed 2D ArUco corners through the rigid kinematic model via OpenCV."""
-    cx, cy = w_ref / 2.0, h_ref / 2.0
-    K = np.array([[fx, 0.0, cx], [0.0, fx, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    cx_eff = float(w_ref / 2.0) if cx is None else float(cx)
+    cy_eff = float(h_ref / 2.0) if cy is None else float(cy)
+    K = np.array([[fx, 0.0, cx_eff], [0.0, fx, cy_eff], [0.0, 0.0, 1.0]], dtype=np.float64)
     dist = np.array([k1, k2, 0.0, 0.0, k3], dtype=np.float64)
 
     sq_px_list: List[np.ndarray] = []
@@ -1136,13 +1163,25 @@ def refine_rig_kinematics_bundle(
         R_c2a0 = np.eye(3, dtype=np.float64)
 
     fx0 = float(np.median([float(x["K_init"][0, 0]) for x in group]))
+    cx0, cy0 = w_ref / 2.0, h_ref / 2.0
     k1_0, k2_0, k3_0 = 0.0, 0.0, 0.0
     if isinstance(solved_intrinsics, dict) and solved_intrinsics.get("K") is not None:
         K_si = np.asarray(solved_intrinsics["K"], dtype=np.float64).reshape(3, 3)
         sz_si = solved_intrinsics.get("image_size")
-        sx_si = (float(w_ref) / float(sz_si[0])) if (isinstance(sz_si, (list, tuple)) and len(sz_si) == 2 and float(sz_si[0]) > 0) else 1.0
+        has_sz = isinstance(sz_si, (list, tuple)) and len(sz_si) == 2 and float(sz_si[0]) > 0 and float(sz_si[1]) > 0
+        sx_si = (float(w_ref) / float(sz_si[0])) if has_sz else 1.0
+        sy_si = (float(h_ref) / float(sz_si[1])) if has_sz else 1.0
         if math.isfinite(float(K_si[0, 0])) and float(K_si[0, 0]) > 0.0:
             fx0 = float(K_si[0, 0]) * sx_si
+        cx_si = float(K_si[0, 2]) * sx_si
+        cy_si = float(K_si[1, 2]) * sy_si
+        if (
+            math.isfinite(cx_si)
+            and math.isfinite(cy_si)
+            and abs(cx_si - w_ref / 2.0) <= 0.08 * w_ref
+            and abs(cy_si - h_ref / 2.0) <= 0.08 * h_ref
+        ):
+            cx0, cy0 = cx_si, cy_si
         d_si = solved_intrinsics.get("dist_coeffs") or []
         if len(d_si) >= 1 and math.isfinite(float(d_si[0])):
             k1_0 = float(d_si[0])
@@ -1151,10 +1190,10 @@ def refine_rig_kinematics_bundle(
         if len(d_si) >= 5 and math.isfinite(float(d_si[4])):
             k3_0 = float(d_si[4])
 
-    cx, cy = w_ref / 2.0, h_ref / 2.0
     n_elevs = len({int(round(float(x["rig_pose"].get("arm_deg", 0.0) or 0.0) * 10.0)) for x in group})
     use_sag = bool(n_elevs >= 4)
     use_k3 = bool(len(group) >= 12)
+    use_pp = bool(len(group) >= 12 and n_elevs >= 2)
     sag_cos0 = sag_cos0_raw if use_sag else 0.0
     k3_init = k3_0 if use_k3 else 0.0
 
@@ -1176,6 +1215,8 @@ def refine_rig_kinematics_bundle(
         k2=k2_0,
         k3=k3_init,
         sag_cos_deg=sag_cos0,
+        cx=cx0,
+        cy=cy0,
     )
 
     ax_e1, ax_e2, ax_z0 = _orthonormal_basis_from_z(axis0)
@@ -1210,11 +1251,20 @@ def refine_rig_kinematics_bundle(
             idx_opt += 1
         else:
             k3 = 0.0
-        sag_cos = float(x[idx_opt]) if use_sag else 0.0
-        return c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, k3, sag_cos
+        if use_sag:
+            sag_cos = float(x[idx_opt])
+            idx_opt += 1
+        else:
+            sag_cos = 0.0
+        if use_pp:
+            cx_v = float(x[idx_opt])
+            cy_v = float(x[idx_opt + 1])
+        else:
+            cx_v, cy_v = cx0, cy0
+        return c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, k3, sag_cos, cx_v, cy_v
 
     def _residuals(x: np.ndarray) -> np.ndarray:
-        c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, k3, sag_cos = _unpack(x)
+        c_vec, a_vec, p_vec, u_vec, a_scale, off_vec, R_c2a, fx, k1, k2, k3, sag_cos, cx_v, cy_v = _unpack(x)
         parts: List[np.ndarray] = []
         for tt_v, arm_v, obj, img in zip(tt_vals, arm_vals, obj_list, img_list, strict=True):
             eff_arm = _effective_arm_angle_deg(arm_v, a_scale, sag_cos)
@@ -1231,8 +1281,8 @@ def refine_rig_kinematics_bundle(
             r2 = xn * xn + yn * yn
             r4 = r2 * r2
             rad = 1.0 + k1 * r2 + k2 * r4 + k3 * r4 * r2
-            u_pred = fx * xn * rad + cx
-            v_pred = fx * yn * rad + cy
+            u_pred = fx * xn * rad + cx_v
+            v_pred = fx * yn * rad + cy_v
             pred = np.column_stack([u_pred, v_pred])
             diff = pred - img
             behind = P_cam[:, 2] <= 1.0
@@ -1245,6 +1295,11 @@ def refine_rig_kinematics_bundle(
             parts.append(np.array([0.25 * k3], dtype=np.float64))
         if use_sag:
             parts.append(np.array([0.10 * sag_cos], dtype=np.float64))
+        if use_pp:
+            parts.append(np.array([
+                0.05 * (cx_v - w_ref / 2.0) / max(0.08 * w_ref, 1.0),
+                0.05 * (cy_v - h_ref / 2.0) / max(0.08 * h_ref, 1.0),
+            ], dtype=np.float64))
         return np.concatenate(parts)
 
     lb_list = [-np.inf, -np.inf, -0.8, -0.8, -np.inf, -np.inf, -np.inf, -0.8, -0.8, 0.75, -np.inf, -np.inf, -1.0, -1.0, -1.0, 0.75 * fx0, -0.6, -1.2]
@@ -1258,6 +1313,10 @@ def refine_rig_kinematics_bundle(
         lb_list.append(-25.0)
         ub_list.append(25.0)
         x0_list.append(sag_cos0)
+    if use_pp:
+        lb_list.extend([0.42 * w_ref, 0.42 * h_ref])
+        ub_list.extend([0.58 * w_ref, 0.58 * h_ref])
+        x0_list.extend([cx0, cy0])
     lb = np.array(lb_list, dtype=np.float64)
     ub = np.array(ub_list, dtype=np.float64)
     x0_raw = np.array(x0_list, dtype=np.float64)
@@ -1265,8 +1324,8 @@ def refine_rig_kinematics_bundle(
     x0 = np.where(np.isfinite(lb), np.maximum(x0_raw, lb + eps), x0_raw)
     x0 = np.where(np.isfinite(ub), np.minimum(x0, ub - eps), x0)
 
-    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, k3_fin, sag_fin = (
-        center0, axis0, pivot0, arm_axis0, angle_scale0, off0, R_c2a0, fx0, k1_0, k2_0, k3_init, sag_cos0
+    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, k3_fin, sag_fin, cx_fin, cy_fin = (
+        center0, axis0, pivot0, arm_axis0, angle_scale0, off0, R_c2a0, fx0, k1_0, k2_0, k3_init, sag_cos0, cx0, cy0
     )
     metrics_fin = before
     ba_accepted = False
@@ -1284,7 +1343,7 @@ def refine_rig_kinematics_bundle(
             max_nfev=250,
         )
         if opt.x is not None and np.all(np.isfinite(opt.x)):
-            c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, k3_c, sag_c = _unpack(opt.x)
+            c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, k3_c, sag_c, cx_c, cy_c = _unpack(opt.x)
             arm_r_c = float(np.linalg.norm(off_c))
             if (
                 80.0 <= arm_r_c <= 700.0
@@ -1316,10 +1375,12 @@ def refine_rig_kinematics_bundle(
                     k2=k2_c,
                     k3=k3_c,
                     sag_cos_deg=sag_c,
+                    cx=cx_c,
+                    cy=cy_c,
                 )
                 if cand_metrics["kinematic_reproj_rms_px"] <= before["kinematic_reproj_rms_px"] * 1.02:
-                    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, k3_fin, sag_fin = (
-                        c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, k3_c, sag_c
+                    c_fin, a_fin, p_fin, u_fin, s_fin, off_fin, R_fin, fx_fin, k1_fin, k2_fin, k3_fin, sag_fin, cx_fin, cy_fin = (
+                        c_c, a_c, p_c, u_c, s_c, off_c, R_c, fx_c, k1_c, k2_c, k3_c, sag_c, cx_c, cy_c
                     )
                     tt_sign = tt_sign_c
                     metrics_fin = cand_metrics
@@ -1328,7 +1389,7 @@ def refine_rig_kinematics_bundle(
         ba_accepted = False
 
     # Re-evaluate per-frame refined PnP poses against final (K_fin, dist_fin) for honest 3D & rot metrics
-    K_fin = np.array([[fx_fin, 0.0, cx], [0.0, fx_fin, cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    K_fin = np.array([[fx_fin, 0.0, cx_fin], [0.0, fx_fin, cy_fin], [0.0, 0.0, 1.0]], dtype=np.float64)
     dist_fin = np.array([k1_fin, k2_fin, 0.0, 0.0, k3_fin], dtype=np.float64)
     pos_errs: List[float] = []
     rot_errs: List[float] = []

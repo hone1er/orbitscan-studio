@@ -347,6 +347,7 @@ def detect_mat_pose(
     dist_coeffs: Optional[np.ndarray] = None,
     refine_focal: bool = True,
     return_correspondences: bool = False,
+    full_gray: Optional[np.ndarray] = None,
 ) -> Dict:
     """Detect perimeter ArUco markers and solve exact 6-DoF camera pose relative to the mat (in mm).
 
@@ -405,7 +406,10 @@ def detect_mat_pose(
         if m_spec is None:
             continue
         matched_ids.append(mid)
-        c2d = c_arr.reshape(4, 2) * inv_scale_xy
+        if det_scale_x < 1.0 or det_scale_y < 1.0:
+            c2d = (c_arr.reshape(4, 2) + 0.5) * inv_scale_xy - 0.5
+        else:
+            c2d = c_arr.reshape(4, 2).astype(np.float64, copy=True)
         for k in range(4):
             obj_pts.append(m_spec["corners_mm"][k])
             img_pts.append(c2d[k])
@@ -425,6 +429,29 @@ def detect_mat_pose(
 
     obj_np = np.asarray(obj_pts, dtype=np.float64)
     img_np = np.asarray(img_pts, dtype=np.float64)
+    if (
+        full_gray is not None
+        and full_gray.ndim == 2
+        and full_gray.shape == (orig_h, orig_w)
+        and len(img_np) >= 8
+    ):
+        try:
+            pts_f32 = img_np.reshape(-1, 1, 2).astype(np.float32)
+            win = max(5, min(11, int(round(4.0 / max(det_scale, 0.25)))))
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 1e-3)
+            refined = cv2.cornerSubPix(full_gray, pts_f32, (win, win), (-1, -1), criteria).reshape(-1, 2)
+            max_shift = max(3.5, 1.8 * inv_scale)
+            for idx in range(len(img_np)):
+                rc = refined[idx]
+                if (
+                    np.all(np.isfinite(rc))
+                    and 1.0 <= float(rc[0]) <= float(orig_w) - 2.0
+                    and 1.0 <= float(rc[1]) <= float(orig_h) - 2.0
+                    and float(np.linalg.norm(rc - img_np[idx])) <= max_shift
+                ):
+                    img_np[idx] = rc.astype(np.float64)
+        except Exception:
+            pass
     dist = np.asarray(dist_coeffs, dtype=np.float64).reshape(-1, 1) if dist_coeffs is not None else np.zeros((4, 1), dtype=np.float64)
 
     ok, rvec, tvec = cv2.solvePnP(obj_np, img_np, K_eff, dist, flags=cv2.SOLVEPNP_ITERATIVE)
@@ -564,29 +591,38 @@ def analyze_frame(
     enable_clahe_fallback: bool = True,
     camera_meta: Optional[Dict[str, Any]] = None,
     return_correspondences: bool = False,
+    high_precision: bool = False,
 ) -> Dict:
     """Run full optical quality check, ArUco pose lock, and optional single-pass thumbnail save.
 
     Cascades downscaling (full-res -> 1600px -> 1024px -> 420px) so 48MP HEIC images
     are only resized from full resolution ONCE instead of 3 times.
+    When `high_precision=True`, decodes at full resolution, detects at <=2400px, and
+    refines ArUco corners on full-resolution grayscale via `cv2.cornerSubPix`.
     """
-    rgb, exif = load_image_rgb_and_exif(image_path, max_decode_dim=1600)
+    decode_max = None if high_precision else 1600
+    det_max_dim = 2400.0 if high_precision else 1600.0
+    rgb, exif = load_image_rgb_and_exif(image_path, max_decode_dim=decode_max)
     orig_w = int(exif.get("width", rgb.shape[1]))
     orig_h = int(exif.get("height", rgb.shape[0]))
     cur_h, cur_w = rgb.shape[:2]
+    full_gray: Optional[np.ndarray] = None
+    if high_precision and cur_w == orig_w and cur_h == orig_h:
+        full_gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
-    # Single full-res downscale to <=1600px for ArUco detection; reuse gray for quality & pose!
-    det_scale = min(1.0, 1600.0 / float(max(cur_w, cur_h)))
+    # Single full-res downscale to <=det_max_dim for ArUco detection; reuse gray for quality & pose!
+    det_scale = min(1.0, det_max_dim / float(max(cur_w, cur_h)))
     if det_scale < 1.0:
         work_rgb = cv2.resize(
             rgb,
             (max(1, int(round(cur_w * det_scale))), max(1, int(round(cur_h * det_scale)))),
             interpolation=cv2.INTER_AREA,
         )
+        work_gray = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2GRAY)
     else:
         work_rgb = rgb
+        work_gray = full_gray if full_gray is not None else cv2.cvtColor(work_rgb, cv2.COLOR_RGB2GRAY)
 
-    work_gray = cv2.cvtColor(work_rgb, cv2.COLOR_RGB2GRAY)
     K = estimate_camera_matrix(orig_w, orig_h, exif)
     quality = compute_quality_metrics(work_rgb, gray=work_gray)
     pose = detect_mat_pose(
@@ -599,6 +635,7 @@ def analyze_frame(
         enable_clahe_fallback=enable_clahe_fallback,
         camera_meta=camera_meta,
         return_correspondences=return_correspondences,
+        full_gray=full_gray,
     )
 
     if thumb_path is not None:

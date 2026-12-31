@@ -322,6 +322,9 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
         monkeypatch.setattr(server.hub.rig, "arm_homed", True)
         monkeypatch.setattr(server.hub.rig, "rig_profile", "xl_450")
         monkeypatch.setattr(server.hub.rig, "turntable_deg", 0.0)
+        monkeypatch.setattr(server, "_RIG_CAL_PRELOAD_SETTLE_S", 0.0)
+        monkeypatch.setattr(server, "_RIG_CAL_ARM_SETTLE_S", 0.0)
+        monkeypatch.setattr(server, "_RIG_CAL_SHOT_SETTLE_S", 0.0)
 
         async def _fake_move(*, turntable_deg: float | None = None, arm_deg: float | None = None) -> Dict[str, Any]:
             if turntable_deg is not None:
@@ -403,8 +406,13 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             tt_seq = [m[0] for m in captured_moves]
             assert tt_seq[0] == 15.0
             assert all(b >= a for a, b in zip(tt_seq, tt_seq[1:], strict=False))
-            arm_seq = sorted({m[1] for m in captured_moves})
-            assert arm_seq == [22.0, 42.0, 62.0]
+            arm_moves = [m[1] for m in captured_moves]
+            arm_pairs = list(zip(arm_moves, arm_moves[1:], strict=False))
+            assert (39.0, 42.0) in arm_pairs
+            assert (25.0, 28.0) in arm_pairs
+            assert (28.0, 60.0) in arm_pairs
+            shot_arms = [d["arm_deg"] for d in cal["per_frame_diagnostics"]]
+            assert shot_arms == [42.0] * 6 + [28.0] * 6 + [60.0] * 6
             assert len(sent_capture_cmds) == 18
             assert sent_capture_cmds[0]["upload_path"] == "/api/rig/calibrate/upload"
             assert sent_capture_cmds[0]["purpose"] == "rig_calibration"
@@ -431,6 +439,7 @@ def test_calibration_channel_isolated_monotonic_sweep_and_auth_matrix(
             assert len(proj_after["frames"]) == 0
             assert "rig_calibration" not in proj_after or proj_after["rig_calibration"] is None
             assert (tmp_path / "_rig_calibration.json").is_file()
+            assert (tmp_path / "_rig_calibration_last_attempt.json").is_file()
 
             # Ensure `_rig_calibration*` never leaks into /api/sessions list
             sessions = client.get("/api/sessions").json()
@@ -449,6 +458,8 @@ def _synth_rig_frame_entries(
     k2_true: float = -0.09,
     marker_noise_mm: float = 0.0,
     mixed_ring1_8k: bool = False,
+    cx_offset_px: float = 0.0,
+    cy_offset_px: float = 0.0,
     seed: int = 7,
 ) -> tuple[List[Dict[str, Any]], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     rng = np.random.default_rng(seed)
@@ -474,7 +485,10 @@ def _synth_rig_frame_entries(
 
     layout = compute_xl_platter_layout()
     w4, h4 = 4032, 3024
-    K4 = np.array([[fx_true, 0.0, w4 / 2.0], [0.0, fx_true, h4 / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    K4 = np.array(
+        [[fx_true, 0.0, w4 / 2.0 + cx_offset_px], [0.0, fx_true, h4 / 2.0 + cy_offset_px], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
     dist_true = np.array([k1_true, k2_true, 0.0, 0.0, 0.0], dtype=np.float64)
     K_exif = np.array([[fx_true * 0.96, 0.0, w4 / 2.0], [0.0, fx_true * 0.96, h4 / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
 
@@ -844,3 +858,105 @@ def test_center_puck_layout_3mf_card_and_endpoints(tmp_path: Path) -> None:
         assert r_pdf.status_code == 200 and r_pdf.headers["content-type"].startswith("application/pdf")
         r_bad = client.get("/api/calibration-mat?preset=center_puck&paper=poster")
         assert r_bad.status_code == 400
+
+
+def test_joint_intrinsics_and_bundle_recover_offcenter_principal_point() -> None:
+    w4, h4 = 4032, 3024
+    cx_off, cy_off = 48.0, -36.0
+    entries, *_ = _synth_rig_frame_entries(
+        elevations=(42.0, 28.0, 60.0),
+        angle_scale_true=1.045,
+        fx_true=2910.0,
+        k1_true=0.045,
+        k2_true=-0.09,
+        cx_offset_px=cx_off,
+        cy_offset_px=cy_off,
+        marker_noise_mm=0.0,
+    )
+    assert len(entries) == 18
+    refined_obs, solved = rig_kinematics.refine_calibration_observations_with_joint_intrinsics(entries)
+    assert solved is not None
+    assert abs(float(solved["K"][0][2]) - (w4 / 2.0 + cx_off)) < 3.0
+    assert abs(float(solved["K"][1][2]) - (h4 / 2.0 + cy_off)) < 3.0
+
+    cal_stage2 = rig_kinematics.solve_rig_kinematics(refined_obs)
+    cal_ba = rig_kinematics.refine_rig_kinematics_bundle(cal_stage2, entries, solved)
+    assert cal_ba["bundle_adjusted"] is True
+    assert cal_ba["status"] == "green"
+    assert cal_ba["valid"] is True
+    assert cal_ba["kinematic_reproj_rms_4k_px"] < 1.0
+    assert cal_ba["kinematic_surface_rms_mm"] < 0.20
+    K_fin = cal_ba["solved_intrinsics"]["K"]
+    assert abs(float(K_fin[0][2]) - (w4 / 2.0 + cx_off)) < 3.0
+    assert abs(float(K_fin[1][2]) - (h4 / 2.0 + cy_off)) < 3.0
+
+
+def test_analyze_frame_high_precision_fullres_corner_refinement(tmp_path: Path) -> None:
+    img, _K_true, _, _ = _render_synthetic_xl_platter_image(
+        inverted=True,
+        width=4032,
+        height=3024,
+        fx_true=2910.0,
+        fy_true=2910.0,
+        cam_pos_mm=(-90.0, 260.0, 340.0),
+    )
+    img_path = tmp_path / "xl_4k.jpg"
+    cv2.imwrite(str(img_path), img, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+    analysis = vision_pipeline.analyze_frame(
+        img_path,
+        preset_name="xl_450",
+        return_correspondences=True,
+        high_precision=True,
+    )
+    pose = analysis["pose"]
+    assert pose["pose_valid"] is True
+    assert pose["detected_markers"] >= 16
+    assert pose["reproj_error_px"] < 1.5
+    assert pose["_correspondences"]["image_size"] == [4032, 3024]
+
+
+def test_failed_calibration_preserves_valid_file_and_writes_last_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    monkeypatch.setattr(server, "SCANS_DIR", tmp_path)
+
+    valid_seed = {
+        "valid": True,
+        "status": "green",
+        "rms_mm": 0.22,
+        "saved": True,
+        "note": "keep-existing-valid",
+    }
+    valid_path = tmp_path / "_rig_calibration.json"
+    valid_path.write_text(json.dumps(valid_seed, indent=2), encoding="utf-8")
+
+    def _fake_fail_solver(_observations: Any, **_kwargs: Any) -> Dict[str, Any]:
+        return {
+            "valid": False,
+            "status": "fail",
+            "rms_mm": 4.2,
+            "per_frame_diagnostics": [],
+        }
+
+    monkeypatch.setattr(rig_kinematics, "solve_rig_kinematics", _fake_fail_solver)
+
+    obs = [
+        {"turntable_deg": float(k * 60), "arm_deg": 42.0, "camera_center_mm": [280.0, 0.0, 260.0]}
+        for k in range(6)
+    ]
+    with TestClient(server.app) as client:
+        resp = client.post("/api/rig/calibrate", json={"observations": obs, "auto_capture": False})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()["rig_calibration"]
+        assert body["status"] == "fail"
+        assert body["saved"] is False
+
+    kept = json.loads(valid_path.read_text(encoding="utf-8"))
+    assert kept == valid_seed
+    last_attempt_path = tmp_path / "_rig_calibration_last_attempt.json"
+    assert last_attempt_path.is_file()
+    last_attempt = json.loads(last_attempt_path.read_text(encoding="utf-8"))
+    assert last_attempt["status"] == "fail"
+    assert last_attempt["saved"] is False
+    assert last_attempt["rms_mm"] == 4.2

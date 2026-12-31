@@ -6686,7 +6686,12 @@ RIG_CALIBRATION_WS_ID = "_rig_calibration"
 _RIG_CAL_WORK_DIRNAME = "_rig_calibration_work"
 _RIG_CAL_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _GLOBAL_RIG_CAL_FILENAME = "_rig_calibration.json"
+_LAST_RIG_CAL_ATTEMPT_FILENAME = "_rig_calibration_last_attempt.json"
 _GLOBAL_RIG_CAL_MAX_BYTES = 1 * 1024 * 1024
+_RIG_CAL_PRELOAD_SETTLE_S = 0.35
+_RIG_CAL_ARM_SETTLE_S = 1.25
+_RIG_CAL_SHOT_SETTLE_S = 0.45
+_RIG_CAL_ARM_PRELOAD_DEG = 3.0
 
 
 def _rig_cal_work_root() -> Path:
@@ -6759,24 +6764,34 @@ def _load_global_rig_calibration(*, allow_invalid: bool = False) -> Optional[Dic
         return None
 
 
-def _save_global_rig_calibration(cal_result: Dict[str, Any]) -> Path:
-    """Persist global AutoRig kinematic calibration atomically to `SCANS_DIR/_rig_calibration.json`."""
+def _save_rig_cal_json(filename: str, cal_result: Dict[str, Any]) -> Path:
+    """Persist rig calibration JSON atomically inside `SCANS_DIR` with symlink and size checks."""
     if SCANS_DIR.is_symlink():
         raise ValueError("Refusing symlink for SCANS_DIR")
     SCANS_DIR.mkdir(parents=True, exist_ok=True)
-    raw_path = SCANS_DIR / _GLOBAL_RIG_CAL_FILENAME
+    raw_path = SCANS_DIR / filename
     if raw_path.is_symlink():
-        raise ValueError("Refusing symlink for _rig_calibration.json")
+        raise ValueError(f"Refusing symlink for {filename}")
     path = ensure_within_dir(SCANS_DIR, raw_path)
     payload_bytes = json.dumps(cal_result, indent=2).encode("utf-8")
     if len(payload_bytes) > _GLOBAL_RIG_CAL_MAX_BYTES:
         raise ValueError("Rig calibration payload exceeds 1 MiB limit")
-    tmp_path = path.with_name(f".{_GLOBAL_RIG_CAL_FILENAME}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    tmp_path = path.with_name(f".{filename}.{os.getpid()}.{time.monotonic_ns()}.tmp")
     if tmp_path.is_symlink():
         raise ValueError("Refusing symlink for temporary calibration file")
     tmp_path.write_bytes(payload_bytes)
     os.replace(tmp_path, path)
     return path
+
+
+def _save_global_rig_calibration(cal_result: Dict[str, Any]) -> Path:
+    """Persist global AutoRig kinematic calibration atomically to `SCANS_DIR/_rig_calibration.json`."""
+    return _save_rig_cal_json(_GLOBAL_RIG_CAL_FILENAME, cal_result)
+
+
+def _save_last_rig_cal_attempt(cal_result: Dict[str, Any]) -> Path:
+    """Persist the latest rig calibration attempt (including failures) for diagnostics."""
+    return _save_rig_cal_json(_LAST_RIG_CAL_ATTEMPT_FILENAME, cal_result)
 
 
 @app.get("/api/rig/calibrate/status")
@@ -6869,6 +6884,7 @@ async def upload_rig_calibration_frame(
         enable_clahe_fallback=True,
         camera_meta=parsed_camera_meta,
         return_correspondences=True,
+        high_precision=True,
     )
     rig_pose = hub.calibration_poses.pop((clean_run_id, safe_pair_id), None)
     pose_obj = dict(analysis.get("pose") or {})
@@ -7043,9 +7059,9 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         hub.calibration_work_dirs[run_id] = work_dir
 
         elevation_angles = (
-            [22.0, 42.0, 62.0]
+            [42.0, 28.0, 60.0]
             if (mat_preset == "xl_450" or hub.rig.rig_profile == "xl_450")
-            else [25.0, 42.0, 58.0]
+            else [42.0, 28.0, 58.0]
         )
         shots_per_ring = 6
         step_deg = 360.0 / shots_per_ring
@@ -7086,12 +7102,17 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     break
                 await asyncio.sleep(0.15)
 
-            # Monotonic forward backlash preload: zero direction reversal across all 12 shots!
+            # Monotonic forward turntable & upward arm backlash preload: focus at middle ring (42°) first!
             start_tt = float(hub.rig.turntable_deg)
             sign = -1.0 if (start_tt + 800.0 > 35500.0) else 1.0
             base_tt = round(start_tt + sign * 15.0, 2)
-            await hub.rig.move(turntable_deg=base_tt, arm_deg=elevation_angles[0])
-            await asyncio.sleep(0.30)
+            first_elev = float(elevation_angles[0])
+            preload_elev = max(15.0, round(first_elev - _RIG_CAL_ARM_PRELOAD_DEG, 1))
+            await hub.rig.move(turntable_deg=base_tt, arm_deg=preload_elev)
+            await asyncio.sleep(_RIG_CAL_PRELOAD_SETTLE_S)
+            await hub.rig.move(arm_deg=first_elev)
+            await asyncio.sleep(_RIG_CAL_ARM_SETTLE_S)
+            prev_elev = first_elev
             backlash_preloaded = True
 
             for ring_idx, elev_deg in enumerate(elevation_angles, start=1):
@@ -7099,9 +7120,14 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     aborted = True
                     break
                 if ring_idx > 1:
-                    # Keep turntable monotonic forward while elevating arm to next ring.
+                    # Keep turntable monotonic forward and always approach each ring upward to eliminate arm backlash.
+                    if elev_deg <= prev_elev:
+                        preload_elev = max(15.0, round(elev_deg - _RIG_CAL_ARM_PRELOAD_DEG, 1))
+                        await hub.rig.move(arm_deg=preload_elev)
+                        await asyncio.sleep(_RIG_CAL_PRELOAD_SETTLE_S)
                     await hub.rig.move(arm_deg=elev_deg)
-                    await asyncio.sleep(0.60)
+                    await asyncio.sleep(_RIG_CAL_ARM_SETTLE_S)
+                    prev_elev = elev_deg
 
                 for shot_idx in range(shots_per_ring):
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
@@ -7117,7 +7143,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                     move_elapsed_s = round(time.monotonic() - t_mv, 2)
                     rig_tt_actual = round(float(hub.rig.turntable_deg), 2)
                     rig_arm_actual = round(float(hub.rig.arm_deg), 1)
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(_RIG_CAL_SHOT_SETTLE_S)
                     if hub.rig._stop_requested or hub.calibration_stop_requested or cal_state.get("stop_requested"):
                         aborted = True
                         break
@@ -7445,6 +7471,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
     # Never overwrite a good saved calibration (or attach to a session) with a failed fit.
     should_save_cal = cal_result.get("valid") is not False
     cal_result["saved"] = bool(should_save_cal)
+    try:
+        await asyncio.to_thread(_save_last_rig_cal_attempt, cal_result)
+    except Exception:
+        logger.exception("Failed to save diagnostic _rig_calibration_last_attempt.json")
     if should_save_cal:
         # Only persist into a project session.json for legacy explicit session-bound offline solves.
         if session_id and not captured_records:
