@@ -4110,7 +4110,7 @@ def _scan_plan_for_photos(photos: Any) -> Optional[Dict[str, Any]]:
     """The recipe with this many photos. The menu of the rig only knows them by that number."""
     for recipe in _SCAN_RECIPES.values():
         if photos == len(recipe["elevation_angles"]) * recipe["shots_per_ring"]:
-            return dict(recipe)
+            return {**recipe, "elevation_angles": list(recipe["elevation_angles"])}
     return None
 
 

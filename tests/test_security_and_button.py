@@ -22,7 +22,7 @@ from starlette.websockets import WebSocketDisconnect
 from backend import notifier
 from backend.rig_controller import RigController
 from backend.security import ensure_within_dir, validate_outbound_url
-from backend.server import SCANS_DIR, app, hub
+from backend.server import SCANS_DIR, _scan_plan_for_photos, app, hub
 from backend.tls_certs import ensure_tls_certificate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -318,6 +318,10 @@ def test_the_rig_says_how_many_photos_to_take(monkeypatch: pytest.MonkeyPatch) -
         # Anything else leaves it to Studio
         for photos in (0, 50, -36, "36", True, 36.5, None, [36]):
             assert "scan_plan" not in pressed(photos)
+
+    # Whoever changes the plan of one scan does not change the next one
+    _scan_plan_for_photos(36)["elevation_angles"].clear()
+    assert len(_scan_plan_for_photos(36)["elevation_angles"]) == 2
 
 
 def test_the_number_of_photos_also_arrives_by_asking_the_rig() -> None:
