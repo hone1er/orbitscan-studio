@@ -665,8 +665,10 @@ import {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
+        // Studio's own name for the file has the part's name in it.
+        const sentName = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "")?.[1];
         try {
-          clickHiddenLink(blobUrl, safeName);
+          clickHiddenLink(blobUrl, sentName || safeName);
         } finally {
           setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_) {} }, 15000);
         }
@@ -1015,6 +1017,31 @@ import {
       box.appendChild(desc);
       box.appendChild(dlBtn);
       body?.replaceChildren(box);
+    }
+
+    /** The print file an extension prepared: download button plus the settings found inside it. */
+    function slicerFileCardHtml(artifacts, { needsReply = false } = {}) {
+      const file = (Array.isArray(artifacts) ? artifacts : []).find(a => a?.role === "slicer_project");
+      if (!file?.proxy_url || !isSafeSameOriginArtifactUrl(file.proxy_url)) return "";
+      const name = file.name || "print_ready.3mf";
+      const settings = (Array.isArray(file.settings) ? file.settings : []).filter(s => s?.label && s?.value);
+      const opensIn = file.opens_in || "your slicer";
+      const intro = file.settings_embedded
+        ? `Open it in ${opensIn}. These settings are already in the file, so you can check the preview, pick the spool and print.`
+        : `This file holds the part in its chosen position, but not the settings. Enter the ones below in your slicer.`;
+      return `
+        <div class="slicer-file-card${file.settings_embedded ? "" : " no-settings"}">
+          <div class="slicer-file-head">
+            <div>
+              <div class="slicer-file-title">${file.settings_embedded ? "Ready to print from your slicer" : "Oriented part for your slicer"}</div>
+              <div class="slicer-file-note">${escHtml(intro)}</div>
+              ${needsReply ? `<div class="slicer-file-note warn">There is still a question below. Your answer may change this file.</div>` : ""}
+            </div>
+            <a class="link-btn primary artifact-dl-btn" href="${escHtml(file.proxy_url)}" download="${escHtml(name)}" data-dl-url="${escHtml(file.proxy_url)}" data-dl-name="${escHtml(name)}">↓ Download print file${file.size_bytes ? ` (${escHtml(formatBytes(file.size_bytes))})` : ""}</a>
+          </div>
+          ${settings.length ? `<dl class="slicer-file-settings">${settings.map(s =>
+            `<div><dt>${escHtml(s.label)}</dt><dd>${escHtml(s.value)}</dd></div>`).join("")}</dl>` : ""}
+        </div>`;
     }
 
     function renderArtifactPreviewLinks(container, items) {
@@ -7672,6 +7699,7 @@ import {
           </div>
           ${pct !== null ? `<div class="progress-bar"><div class="progress-fill" style="width:${pct}%;"></div></div>` : ""}
           ${job.message ? `<div style="font-size:12.5px;color:#cbd5e1;">${escHtml(job.message)}</div>` : ""}
+          ${["completed", "waiting_input"].includes(job.status) ? slicerFileCardHtml(artifacts, { needsReply: job.needs_reply }) : ""}
           ${artifacts.length ? `
             <div style="display:flex;flex-direction:column;gap:7px;">
               <div class="section-kicker">Artifacts (Click to Preview)</div>
@@ -9118,8 +9146,13 @@ import {
           </div>
           ${sr.message ? `<div style="font-size:12px;color:var(--muted);">${escHtml(sr.message)}</div>` : ""}
           ${sentTags.length ? `<div style="font-size:11px;color:var(--cyan);">${escHtml(sentTags.join(" · "))}</div>` : ""}
+          ${["completed", "waiting_input"].includes(sr.status) ? slicerFileCardHtml(arts, { needsReply: sr.status === "waiting_input" }) : ""}
           ${outHtml}
         `;
+        item.querySelector(".slicer-file-card .artifact-dl-btn")?.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          downloadArtifactFile(ev.currentTarget.dataset.dlUrl, ev.currentTarget.dataset.dlName);
+        });
         if (arts.length) {
           const artRow = document.createElement("div");
           artRow.className = "ext-artifacts";

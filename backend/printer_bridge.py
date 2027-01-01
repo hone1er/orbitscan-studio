@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from backend import notifier, process_launcher
+from backend.part_names import with_part_name
 from backend.printer_profiles import PRINTER_BY_ID, check_part_fit
 from backend.security import BLOCKED_METADATA_HOSTS, _is_blocked_ip, ensure_within_dir
 
@@ -2950,6 +2951,13 @@ async def dispatch_session_to_printer(
             _update_session_dispatch_state(sdir, last_dispatch=record, clear_arm=True)
         return record
 
+    # The slicer's title bar and the printer's screen show the file name, so they get a copy named after the part.
+    dispatch_dir = ensure_within_dir(sdir, sdir / "output" / "printer_dispatch")
+    named = with_part_name(model_path.name, session_data.get("name"))
+    if named != model_path.name:
+        dispatch_dir.mkdir(parents=True, exist_ok=True)
+        model_path = Path(await asyncio.to_thread(shutil.copy2, model_path, dispatch_dir / named))
+
     auto_pl = session_data.get("auto_pipeline") if isinstance(session_data.get("auto_pipeline"), dict) else {}
     session_material = str((job or {}).get("material") or auto_pl.get("material") or "PETG")
     req_slot = str(filament_slot or "").strip()
@@ -2981,7 +2989,6 @@ async def dispatch_session_to_printer(
         return record
 
     # Attempt headless slicing via allowlisted local CLI
-    dispatch_dir = ensure_within_dir(sdir, sdir / "output" / "printer_dispatch")
     slice_res = await slice_model_for_printer(model_path, dispatch_dir, eff_conn, session_material=session_material)
     upload_path: Optional[Path] = Path(slice_res["output_path"]) if slice_res.get("sliced") and slice_res.get("output_path") else None
 

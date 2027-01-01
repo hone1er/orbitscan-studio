@@ -38,6 +38,7 @@ from backend.part_models import (
     has_real_size,
     pick_part_model,
 )
+from backend.part_names import project_name, with_part_name
 
 logger = logging.getLogger(__name__)
 
@@ -715,7 +716,7 @@ async def get_previous_stl(session_id: str) -> FileResponse:
     path = _store(sdir) / previous
     if not previous or not path.is_file():
         raise HTTPException(status_code=404, detail="There is no earlier edited part.")
-    return FileResponse(path, media_type="model/stl", filename="edited_part_before_new_scan_mm.stl")
+    return FileResponse(path, media_type="model/stl", filename=with_part_name("edited_part_before_new_scan_mm.stl", project_name(sdir)))
 
 
 def _read_previous(sdir: Path) -> Optional[str]:

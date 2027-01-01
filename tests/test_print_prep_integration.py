@@ -269,7 +269,7 @@ def test_on_cad_complete_pipeline_print_prep_to_bambu(
         assert run["step_results"][1]["status"] == "completed"
         s2_out = run["step_results"][1]["outputs"]
         assert s2_out["print_started"] is True
-        assert s2_out["staged_model"].startswith("oriented_")
+        assert s2_out["staged_model"].startswith("Horn_Cover_")
 
     asyncio.run(_run())
 

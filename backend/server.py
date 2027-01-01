@@ -71,6 +71,7 @@ from backend.security import (
 from backend.bonjour import BonjourAdvertiser
 from backend import process_launcher
 from backend.job_memory_guard import JobMemoryGuard
+from backend.part_names import part_slug, project_name, with_part_name
 from backend.job_runner import heavy_job_runner, reconcile_on_startup
 from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
@@ -6457,15 +6458,16 @@ async def serve_artifact(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid artifact filename") from exc
         if cand.is_file():
+            part_name = project_name(sdir)
             if not want_inline and cand.suffix.lower() == ".stl":
                 etag = f'"{compute_stl_etag(cand, max_faces=0)}"'
                 if etag_matches_request(request, etag):
                     return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-cache"})
-                resp = _safe_inline_artifact_response(cand, safe_name, inline=False)
+                resp = _safe_inline_artifact_response(cand, safe_name, inline=False, part_name=part_name)
                 resp.headers["ETag"] = etag
                 resp.headers["Cache-Control"] = "private, no-cache"
                 return resp
-            return _safe_inline_artifact_response(cand, safe_name, inline=want_inline)
+            return _safe_inline_artifact_response(cand, safe_name, inline=want_inline, part_name=part_name)
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 
@@ -6598,7 +6600,7 @@ def _build_project_export_zip(
         if not mesh_files:
             mesh_files = _collect_safe_dir_files(sdir, ("recon_raw",), _PROJECT_ZIP_RAW_MESH_EXTS)
         for p in mesh_files:
-            entries.append((f"mesh/{p.name}", p, "mesh"))
+            entries.append((f"mesh/{with_part_name(p.name, data.get('name'))}", p, "mesh"))
 
     if not entries:
         raise HTTPException(
@@ -6653,7 +6655,7 @@ def _build_project_export_zip(
         _unlink_temp_file_quietly(tmp_path)
         raise
 
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(data.get("name") or "")).strip("._-")[:64] or session_id
+    slug = part_slug(data.get("name")) or session_id
     return tmp_path, f"{slug}_project.zip"
 
 

@@ -37,6 +37,7 @@ import httpx
 from backend import extensions_advisor
 from backend.http_client import build_hardened_async_client, read_bounded_json, validate_outbound_url
 from backend.part_models import model_dimensions, pick_part_model
+from backend.part_names import project_name, with_part_name
 from backend.security import ensure_within_dir
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,7 @@ def safe_inline_artifact_response(
     inline: bool = False,
     *,
     default_media_type: Optional[str] = None,
+    part_name: str = "",
 ) -> Response:
     """Build a nosniff, sandboxed artifact response honoring an explicit safe inline allowlist.
 
@@ -188,6 +190,8 @@ def safe_inline_artifact_response(
     else:
         disposition = "attachment"
         media_type = _resolve_attachment_media_type(ext, default_media_type)
+    if disposition == "attachment":
+        clean_name = sanitize_artifact_header_filename(with_part_name(clean_name, part_name))
 
     headers = {
         "Content-Disposition": f'{disposition}; filename="{clean_name}"',
@@ -1272,6 +1276,14 @@ def _project_job_ids(session_id: str, ext_id: str) -> List[str]:
     return [str(x) for x in ids] if isinstance(ids, list) else []
 
 
+def _project_name_for_job(ext_id: str, job_id: str) -> str:
+    """Name of the project that started this extension job."""
+    for path in SCANS_DIR.glob("*/extension_jobs.json"):
+        if job_id in _project_job_ids(path.parent.name, ext_id):
+            return project_name(path.parent)
+    return ""
+
+
 def _remember_project_job(session_id: str, ext_id: str, job_id: str) -> None:
     path = _project_jobs_path(session_id)
     with _PROJECT_JOBS_LOCK:
@@ -1316,6 +1328,8 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
             session_bundle["stl_filename"] = None
             session_bundle["stl_base64"] = None
         outbound.update(session_bundle)
+        if outbound.get("stl_filename"):
+            outbound["stl_filename"] = with_part_name(str(outbound["stl_filename"]), outbound.get("session_name"))
 
         # Inherit the part's single global filament selector into extension fields
         # unless the caller or an upstream mapping supplied an explicit override.
@@ -1828,9 +1842,11 @@ async def api_extension_job_artifact(
     inline: Optional[str] = None,
 ) -> Response:
     content, safe_ct, safe_name = await fetch_extension_job_artifact(ext_id, job_id, name)
+    want_inline = parse_inline_query_param(inline)
     return safe_inline_artifact_response(
         content,
         safe_name,
-        inline=parse_inline_query_param(inline),
+        inline=want_inline,
         default_media_type=safe_ct,
+        part_name="" if want_inline else await asyncio.to_thread(_project_name_for_job, ext_id, job_id),
     )

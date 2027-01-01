@@ -34,6 +34,7 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
 
 from backend import extensions
+from backend.part_names import project_name
 from backend.security import ensure_within_dir
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -1485,6 +1486,7 @@ async def api_pipeline_run_step_artifact(
         safe_name,
         inline=extensions.parse_inline_query_param(inline),
         default_media_type=safe_ct,
+        part_name=await asyncio.to_thread(project_name, extensions.SCANS_DIR / Path(str(run.get("session_id") or "-")).name),
     )
 
 

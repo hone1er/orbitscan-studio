@@ -2506,6 +2506,7 @@ async def api_cad_agent_job_artifact(
         raise HTTPException(status_code=400, detail="Invalid artifact filename")
 
     from backend.extensions import parse_inline_query_param, safe_inline_artifact_response
+    from backend.part_names import project_name
 
     sdir = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_scan_id(job["scan_id"]))
     raw_job_dir = sdir / "cad_job" / clean_id
@@ -2523,6 +2524,7 @@ async def api_cad_agent_job_artifact(
         cand,
         cand.name,
         inline=parse_inline_query_param(inline),
+        part_name=project_name(sdir) or str(job.get("part_name") or ""),
     )
 
 

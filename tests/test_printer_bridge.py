@@ -533,13 +533,15 @@ def test_sync_filaments_api_auth_redaction_and_slot_dispatch(
     sdir = isolated_printers / sid
     (sdir / "output").mkdir(parents=True)
     (sdir / "output" / "rebuilt_cad_mm.3mf").write_bytes(b"3mf")
-    sdata = {"id": sid, "name": "Part", "metrology": {"calibrated": True}}
+    sdata = {"id": sid, "name": "Horn cover", "metrology": {"calibrated": True}}
     (sdir / "session.json").write_text(json.dumps(sdata), encoding="utf-8")
 
     seen_uploads: list[tuple[bool, int]] = []
+    sliced_names: list[str] = []
 
     async def _fake_slice(model_path, out_dir, conn_obj, session_material="PETG"):
-        del model_path, conn_obj, session_material
+        sliced_names.append(model_path.name)
+        del conn_obj, session_material
         p = out_dir / "part.gcode.3mf"
         p.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(p, "w") as zf:
@@ -559,6 +561,8 @@ def test_sync_filaments_api_auth_redaction_and_slot_dispatch(
     assert d1["ok"] is True and d1["filament_id"] == "GFG02"
     assert d2["ok"] is True and d2["filament_slot"] == "ext:254"
     assert seen_uploads == [(True, 1), (False, 254)]
+    # The printer's screen shows the file name, so it carries the part's name.
+    assert sliced_names == ["Horn_cover_rebuilt_cad_mm.3mf"] * 2
 
     # Verify Stage 1 auto_pipeline.filament_slot normalizes cleanly and serves as dispatch default
     ap_ok = server_mod._normalize_auto_pipeline({"material": "PLA", "filament_slot": "ams:0:0"})

@@ -78,12 +78,12 @@ def test_export_project_zip_contents_compression_headers_and_manifest(
                 "images/scan/f001.jpg",
                 "images/closeups/av_cad_01.heic",
                 "images/reference/ref_01.png",
-                "mesh/calibrated_part_mm.stl",
+                "mesh/evil_name_calibrated_part_mm.stl",
                 "manifest.json",
             }
             assert zf.getinfo("images/scan/f001.jpg").compress_type == zipfile.ZIP_STORED
             assert zf.getinfo("images/closeups/av_cad_01.heic").compress_type == zipfile.ZIP_STORED
-            assert zf.getinfo("mesh/calibrated_part_mm.stl").compress_type == zipfile.ZIP_DEFLATED
+            assert zf.getinfo("mesh/evil_name_calibrated_part_mm.stl").compress_type == zipfile.ZIP_DEFLATED
             assert zf.getinfo("manifest.json").compress_type == zipfile.ZIP_DEFLATED
 
             manifest_raw = zf.read("manifest.json").decode("utf-8")
@@ -96,12 +96,12 @@ def test_export_project_zip_contents_compression_headers_and_manifest(
         res_mesh_only = client.get(f"/api/sessions/{sid}/export-zip?include_images=false")
         assert res_mesh_only.status_code == 200
         with zipfile.ZipFile(io.BytesIO(res_mesh_only.content), "r") as zf:
-            assert set(zf.namelist()) == {"mesh/calibrated_part_mm.stl", "manifest.json"}
+            assert set(zf.namelist()) == {"mesh/evil_name_calibrated_part_mm.stl", "manifest.json"}
 
         res_img_only = client.get(f"/api/sessions/{sid}/export-zip?include_mesh=false")
         assert res_img_only.status_code == 200
         with zipfile.ZipFile(io.BytesIO(res_img_only.content), "r") as zf:
-            assert "mesh/calibrated_part_mm.stl" not in zf.namelist()
+            assert "mesh/evil_name_calibrated_part_mm.stl" not in zf.namelist()
             assert "images/scan/f001.jpg" in zf.namelist()
 
 
@@ -125,7 +125,7 @@ def test_export_project_zip_empty_404_raw_fallback_and_auth_matrix(
         res_fb = client.get("/api/sessions/scan_raw_fb/export-zip")
         assert res_fb.status_code == 200
         with zipfile.ZipFile(io.BytesIO(res_fb.content), "r") as zf:
-            assert set(zf.namelist()) == {"mesh/raw_model.obj", "manifest.json"}
+            assert set(zf.namelist()) == {"mesh/Hobbit_Bucket_raw_model.obj", "manifest.json"}
 
     assert (
         auth_matrix.policy_tier_for_request("/api/sessions/scan_demo/export-zip", "GET")

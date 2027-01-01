@@ -148,7 +148,7 @@ def test_extensions_run_jobs_detail_reply_and_artifact_proxy(
             assert run_body["ok"] is True
             assert run_body["job_id"] == "job_001"
             assert len(captured_runs) == 1
-            assert captured_runs[0]["stl_filename"] == "print_ready_cad_mm.stl"
+            assert captured_runs[0]["stl_filename"] == "Extension_Bracket_print_ready_cad_mm.stl"
             assert base64.b64decode(captured_runs[0]["stl_base64"]) == stl_bytes
             assert captured_runs[0]["dimensions_mm"] == {"x": 50.0, "y": 30.0, "z": 12.0}
             assert captured_runs[0]["fields"] == {"material": "PETG"}

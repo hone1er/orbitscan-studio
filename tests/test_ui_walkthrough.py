@@ -782,6 +782,31 @@ assert.strictEqual(input.value, "");
     _run_node(js)
 
 
+def test_print_file_card_offers_the_download_and_says_if_settings_are_inside() -> None:
+    app_js = APP_JS.read_text(encoding="utf-8")
+    _run_node(r"""
+const assert = require("assert");
+const escHtml = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+const formatBytes = (n) => `${n} B`;
+const isSafeSameOriginArtifactUrl = (u) => u.startsWith("/api/");
+""" + _extract_js_function(app_js, "slicerFileCardHtml") + r"""
+const file = {
+  role: "slicer_project", name: "horn_print_ready.3mf", proxy_url: "/api/x/horn_print_ready.3mf", size_bytes: 5,
+  settings_embedded: true, opens_in: "Bambu Studio", settings: [{ label: "Walls", value: "<b>4" }, { label: "Plate", value: "" }],
+};
+const ready = slicerFileCardHtml([{ name: "a.stl" }, file]);
+assert(ready.includes('download="horn_print_ready.3mf"') && ready.includes("already in the file"));
+assert(ready.includes("&lt;b>4") && !ready.includes("<b>4") && !ready.includes("Plate"));
+assert(!ready.includes("question below") && slicerFileCardHtml([file], { needsReply: true }).includes("question below"));
+assert(slicerFileCardHtml([{ ...file, settings_embedded: false }]).includes("not the settings"));
+assert.strictEqual(slicerFileCardHtml([{ name: "a.3mf", proxy_url: "/api/a.3mf" }]), "");
+assert.strictEqual(slicerFileCardHtml([{ ...file, proxy_url: "https://elsewhere/x" }]), "");
+assert.strictEqual(slicerFileCardHtml(undefined), "");
+""")
+    for fn in ("selectExtensionJob", "renderPipelineRun"):
+        assert "slicerFileCardHtml(" in _extract_js_function(app_js, fn), fn
+
+
 def test_cad_annotation_dialog_keeps_send_visible_and_reads_taps_as_pins() -> None:
     html = INDEX_HTML.read_text(encoding="utf-8")
     app_js = APP_JS.read_text(encoding="utf-8")

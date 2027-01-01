@@ -588,19 +588,19 @@ def test_job_artifact_safe_inline_preview_headers_and_allowlists(
         for bin_name in ("model.stl", "bundle.zip"):
             r_bin = client.get(f"/api/cad-agent/jobs/{job_id}/artifacts/{bin_name}?inline=1")
             assert r_bin.status_code == 200, bin_name
-            assert r_bin.headers["content-disposition"].startswith(f'attachment; filename="{bin_name}"'), bin_name
+            assert r_bin.headers["content-disposition"].startswith(f'attachment; filename="Adapter_Housing_{bin_name}"'), bin_name
             assert r_bin.headers["x-content-type-options"] == "nosniff", bin_name
 
         # Default (no inline param) keeps attachment download for non-image/non-stl + nosniff
         r_def_md = client.get(f"/api/cad-agent/jobs/{job_id}/artifacts/notes.md")
         assert r_def_md.status_code == 200
-        assert r_def_md.headers["content-disposition"].startswith('attachment; filename="notes.md"')
+        assert r_def_md.headers["content-disposition"].startswith('attachment; filename="Adapter_Housing_notes.md"')
         assert r_def_md.headers["x-content-type-options"] == "nosniff"
 
         # Non-strict inline values (e.g. ?inline=yes) do NOT enable inline mode
         r_yes = client.get(f"/api/cad-agent/jobs/{job_id}/artifacts/report.html?inline=yes")
         assert r_yes.status_code == 200
-        assert r_yes.headers["content-disposition"].startswith('attachment; filename="report.html"')
+        assert r_yes.headers["content-disposition"].startswith('attachment; filename="Adapter_Housing_report.html"')
         assert r_yes.headers["x-content-type-options"] == "nosniff"
 
         # Symlink rejected
