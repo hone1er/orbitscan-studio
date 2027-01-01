@@ -2525,7 +2525,22 @@ async def security_and_auth_middleware(request: Request, call_next):
                 request.headers.get("x-orbitscan-advisor-token") or ""
             )
         )
-        if policy_tier != TIER_PUBLIC and not local_drain_check and not local_extension_advisor_call:
+        local_extension_printer_call = (
+            policy_tier == TIER_LOOPBACK_OR_MASTER
+            and request.method == "POST"
+            and path == "/api/extensions/internal/printer-dispatch"
+            and _is_direct_local_request(request)
+            and not _offers_login(request)
+            and extensions_advisor.peek_printer_dispatch_token(
+                request.headers.get("x-orbitscan-printer-token") or ""
+            )
+        )
+        if (
+            policy_tier != TIER_PUBLIC
+            and not local_drain_check
+            and not local_extension_advisor_call
+            and not local_extension_printer_call
+        ):
             allowed, is_master, auth_device_id = _resolve_request_auth(request, api_token)
             if not allowed and path == "/api/rig/button-trigger":
                 rig_tok = get_rig_token()

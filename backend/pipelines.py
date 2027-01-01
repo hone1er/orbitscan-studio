@@ -1373,9 +1373,27 @@ async def resume_pipeline_run(
             step_res["status"] = "waiting_input"
             step_res["raw_status"] = cur_status
             step_res["message"] = str(detail.get("message") or "Still waiting for input")
+            raw_oq = detail.get("open_questions")
+            step_res["open_questions"] = (
+                [str(q) for q in raw_oq if str(q).strip()]
+                if isinstance(raw_oq, list)
+                else []
+            )
+            raw_fails = detail.get("failures")
+            step_res["failures"] = (
+                [str(f) for f in raw_fails if str(f).strip()]
+                if isinstance(raw_fails, list)
+                else []
+            )
+            raw_warns = detail.get("warnings")
+            step_res["warnings"] = (
+                [str(w) for w in raw_warns if str(w).strip()]
+                if isinstance(raw_warns, list)
+                else []
+            )
             run["status"] = "waiting_input"
             run["updated_at"] = _now_iso()
-            await _persist_run_snapshot(run)
+            await _persist_run_snapshot(run, broadcast_event="waiting_input")
             await _notify_pipeline_outcome(run, paused_step=step_res)
             return run
 

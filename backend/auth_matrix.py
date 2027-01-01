@@ -114,6 +114,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/extensions/store/settings", TIER_MASTER),
     RoutePolicy("DELETE", "/api/extensions/store/{ext_id}", TIER_MASTER),
     RoutePolicy("POST", "/api/extensions/internal/agent-advise", TIER_LOOPBACK_OR_MASTER),
+    RoutePolicy("POST", "/api/extensions/internal/printer-dispatch", TIER_LOOPBACK_OR_MASTER),
     RoutePolicy("POST", "/api/calibration-mat/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/printers/kits/{variant_id}/open-in-slicer", TIER_MASTER),
     RoutePolicy("POST", "/api/printers/connections", TIER_MASTER),

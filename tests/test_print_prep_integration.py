@@ -67,7 +67,7 @@ def test_bambu_studio_gates_fail_verdict_bed_clear_and_dispatches(
 
     dispatched: list[Dict[str, Any]] = []
 
-    async def _fake_dispatch(model_path: Path, jdir: Path, *, profile: Dict[str, Any], start_print: bool):
+    async def _fake_dispatch(model_path: Path, jdir: Path, *, profile: Dict[str, Any], start_print: bool, **_kw: Any):
         dispatched.append({"model": model_path.name, "profile": profile, "start_print": start_print})
         return {
             "ok": True,
@@ -163,7 +163,7 @@ def test_on_cad_complete_pipeline_print_prep_to_bambu(
     prep_mod._JOBS.clear()
     bambu_mod._JOBS.clear()
 
-    async def _fake_dispatch(model_path: Path, jdir: Path, *, profile: Dict[str, Any], start_print: bool):
+    async def _fake_dispatch(model_path: Path, jdir: Path, *, profile: Dict[str, Any], start_print: bool, **_kw: Any):
         return {
             "ok": True,
             "waiting_input": False,

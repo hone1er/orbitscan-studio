@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import urllib.parse
 from typing import Any, Dict, List, Optional, Union
@@ -1325,6 +1326,10 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
         if grant is not None:
             outbound["studio_advisor"] = grant
 
+    # Studio-hosted Printer Dispatch Relay: avoids macOS NECP blocking bare LaunchAgent Python on LAN sockets
+    if ext["id"] == "bambu-studio" and extensions_advisor.is_loopback_url(str(ext["url"])):
+        outbound["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(ext["id"])
+
     def _format_exc(exc: Exception) -> str:
         msg = str(exc).strip()
         return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
@@ -1452,8 +1457,21 @@ async def reply_extension_job(
         body["message"] = clean_msg
     if clean_dec:
         body["decision"] = clean_dec
+    if extensions_advisor.is_loopback_url(str(ext["url"])):
+        if ext["id"] == "bambu-studio":
+            body["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(ext["id"])
+        elif clean_msg:
+            try:
+                adv_grant = extensions_advisor.mint_advisor_token(
+                    ext_id=ext["id"],
+                    agent_mode="inherit_studio",
+                )
+                if adv_grant is not None:
+                    body["studio_advisor"] = adv_grant
+            except Exception:
+                pass
     try:
-        async with httpx.AsyncClient(timeout=12.0) as client:
+        async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 f"{ext['url']}/jobs/{urllib.parse.quote(clean_job)}/reply",
                 json=body,
@@ -1467,7 +1485,9 @@ async def reply_extension_job(
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extension reply error: {exc}") from exc
+        msg = str(exc).strip()
+        err_desc = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+        raise HTTPException(status_code=502, detail=f"Extension reply error ({err_desc})") from exc
 
     return {
         "ok": True,
@@ -1522,6 +1542,179 @@ async def api_extension_internal_agent_advise(
     tok = request.headers.get(extensions_advisor.ADVISOR_TOKEN_HEADER) or ""
     grant = extensions_advisor.consume_advisor_token(tok)
     return await extensions_advisor.run_extension_advisor_prompt(grant, payload)
+
+
+@router.post("/internal/printer-dispatch")
+async def api_extension_internal_printer_dispatch(
+    request: Request,
+    payload: Dict[str, Any] = Body(...),
+) -> Dict[str, Any]:
+    """Execute LAN printer status probe, slice, and upload inside TCC-authorized Studio."""
+    client_host = (request.client.host if request.client else "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost") or any(
+        h in request.headers for h in _PROXY_HEADERS
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Extension printer-dispatch relay accepts direct loopback requests only.",
+        )
+    tok = request.headers.get(extensions_advisor.PRINTER_TOKEN_HEADER) or ""
+    extensions_advisor.consume_printer_dispatch_token(tok)
+
+    raw_b64 = str(payload.get("model_base64") or "").strip()
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="model_base64 is required.")
+    if len(raw_b64) > 4 * (MAX_STL_EMBED_BYTES // 3 + 2):
+        raise HTTPException(status_code=413, detail="Model exceeds extension payload limit (80 MB).")
+    try:
+        raw_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid base64 model payload.") from exc
+    if len(raw_bytes) > MAX_STL_EMBED_BYTES:
+        raise HTTPException(status_code=413, detail="Model exceeds extension payload limit (80 MB).")
+
+    raw_name = Path(str(payload.get("model_filename") or "part.stl").replace("\\", "/")).name
+    safe_name = "".join(ch for ch in raw_name if ch.isalnum() or ch in ("-", "_", ".")).lstrip(".") or "part.stl"
+    if not safe_name.lower().endswith((".stl", ".3mf")):
+        raise HTTPException(status_code=400, detail="model_filename must end with .stl or .3mf.")
+
+    profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else {}
+    start_print = bool(payload.get("start_print", False))
+
+    from backend import printer_bridge as pb
+
+    conn = pb.get_active_connection_raw()
+    if conn is None:
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": None,
+            "message": "No connected LAN printer configured in Rig & Defaults → Printers. Add your printer, then reply 'approve'.",
+        }
+
+    printer_name = str(conn.get("name") or conn.get("id") or "LAN Printer")
+    planned_material = str(profile.get("material") or "PETG")
+    req_slot = str(profile.get("filament_slot") or "printer_default").strip() or "printer_default"
+    fil_sel = pb.resolve_filament_selection(conn, slot_key=req_slot, material=planned_material)
+
+    if start_print and fil_sel.get("material_mismatch") and not profile.get("ignore_filament_mismatch"):
+        sel_lbl = str(fil_sel.get("label") or fil_sel.get("slot_key") or "selected spool")
+        tray_mat = str(fil_sel.get("material") or "unknown")
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": printer_name,
+            "filament_slot": fil_sel.get("slot_key") or req_slot,
+            "selected_filament": sel_lbl,
+            "ams_slot": fil_sel.get("ams_slot"),
+            "filament_id": fil_sel.get("filament_id") or "",
+            "message": (
+                f"Selected spool '{sel_lbl}' ({tray_mat}) does not match planned material '{planned_material}'. "
+                "Switch slots or reply 'approve' to print anyway."
+            ),
+        }
+
+    if start_print and req_slot == "auto_match" and fil_sel.get("auto_match_missed") and not profile.get("ignore_filament_mismatch"):
+        return {
+            "ok": False,
+            "waiting_input": True,
+            "uploaded": False,
+            "print_started": False,
+            "printer_name": printer_name,
+            "filament_slot": "auto_match",
+            "selected_filament": "",
+            "ams_slot": fil_sel.get("ams_slot"),
+            "filament_id": "",
+            "message": (
+                f"No synced loaded spool matched '{planned_material}' on '{printer_name}'. "
+                "Sync filaments or load a matching spool, or reply 'approve' to use the printer default slot."
+            ),
+        }
+
+    eff_conn = dict(conn)
+    eff_conn["use_ams"] = bool(fil_sel["use_ams"])
+    eff_conn["ams_slot"] = int(fil_sel["ams_slot"])
+    eff_conn["_resolved_filament"] = fil_sel
+    if profile.get("layer_height_mm"):
+        eff_conn["layer_height_mm"] = str(profile["layer_height_mm"])
+    eff_material = planned_material
+    if fil_sel.get("matched") and fil_sel.get("material"):
+        eff_conn["material_override"] = "match_project"
+        eff_material = str(fil_sel["material"])
+    elif profile.get("material"):
+        eff_conn["material_override"] = str(profile["material"]).lower()
+
+    if start_print:
+        status = await pb.probe_printer_status(eff_conn, timeout_s=8.0)
+        if not status.get("connected") or not status.get("printer_idle"):
+            state_lbl = status.get("state") or "offline/busy"
+            err_detail = str(status.get("error") or "").strip()
+            err_suffix = f": {err_detail}" if err_detail else ""
+            return {
+                "ok": False,
+                "waiting_input": True,
+                "uploaded": False,
+                "print_started": False,
+                "printer_name": printer_name,
+                "filament_slot": fil_sel.get("slot_key") or req_slot,
+                "selected_filament": fil_sel.get("label") or "",
+                "ams_slot": fil_sel.get("ams_slot"),
+                "filament_id": fil_sel.get("filament_id") or "",
+                "message": (
+                    f"Printer '{printer_name}' is not verified idle ({state_lbl}{err_suffix}). "
+                    "Clear/ready the printer, then reply 'approve'."
+                ),
+            }
+
+    with tempfile.TemporaryDirectory(prefix="orbitscan_ext_print_") as td:
+        work_dir = Path(td)
+        model_path = work_dir / safe_name
+        model_path.write_bytes(raw_bytes)
+        file_to_send = model_path
+        if not safe_name.lower().endswith(".gcode.3mf"):
+            slice_res = await pb.slice_model_for_printer(
+                model_path,
+                work_dir / "_sliced",
+                eff_conn,
+                session_material=eff_material,
+            )
+            if slice_res.get("sliced") and slice_res.get("output_path"):
+                file_to_send = Path(str(slice_res["output_path"]))
+            elif start_print:
+                reason = str(slice_res.get("fallback_reason") or "Local slicer CLI unavailable.")
+                return {
+                    "ok": False,
+                    "waiting_input": True,
+                    "uploaded": False,
+                    "print_started": False,
+                    "printer_name": printer_name,
+                    "filament_slot": fil_sel.get("slot_key") or req_slot,
+                    "selected_filament": fil_sel.get("label") or "",
+                    "ams_slot": fil_sel.get("ams_slot"),
+                    "filament_id": fil_sel.get("filament_id") or "",
+                    "message": (
+                        f"Cannot auto-print unsliced mesh ({reason}). "
+                        "Slice manually or reply 'approve' to retry."
+                    ),
+                }
+        upload_res = await pb.upload_to_printer(eff_conn, file_to_send, start_print=start_print)
+        return {
+            "ok": True,
+            "waiting_input": False,
+            "uploaded": True,
+            "print_started": bool(upload_res.get("print_started", False)),
+            "printer_name": printer_name,
+            "remote_filename": upload_res.get("remote_filename"),
+            "filament_slot": fil_sel.get("slot_key") or req_slot,
+            "selected_filament": fil_sel.get("label") or "",
+            "ams_slot": fil_sel.get("ams_slot"),
+            "filament_id": fil_sel.get("filament_id") or "",
+            "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
+        }
 
 
 @router.delete("/store/{ext_id}")

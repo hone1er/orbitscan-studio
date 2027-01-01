@@ -38,10 +38,12 @@ import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
+import urllib.parse
 import uuid
 
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
+import httpx
 
 HERE = Path(__file__).resolve().parent
 MANIFEST_PATH = HERE / "manifest.json"
@@ -232,14 +234,64 @@ def _build_filament_slot_options() -> List[Dict[str, str]]:
     return options
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _validate_studio_printer_endpoint(raw_url: str) -> str:
+    parsed = urllib.parse.urlparse(str(raw_url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Studio printer relay URL must use http:// or https://")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("Studio printer relay URL must not contain userinfo")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Studio printer relay URL must not contain query or fragment")
+    host = (parsed.hostname or "").strip().lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError("Studio printer relay URL must point to loopback")
+    if parsed.path != "/api/extensions/internal/printer-dispatch":
+        raise ValueError("Unexpected Studio printer relay path")
+    return str(raw_url).strip()
+
+
 async def _dispatch_to_lan_printer(
     model_path: Path,
     jdir: Path,
     *,
     profile: Dict[str, Any],
     start_print: bool,
+    studio_printer_bridge: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Slice (if needed) and upload/start on the active configured LAN printer via printer_bridge."""
+    """Slice (if needed) and upload/start on the active configured LAN printer via Studio relay or printer_bridge."""
+    if isinstance(studio_printer_bridge, dict) and studio_printer_bridge.get("endpoint") and studio_printer_bridge.get("token"):
+        endpoint = _validate_studio_printer_endpoint(str(studio_printer_bridge["endpoint"]))
+        tok = str(studio_printer_bridge["token"]).strip()
+        payload_relay = {
+            "model_filename": model_path.name,
+            "model_base64": base64.b64encode(model_path.read_bytes()).decode("ascii"),
+            "profile": dict(profile),
+            "start_print": bool(start_print),
+        }
+        async with httpx.AsyncClient(timeout=180.0, verify=False, follow_redirects=False) as client:
+            resp = await client.post(
+                endpoint,
+                headers={"X-OrbitScan-Printer-Token": tok},
+                json=payload_relay,
+            )
+            if resp.status_code >= 400:
+                return {
+                    "ok": False,
+                    "waiting_input": True,
+                    "uploaded": False,
+                    "print_started": False,
+                    "printer_name": None,
+                    "message": f"Studio printer relay failed (HTTP {resp.status_code}): {resp.text[:200]}",
+                }
+            data = resp.json()
+            if isinstance(data, dict):
+                return data
+            raise RuntimeError("Studio printer relay returned invalid JSON")
+
     pb = _load_printer_bridge()
     conn = pb.get_active_connection_raw()
     if conn is None:
@@ -310,6 +362,8 @@ async def _dispatch_to_lan_printer(
         status = await pb.probe_printer_status(eff_conn, timeout_s=8.0)
         if not status.get("connected") or not status.get("printer_idle"):
             state_lbl = status.get("state") or "offline/busy"
+            err_detail = str(status.get("error") or "").strip()
+            err_suffix = f": {err_detail}" if err_detail else ""
             return {
                 "ok": False,
                 "waiting_input": True,
@@ -320,7 +374,10 @@ async def _dispatch_to_lan_printer(
                 "selected_filament": fil_sel.get("label") or "",
                 "ams_slot": fil_sel.get("ams_slot"),
                 "filament_id": fil_sel.get("filament_id") or "",
-                "message": f"Printer '{printer_name}' is not verified idle ({state_lbl}). Clear/ready the printer, then reply 'approve'.",
+                "message": (
+                    f"Printer '{printer_name}' is not verified idle ({state_lbl}{err_suffix}). "
+                    "Clear/ready the printer, then reply 'approve'."
+                ),
             }
 
     file_to_send = model_path
@@ -611,10 +668,19 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     needs_reply = False
     open_questions: List[str] = []
 
+    studio_printer_bridge = (
+        payload.get("studio_printer_bridge")
+        if isinstance(payload.get("studio_printer_bridge"), dict)
+        else None
+    )
+    upstream_approved = (
+        upstream_outputs.get("ready_to_print") is True
+        or profile["readiness_verdict"] == "APPROVED"
+    )
     if staged_model is not None and action == "open_in_slicer":
         launch_info = launch_in_local_slicer(staged_model, profile["slicer_requested"])
     elif staged_model is not None and action in ("upload_only", "upload_and_print"):
-        if action == "upload_and_print" and profile["readiness_verdict"] == "FAIL":
+        if action == "upload_and_print" and profile["readiness_verdict"] == "FAIL" and not upstream_approved:
             job_status = "waiting_input"
             needs_reply = True
             msg = "Auto-print blocked because upstream print readiness verdict is FAIL. Fix the orientation/issues or reply 'approve' to override."
@@ -633,6 +699,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
                     jdir,
                     profile=profile,
                     start_print=(action == "upload_and_print"),
+                    studio_printer_bridge=studio_printer_bridge,
                 )
                 launch_info = {"launched": False, "message": dispatch_info["message"]}
                 if dispatch_info.get("waiting_input"):
@@ -749,6 +816,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "artifacts": artifacts,
         "_action": action,
         "_staged_model_name": staged_model.name if staged_model else None,
+        "_studio_printer_bridge": studio_printer_bridge,
     }
     _JOBS[job_id] = job
     return {
@@ -798,12 +866,18 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
         action = str(job.get("_action") or "upload_and_print")
         profile_copy = dict(job.get("profile") or {})
         profile_copy["ignore_filament_mismatch"] = True
+        relay_bridge = (
+            payload.get("studio_printer_bridge")
+            if isinstance(payload.get("studio_printer_bridge"), dict)
+            else job.get("_studio_printer_bridge")
+        )
         try:
             dispatch_info = await _dispatch_to_lan_printer(
                 model_path,
                 jdir,
                 profile=profile_copy,
                 start_print=(action == "upload_and_print"),
+                studio_printer_bridge=relay_bridge,
             )
             job["dispatch"] = dispatch_info
             job["outputs"]["uploaded"] = bool(dispatch_info.get("uploaded", False))

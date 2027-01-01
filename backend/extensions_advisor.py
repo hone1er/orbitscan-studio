@@ -36,6 +36,11 @@ ADVISOR_TOKEN_TTL_S = 180.0
 ADVISOR_TOKEN_MAX_CALLS = 3
 MAX_ACTIVE_ADVISOR_TOKENS = 128
 
+PRINTER_TOKEN_HEADER = "X-OrbitScan-Printer-Token"
+PRINTER_TOKEN_TTL_S = 600.0
+PRINTER_TOKEN_MAX_CALLS = 4
+MAX_ACTIVE_PRINTER_TOKENS = 64
+
 MAX_PROMPT_CHARS = 24_000
 MAX_SYSTEM_PROMPT_CHARS = 16_000
 MAX_ADVISOR_IMAGES = 4
@@ -53,6 +58,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _TOKENS_LOCK = threading.Lock()
 _ADVISOR_TOKENS: Dict[str, Dict[str, Any]] = {}
+_PRINTER_TOKENS: Dict[str, Dict[str, Any]] = {}
 
 
 def is_loopback_url(raw_url: str) -> bool:
@@ -285,6 +291,76 @@ def consume_advisor_token(raw_token: str) -> Dict[str, Any]:
         cap = int(rec.get("max_calls") or ADVISOR_TOKEN_MAX_CALLS)
         if used >= cap:
             raise HTTPException(status_code=429, detail="Extension advisor token call quota exhausted.")
+        rec["calls_used"] = used + 1
+        return dict(rec)
+
+
+def _prune_expired_printer_tokens_locked(now_m: float) -> None:
+    expired = [tok for tok, rec in _PRINTER_TOKENS.items() if float(rec.get("expires_at") or 0.0) <= now_m]
+    for tok in expired:
+        _PRINTER_TOKENS.pop(tok, None)
+
+
+def _find_printer_token_locked(raw_token: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    candidate = str(raw_token or "").strip()
+    if not candidate:
+        return None
+    matched_key: Optional[str] = None
+    for stored_tok in list(_PRINTER_TOKENS.keys()):
+        if hmac.compare_digest(stored_tok, candidate):
+            matched_key = stored_tok
+    if matched_key is None:
+        return None
+    return matched_key, _PRINTER_TOKENS[matched_key]
+
+
+def mint_printer_dispatch_token(ext_id: str) -> Dict[str, Any]:
+    """Mint a short-lived, call-capped loopback printer-dispatch relay token."""
+    origin = _resolve_studio_loopback_origin()
+    tok = secrets.token_urlsafe(32)
+    now_m = time.monotonic()
+    with _TOKENS_LOCK:
+        _prune_expired_printer_tokens_locked(now_m)
+        while len(_PRINTER_TOKENS) >= MAX_ACTIVE_PRINTER_TOKENS:
+            oldest_key = min(
+                _PRINTER_TOKENS,
+                key=lambda k: float(_PRINTER_TOKENS[k].get("expires_at") or 0.0),
+            )
+            _PRINTER_TOKENS.pop(oldest_key, None)
+        _PRINTER_TOKENS[tok] = {
+            "ext_id": str(ext_id or "").strip().lower(),
+            "expires_at": now_m + PRINTER_TOKEN_TTL_S,
+            "calls_used": 0,
+            "max_calls": PRINTER_TOKEN_MAX_CALLS,
+        }
+    return {
+        "endpoint": f"{origin}/api/extensions/internal/printer-dispatch",
+        "token": tok,
+        "expires_in_s": int(PRINTER_TOKEN_TTL_S),
+    }
+
+
+def peek_printer_dispatch_token(raw_token: str) -> bool:
+    """Return True if `raw_token` matches an active, unexpired printer-dispatch grant."""
+    now_m = time.monotonic()
+    with _TOKENS_LOCK:
+        _prune_expired_printer_tokens_locked(now_m)
+        return _find_printer_token_locked(raw_token) is not None
+
+
+def consume_printer_dispatch_token(raw_token: str) -> Dict[str, Any]:
+    """Validate and consume one call from a scoped extension printer-dispatch token."""
+    now_m = time.monotonic()
+    with _TOKENS_LOCK:
+        _prune_expired_printer_tokens_locked(now_m)
+        found = _find_printer_token_locked(raw_token)
+        if found is None:
+            raise HTTPException(status_code=401, detail="Invalid or expired extension printer-dispatch token.")
+        _, rec = found
+        used = int(rec.get("calls_used") or 0)
+        cap = int(rec.get("max_calls") or PRINTER_TOKEN_MAX_CALLS)
+        if used >= cap:
+            raise HTTPException(status_code=429, detail="Extension printer-dispatch token call quota exhausted.")
         rec["calls_used"] = used + 1
         return dict(rec)
 
