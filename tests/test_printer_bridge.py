@@ -591,7 +591,19 @@ def test_slice_model_preserves_preconfigured_print_prep_3mf(tmp_path: Path, monk
     pre_3mf = tmp_path / "oriented_part.3mf"
     with zipfile.ZipFile(pre_3mf, "w") as zf:
         zf.writestr("3D/3dmodel.model", "<model/>")
-        zf.writestr("Metadata/project_settings.config", json.dumps({"nozzle_diameter": ["0.6"], "wall_loops": "5"}))
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({
+                "nozzle_diameter": ["0.6", "0.6"],
+                "wall_loops": "5",
+                "gcode_flavor": "marlin",
+                "machine_start_gcode": ";===== machine: H2C =====\nG28\n",
+                "extruder_max_nozzle_count": ["1", "6"],
+                "extruder_nozzle_count": ["1", "6"],
+                "extruder_nozzle_slot": ["0", "1", "2", "3", "4", "5", "6"],
+                "extruder_nozzle_diameter": ["0.6"] * 7,
+            }),
+        )
         zf.writestr("Metadata/orbitscan_print_prep.json", json.dumps({"readiness_verdict": "PASS"}))
 
     res = asyncio.run(
@@ -602,6 +614,209 @@ def test_slice_model_preserves_preconfigured_print_prep_3mf(tmp_path: Path, monk
         )
     )
     argv = res.get("argv_preview") or []
+    assert "--allow-mix-temp" in argv
     assert "--load-settings" not in argv
     assert "--load-filaments" not in argv
     assert "--slice" in argv and str(pre_3mf) in argv
+
+
+def test_flatten_bbl_profile_include_and_seed_multi_extruder_nozzles(tmp_path: Path) -> None:
+    mach_dir = tmp_path / "machine"
+    mach_dir.mkdir()
+    (mach_dir / "common.json").write_text(json.dumps({"name": "common", "gcode_flavor": "marlin"}), encoding="utf-8")
+    (mach_dir / "start.json").write_text(
+        json.dumps({"name": "start", "machine_start_gcode": ";===== machine: H2C =====\nG28\n"}),
+        encoding="utf-8",
+    )
+    (mach_dir / "end.json").write_text(json.dumps({"name": "end", "machine_end_gcode": "M400\n"}), encoding="utf-8")
+    leaf = mach_dir / "h2c.json"
+    leaf.write_text(
+        json.dumps({
+            "name": "Bambu Lab H2C 0.4 nozzle",
+            "inherits": "common",
+            "include": ["start", "end"],
+            "extruder_max_nozzle_count": ["1", "6"],
+            "nozzle_diameter": ["0.4", "0.4"],
+            "default_nozzle_volume_type": ["Standard", "Standard"],
+        }),
+        encoding="utf-8",
+    )
+    printer_bridge._index_bbl_dir_profiles.cache_clear()
+    flat = printer_bridge._flatten_bbl_profile(leaf, mach_dir)
+    assert "inherits" not in flat and "include" not in flat
+    assert flat["gcode_flavor"] == "marlin"
+    assert "machine: H2C" in flat["machine_start_gcode"]
+    assert flat["machine_end_gcode"] == "M400\n"
+
+    printer_bridge._seed_multi_extruder_nozzles(flat)
+    assert flat["extruder_nozzle_count"] == ["1", "6"]
+    assert flat["extruder_nozzle_slot"] == ["0", "1", "2", "3", "4", "5", "6"]
+    assert flat["extruder_nozzle_diameter"] == ["0.4"] * 7
+    assert flat["extruder_nozzle_stats"] == ["Standard#1", "Standard#6"]
+
+    h2d = {"extruder_max_nozzle_count": ["1", "1"], "nozzle_diameter": ["0.4", "0.4"]}
+    printer_bridge._seed_multi_extruder_nozzles(h2d)
+    assert h2d["extruder_nozzle_count"] == ["1", "1"]
+    assert h2d["extruder_nozzle_slot"] == ["0", "1"]
+
+    x1c = {"extruder_max_nozzle_count": ["1"], "nozzle_diameter": ["0.4"]}
+    printer_bridge._seed_multi_extruder_nozzles(x1c)
+    assert "extruder_nozzle_count" not in x1c
+
+
+def test_resolve_slicer_profiles_prefers_h2c_for_h2c_printer_name(tmp_path: Path) -> None:
+    app_bin = tmp_path / "BambuStudio.app" / "Contents" / "MacOS" / "BambuStudio"
+    bbl = tmp_path / "BambuStudio.app" / "Contents" / "Resources" / "profiles" / "BBL"
+    (bbl / "machine").mkdir(parents=True)
+    (bbl / "process").mkdir(parents=True)
+    (bbl / "filament").mkdir(parents=True)
+    for name in ("Bambu Lab H2D 0.4 nozzle.json", "Bambu Lab H2C 0.4 nozzle.json", "Bambu Lab H2C 0.6 nozzle.json"):
+        (bbl / "machine" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
+    for name in ("0.20mm Standard @BBL H2D.json", "0.20mm Standard @BBL H2C.json"):
+        (bbl / "process" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
+    for name in ("Generic PETG @BBL H2D.json", "Generic PETG @BBL H2C.json"):
+        (bbl / "filament" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
+
+    slicer_info = {"path": str(app_bin)}
+    prof = printer_bridge.resolve_slicer_profiles(
+        slicer_info,
+        profile_id="bambu_h2d_h2c",
+        material="PETG",
+        layer_height_mm="0.20",
+        printer_name="H2C",
+    )
+    assert prof is not None
+    assert prof["machine"].endswith("Bambu Lab H2C 0.4 nozzle.json")
+    assert prof["process"].endswith("0.20mm Standard @BBL H2C.json")
+    assert prof["filament"].endswith("Generic PETG @BBL H2C.json")
+
+    prof_06 = printer_bridge.resolve_slicer_profiles(
+        slicer_info,
+        profile_id="bambu_h2d_h2c",
+        material="PETG",
+        layer_height_mm="0.20",
+        printer_name="H2C",
+        nozzle_mm="0.6",
+    )
+    assert prof_06 is not None and prof_06["machine"].endswith("Bambu Lab H2C 0.6 nozzle.json")
+
+
+def test_slice_model_repairs_broken_and_trimesh_fallback_print_prep_3mfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    app_bin = tmp_path / "BambuStudio.app" / "Contents" / "MacOS" / "BambuStudio"
+    bbl = tmp_path / "BambuStudio.app" / "Contents" / "Resources" / "profiles" / "BBL"
+    (bbl / "machine").mkdir(parents=True)
+    (bbl / "process").mkdir(parents=True)
+    (bbl / "filament").mkdir(parents=True)
+    (bbl / "machine" / "start_h2c.json").write_text(
+        json.dumps({"name": "start_h2c", "machine_start_gcode": ";===== machine: H2C =====\nG28\n"}),
+        encoding="utf-8",
+    )
+    (bbl / "machine" / "Bambu Lab H2C 0.4 nozzle.json").write_text(
+        json.dumps({
+            "name": "Bambu Lab H2C 0.4 nozzle",
+            "gcode_flavor": "marlin",
+            "include": ["start_h2c"],
+            "extruder_max_nozzle_count": ["1", "6"],
+            "nozzle_diameter": ["0.4", "0.4"],
+            "default_nozzle_volume_type": ["Standard", "Standard"],
+        }),
+        encoding="utf-8",
+    )
+    (bbl / "process" / "0.20mm Standard @BBL H2C.json").write_text(
+        json.dumps({"name": "0.20mm Standard @BBL H2C", "outer_wall_speed": ["200", "200"], "default_acceleration": ["10000", "10000"]}),
+        encoding="utf-8",
+    )
+    (bbl / "filament" / "Generic PETG @BBL H2C.json").write_text(
+        json.dumps({"name": "Generic PETG @BBL H2C"}),
+        encoding="utf-8",
+    )
+
+    printer_bridge._index_bbl_dir_profiles.cache_clear()
+    monkeypatch.delenv("ORBITSCAN_SKIP_SLICER_LAUNCH", raising=False)
+    monkeypatch.setattr(
+        printer_bridge,
+        "_pick_slicer_cli",
+        lambda slicer_id, proto: {"id": "bambu_studio", "name": "Bambu Studio", "family": "bambu", "path": str(app_bin)},
+    )
+    monkeypatch.setattr(printer_bridge, "_ensure_bambu_headless_prefs_macos", lambda: None)
+
+    captured: list[dict] = []
+
+    class _FakeProc:
+        returncode = 1
+
+        def __init__(self, argv: list[str]):
+            ls_val = argv[argv.index("--load-settings") + 1]
+            mp, pp = ls_val.split(";", 1)
+            fp = argv[argv.index("--load-filaments") + 1]
+            captured.append({
+                "argv": argv,
+                "mach": json.loads(Path(mp).read_text(encoding="utf-8")),
+                "proc": json.loads(Path(pp).read_text(encoding="utf-8")),
+                "fil": json.loads(Path(fp).read_text(encoding="utf-8")),
+            })
+
+        async def communicate(self):
+            return b"", b"2026-12-31 ApplePersistenceIgnoreState: noise\n"
+
+    async def _fake_create_proc(argv, stdout=None, stderr=None):
+        del stdout, stderr
+        return _FakeProc(list(argv))
+
+    monkeypatch.setattr(printer_bridge.process_launcher, "create_async_proc", _fake_create_proc)
+
+    # Case 1: Old broken H2C .3mf (extruder_nozzle_count=["1"], missing start gcode)
+    broken_3mf = tmp_path / "broken_h2c.3mf"
+    with zipfile.ZipFile(broken_3mf, "w") as zf:
+        zf.writestr("3D/3dmodel.model", "<model/>")
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({
+                "printer_model": "Bambu Lab H2C",
+                "gcode_flavor": "marlin",
+                "extruder_max_nozzle_count": ["1", "6"],
+                "extruder_nozzle_count": ["1"],
+                "extruder_nozzle_slot": [],
+                "extruder_nozzle_diameter": ["0.4"],
+                "wall_loops": "5",
+                "support_style": "tree_slim",
+                "brim_width": "6",
+                "filament_colour": ["#161616"],
+            }),
+        )
+        zf.writestr("Metadata/orbitscan_print_prep.json", json.dumps({"recommended_settings": {"nozzle_mm": 0.4, "layer_height_mm": "0.20"}}))
+
+    # Case 2: Trimesh-fallback .3mf (minimal project_settings.config, no gcode_flavor)
+    tri_3mf = tmp_path / "tri_fallback.3mf"
+    with zipfile.ZipFile(tri_3mf, "w") as zf:
+        zf.writestr("3D/3dmodel.model", "<model/>")
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({"printer_model": "Bambu Lab H2C", "wall_loops": "5", "brim_width": "6", "support_style": "tree_slim"}),
+        )
+        zf.writestr("Metadata/orbitscan_print_prep.json", json.dumps({"recommended_settings": {"walls": 5, "brim_mm": 6, "support_type": "tree_slim", "outer_wall_speed_mm_s": 80}}))
+
+    conn = {"name": "H2C", "slicer_id": "auto", "protocol": "bambu_lan", "profile_id": "bambu_h2d_h2c"}
+    r1 = asyncio.run(printer_bridge.slice_model_for_printer(broken_3mf, tmp_path / "out1", conn, session_material="PETG"))
+    r2 = asyncio.run(printer_bridge.slice_model_for_printer(tri_3mf, tmp_path / "out2", conn, session_material="PETG"))
+    assert r1["sliced"] is False and r2["sliced"] is False
+    assert len(captured) == 2
+    for idx, cap in enumerate(captured):
+        assert "--allow-mix-temp" in cap["argv"]
+        assert "--load-settings" in cap["argv"]
+        assert "--load-filaments" in cap["argv"]
+        assert "machine: H2C" in cap["mach"]["machine_start_gcode"]
+        assert cap["mach"]["extruder_nozzle_count"] == ["1", "6"]
+        assert len(cap["mach"]["extruder_nozzle_slot"]) == 7
+        assert cap["mach"]["curr_bed_type"] == "Textured PEI Plate"
+        assert cap["proc"]["wall_loops"] == "5"
+        assert cap["proc"]["support_style"] == "tree_slim"
+        assert cap["proc"]["brim_width"] == "6"
+        if idx == 0:
+            assert cap["fil"]["default_filament_colour"] == ["#161616"]
+        else:
+            assert cap["proc"]["outer_wall_speed"] == ["80", "80"]

@@ -36,6 +36,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
@@ -1130,6 +1131,129 @@ def _find_bbl_filament_for_bases(fil_dir: Path, base_names: Tuple[str, ...], tag
     return None
 
 
+_HEX_RGB_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_INFILL_PATTERN_TO_BBL = {
+    "gyroid": "gyroid",
+    "cubic": "cubic",
+    "adaptive_cubic": "adaptivecubic",
+    "rectilinear": "zig-zag",
+}
+_SUPPORT_STYLE_MAP = {
+    "none": ("tree(auto)", "default", "0"),
+    "tree_slim": ("tree(auto)", "tree_slim", "1"),
+    "tree_auto": ("tree(auto)", "default", "1"),
+    "tree_strong": ("tree(auto)", "tree_strong", "1"),
+    "normal_snug": ("normal(auto)", "snug", "1"),
+}
+_PRINT_PREP_PROCESS_KEYS = (
+    "layer_height",
+    "wall_loops",
+    "sparse_infill_density",
+    "sparse_infill_pattern",
+    "enable_support",
+    "support_type",
+    "support_style",
+    "support_threshold_angle",
+    "support_on_build_plate_only",
+    "support_top_z_distance",
+    "support_interface_top_layers",
+    "brim_type",
+    "brim_width",
+    "elefant_foot_compensation",
+    "outer_wall_speed",
+    "default_acceleration",
+    "detect_thin_wall",
+)
+
+
+def _normalize_nozzle_str(nozzle_mm: Any) -> str:
+    try:
+        val = float(nozzle_mm)
+    except (TypeError, ValueError):
+        val = 0.4
+    if val <= 0.25:
+        return "0.2"
+    if val >= 0.75:
+        return "0.8"
+    if val >= 0.55:
+        return "0.6"
+    return "0.4"
+
+
+@functools.lru_cache(maxsize=12)
+def _index_bbl_dir_profiles(search_dir_str: str) -> Dict[str, Dict[str, Any]]:
+    search_dir = Path(search_dir_str)
+    by_name: Dict[str, Dict[str, Any]] = {}
+    if not search_dir.is_dir():
+        return by_name
+    for p in sorted(search_dir.rglob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("name"):
+            by_name[str(data["name"])] = data
+    return by_name
+
+
+def _flatten_bbl_profile(leaf_path: Path, search_dir: Path) -> Dict[str, Any]:
+    """Flatten a Bambu/Orca profile recursively across both `inherits` and `include`."""
+    by_name = _index_bbl_dir_profiles(str(search_dir))
+
+    def _resolve(obj: Dict[str, Any], seen: set[str]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        parents: List[str] = []
+        inh = obj.get("inherits")
+        if isinstance(inh, str) and inh:
+            parents.append(inh)
+        inc = obj.get("include")
+        if isinstance(inc, list):
+            parents.extend(str(x) for x in inc if x)
+        elif isinstance(inc, str) and inc:
+            parents.append(inc)
+        for pname in parents:
+            if pname in seen or pname not in by_name:
+                continue
+            out.update(_resolve(by_name[pname], seen | {pname}))
+        out.update({k: v for k, v in obj.items() if k not in ("inherits", "include")})
+        return out
+
+    cur = json.loads(leaf_path.read_text(encoding="utf-8"))
+    if not isinstance(cur, dict):
+        return {}
+    return _resolve(cur, {str(cur.get("name") or "")})
+
+
+def _seed_multi_extruder_nozzles(mach_flat: Dict[str, Any]) -> None:
+    """Populate multi-extruder nozzle arrays so Bambu Studio CLI accepts H2C/H2D `.3mf` slicing."""
+    raw_max = mach_flat.get("extruder_max_nozzle_count")
+    raw_dia = mach_flat.get("nozzle_diameter")
+    if isinstance(raw_max, list) and len(raw_max) > 1:
+        counts = [max(1, int(x)) for x in raw_max]
+    elif isinstance(raw_dia, list) and len(raw_dia) > 1:
+        counts = [1] * len(raw_dia)
+    else:
+        return
+    dias = raw_dia if isinstance(raw_dia, list) and raw_dia else ["0.4"] * len(counts)
+    raw_vols = mach_flat.get("default_nozzle_volume_type")
+    vols = raw_vols if isinstance(raw_vols, list) and raw_vols else ["Standard"] * len(counts)
+    exp_dias: List[str] = []
+    exp_vols: List[str] = []
+    stats: List[str] = []
+    for idx, cnt in enumerate(counts):
+        d = str(dias[idx] if idx < len(dias) else dias[-1])
+        v = str(vols[idx] if idx < len(vols) else vols[-1])
+        exp_dias.extend([d] * cnt)
+        exp_vols.extend([v] * cnt)
+        stats.append(f"{v}#{cnt}")
+    mach_flat["extruder_nozzle_count"] = [str(c) for c in counts]
+    mach_flat["extruder_nozzle_diameter"] = exp_dias
+    mach_flat["extruder_nozzle_volume_type"] = exp_vols
+    mach_flat["extruder_nozzle_slot"] = [str(k) for k in range(sum(counts))]
+    mach_flat["extruder_nozzle_stats"] = stats
+    mach_flat["extruder_nozzle_stats_new"] = list(stats)
+
+
 def resolve_slicer_profiles(
     slicer_info: Dict[str, Any],
     *,
@@ -1138,6 +1262,8 @@ def resolve_slicer_profiles(
     layer_height_mm: str,
     filament_id: Optional[str] = None,
     filament_name: Optional[str] = None,
+    printer_name: Optional[str] = None,
+    nozzle_mm: Optional[Any] = None,
 ) -> Optional[Dict[str, str]]:
     """Locate built-in Bambu/Orca system JSON profiles for headless CLI slicing."""
     bin_path = str(slicer_info.get("path") or "")
@@ -1148,8 +1274,19 @@ def resolve_slicer_profiles(
     if not bbl_root.is_dir():
         return None
 
+    nozzle_s = _normalize_nozzle_str(nozzle_mm) if nozzle_mm is not None else "0.4"
     tags = _PROFILE_TO_BBL_TAG.get(profile_id, ())
-    machine_names = _PROFILE_TO_BBL_MACHINE.get(profile_id, ())
+    base_machines = _PROFILE_TO_BBL_MACHINE.get(profile_id, ())
+    pname_low = str(printer_name or "").lower()
+    if profile_id == "bambu_h2d_h2c" and "h2c" in pname_low and "h2d" not in pname_low:
+        tags = ("H2C", "H2D")
+        base_machines = ("Bambu Lab H2C 0.4 nozzle.json", "Bambu Lab H2D 0.4 nozzle.json")
+
+    machine_names: List[str] = []
+    if nozzle_s != "0.4":
+        machine_names.extend(m.replace("0.4 nozzle", f"{nozzle_s} nozzle") for m in base_machines)
+    machine_names.extend(base_machines)
+
     machine_file: Optional[Path] = None
     mach_dir = bbl_root / "machine"
     if mach_dir.is_dir():
@@ -1159,6 +1296,14 @@ def resolve_slicer_profiles(
                 machine_file = cand
                 break
         if machine_file is None and tags:
+            for tag in tags:
+                for p in sorted(mach_dir.glob("*.json")):
+                    if tag in p.name and f"{nozzle_s} nozzle" in p.name and "template" not in p.name.lower():
+                        machine_file = p
+                        break
+                if machine_file is not None:
+                    break
+        if machine_file is None and tags and nozzle_s != "0.4":
             for p in sorted(mach_dir.glob("*.json")):
                 if any(t in p.name for t in tags) and "0.4 nozzle" in p.name and "template" not in p.name.lower():
                     machine_file = p
@@ -1169,7 +1314,19 @@ def resolve_slicer_profiles(
     if proc_dir.is_dir() and tags:
         lh = str(layer_height_mm or "0.20")
         for tag in tags:
-            for pat in (f"{lh}mm Standard @BBL {tag}.json", f"{lh}mm Strength @BBL {tag}.json", f"*{lh}mm*{tag}*.json"):
+            pats: List[str] = []
+            if nozzle_s != "0.4":
+                pats.extend([
+                    f"{lh}mm Standard @BBL {tag} {nozzle_s} nozzle.json",
+                    f"{lh}mm Strength @BBL {tag} {nozzle_s} nozzle.json",
+                    f"*{lh}mm*{tag}*{nozzle_s} nozzle*.json",
+                ])
+            pats.extend([
+                f"{lh}mm Standard @BBL {tag}.json",
+                f"{lh}mm Strength @BBL {tag}.json",
+                f"*{lh}mm*{tag}*.json",
+            ])
+            for pat in pats:
                 matches = sorted(proc_dir.glob(pat))
                 if matches:
                     process_file = matches[0]
@@ -1239,16 +1396,126 @@ def resolve_slicer_profiles(
     }
 
 
-def _is_preconfigured_print_prep_3mf(path: Path) -> bool:
-    """Return True when a `.3mf` already embeds Print Prep's Bambu/Orca `project_settings.config`."""
+def _inspect_print_prep_3mf(path: Path) -> Tuple[bool, bool, Dict[str, Any], Dict[str, Any]]:
+    """Inspect a Print Prep `.3mf` and check whether Bambu Studio can slice it natively without `--load-settings`."""
     if path.suffix.lower() != ".3mf" or not path.is_file() or path.is_symlink():
-        return False
+        return False, False, {}, {}
     try:
         with zipfile.ZipFile(path, "r") as zf:
             names = set(zf.namelist())
-            return "Metadata/project_settings.config" in names and "Metadata/orbitscan_print_prep.json" in names
+            if "Metadata/project_settings.config" not in names or "Metadata/orbitscan_print_prep.json" not in names:
+                return False, False, {}, {}
+            try:
+                ps = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+            except Exception:
+                ps = {}
+            try:
+                pp_meta = json.loads(zf.read("Metadata/orbitscan_print_prep.json").decode("utf-8"))
+            except Exception:
+                pp_meta = {}
     except (zipfile.BadZipFile, OSError):
-        return False
+        return False, False, {}, {}
+    if not isinstance(ps, dict):
+        ps = {}
+    if not isinstance(pp_meta, dict):
+        pp_meta = {}
+
+    has_machine = bool(str(ps.get("gcode_flavor") or "").strip()) and bool(str(ps.get("machine_start_gcode") or "").strip())
+    nozzles_ok = True
+    raw_max = ps.get("extruder_max_nozzle_count")
+    if isinstance(raw_max, list) and len(raw_max) > 1:
+        try:
+            counts = [max(1, int(x)) for x in raw_max]
+        except (TypeError, ValueError):
+            nozzles_ok = False
+        else:
+            enc = ps.get("extruder_nozzle_count") or []
+            ens = ps.get("extruder_nozzle_slot") or []
+            end = ps.get("extruder_nozzle_diameter") or []
+            nozzles_ok = (
+                isinstance(enc, list)
+                and len(enc) == len(counts)
+                and isinstance(ens, list)
+                and len(ens) == sum(counts)
+                and isinstance(end, list)
+                and len(end) == sum(counts)
+            )
+    return True, bool(has_machine and nozzles_ok), ps, pp_meta
+
+
+def _is_preconfigured_print_prep_3mf(path: Path) -> bool:
+    """Return True when a `.3mf` is a natively sliceable Print Prep `.3mf` with complete machine & nozzle metadata."""
+    return _inspect_print_prep_3mf(path)[1]
+
+
+def _scale_list_setting(existing: Any, value: Any) -> Any:
+    if isinstance(existing, list) and len(existing) > 0:
+        scalar = value[0] if isinstance(value, list) and value else value
+        return [str(scalar)] * len(existing)
+    if isinstance(value, list) and len(value) > 0:
+        return str(value[0])
+    return str(value)
+
+
+def _extract_print_prep_process_overrides(
+    proc_flat: Dict[str, Any],
+    ps: Dict[str, Any],
+    pp_meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Extract Print Prep process overrides from embedded `project_settings.config` or `recommended_settings`."""
+    overrides: Dict[str, Any] = {}
+    rec = pp_meta.get("recommended_settings") if isinstance(pp_meta.get("recommended_settings"), dict) else {}
+    if rec:
+        sup_key = str(rec.get("support_type") or "tree_slim").strip().lower()
+        sup_type, sup_style, sup_enable = _SUPPORT_STYLE_MAP.get(sup_key, ("tree(auto)", "tree_slim", "1"))
+        brim_mm = int(rec.get("brim_mm") or 0)
+        infill_pat = _INFILL_PATTERN_TO_BBL.get(str(rec.get("infill_pattern") or "gyroid"), "gyroid")
+        outer_speed = str(int(rec.get("outer_wall_speed_mm_s") or 80))
+        accel_cap = str(int(rec.get("tall_part_accel_cap_mm_s2") or 3500))
+        overrides.update({
+            "layer_height": str(rec.get("layer_height_mm") or "0.20"),
+            "wall_loops": str(int(rec.get("walls") or 4)),
+            "sparse_infill_density": f"{int(rec.get('infill_pct') or 20)}%",
+            "sparse_infill_pattern": infill_pat,
+            "enable_support": sup_enable,
+            "support_type": sup_type,
+            "support_style": sup_style,
+            "support_threshold_angle": str(int(rec.get("support_threshold_deg") or 30)),
+            "support_on_build_plate_only": "1" if rec.get("support_on_build_plate_only", True) else "0",
+            "support_top_z_distance": f"{float(rec.get('support_top_z_mm') or 0.24):.2f}",
+            "support_interface_top_layers": str(
+                int(rec.get("support_interface_layers") if rec.get("support_interface_layers") is not None else 2)
+            ),
+            "brim_type": "outer_only" if brim_mm > 0 else "no_brim",
+            "brim_width": str(brim_mm),
+            "elefant_foot_compensation": f"{float(rec.get('elephant_foot_comp_mm') if rec.get('elephant_foot_comp_mm') is not None else 0.15):.2f}",
+            "outer_wall_speed": _scale_list_setting(proc_flat.get("outer_wall_speed"), outer_speed),
+            "default_acceleration": _scale_list_setting(proc_flat.get("default_acceleration"), accel_cap),
+            "detect_thin_wall": "1" if rec.get("detect_thin_wall", True) else "0",
+        })
+    for key in _PRINT_PREP_PROCESS_KEYS:
+        if key not in ps or ps[key] is None:
+            continue
+        if key in ("outer_wall_speed", "default_acceleration"):
+            overrides[key] = _scale_list_setting(proc_flat.get(key), ps[key])
+        else:
+            overrides[key] = ps[key]
+    return overrides
+
+
+def _extract_3mf_mesh_to_stl(src_3mf: Path, dst_stl: Path) -> Path:
+    """Extract clean mesh geometry from a `.3mf` into an STL so partial metadata cannot crash Bambu Studio CLI."""
+    try:
+        import trimesh
+
+        mesh = trimesh.load(str(src_3mf), force="mesh")
+        if hasattr(mesh, "export") and len(getattr(mesh, "faces", ())) > 0:
+            mesh.export(str(dst_stl))
+            if dst_stl.is_file() and dst_stl.stat().st_size > 0:
+                return dst_stl
+    except Exception:
+        pass
+    return src_3mf
 
 
 def validate_sliced_artifact(path: Path) -> Tuple[bool, str]:
@@ -1324,110 +1591,186 @@ async def slice_model_for_printer(
 
     filament_preset_name: Optional[str] = None
     filament_match_source: Optional[str] = None
-    if slicer_info["family"] == "bambu":
-        out_path = out_dir / f"{stem}.gcode.3mf"
-        if _is_preconfigured_print_prep_3mf(model_path):
-            # Preserve all Print Prep embedded nozzle, filament, support, wall, infill, and brim settings.
-            filament_preset_name = "embedded_print_prep_3mf"
-            filament_match_source = "embedded_print_prep_3mf"
-            argv = [
-                str(slicer_info["path"]),
-                "--ensure-on-bed",
-                "--slice", "0",
-                "--export-3mf", str(out_path),
-                str(model_path),
-            ]
-        else:
-            resolved = conn.get("_resolved_filament") if isinstance(conn.get("_resolved_filament"), dict) else None
-            if resolved is None:
-                resolved = resolve_filament_selection(conn, material=eff_material)
-            prof_material = eff_material
-            prof_fid: Optional[str] = None
-            prof_fname: Optional[str] = None
-            if resolved.get("matched") and str(conn.get("material_override") or "match_project") == "match_project":
-                if resolved.get("material"):
-                    prof_material = str(resolved["material"])
-                prof_fid = str(resolved.get("filament_id") or "") or None
-                prof_fname = str(resolved.get("filament_name") or "") or None
-            profiles = resolve_slicer_profiles(
-                slicer_info,
-                profile_id=str(conn.get("profile_id") or "bambu_h2d_h2c"),
-                material=prof_material,
-                layer_height_mm=str(conn.get("layer_height_mm") or "0.20"),
-                filament_id=prof_fid,
-                filament_name=prof_fname,
-            )
-            if profiles is None:
-                return {
-                    "sliced": False,
-                    "slicer_used": slicer_info["name"],
-                    "output_path": None,
-                    "fallback_reason": (
-                        f"No matching built-in system preset found in {slicer_info['name']} "
-                        f"for {conn.get('profile_id')} / {prof_material} / {conn.get('layer_height_mm')}mm."
-                    ),
-                }
-            filament_preset_name = Path(profiles["filament"]).name
-            filament_match_source = str(profiles.get("filament_match_source") or "generic_material")
-            argv = [
-                str(slicer_info["path"]),
-                "--arrange", "1",
-                "--ensure-on-bed",
-                "--load-settings", f"{profiles['machine']};{profiles['process']}",
-                "--load-filaments", profiles["filament"],
-                "--slice", "0",
-                "--export-3mf", str(out_path),
-                str(model_path),
-            ]
-    else:
-        out_path = out_dir / f"{stem}.gcode"
-        argv = [
-            str(slicer_info["path"]),
-            "--export-gcode",
-            "--output", str(out_path),
-            str(model_path),
-        ]
-
-    if os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") == "1":
-        return {
-            "sliced": False,
-            "slicer_used": slicer_info["name"],
-            "output_path": None,
-            "fallback_reason": "Slicer CLI launch skipped (ORBITSCAN_SKIP_SLICER_LAUNCH=1).",
-            "argv_preview": argv,
-        }
-
-    try:
+    with tempfile.TemporaryDirectory(prefix="orbitscan_slice_cfg_", dir=str(out_dir)) as cfg_td:
+        cfg_dir = Path(cfg_td)
         if slicer_info["family"] == "bambu":
-            await asyncio.to_thread(_ensure_bambu_headless_prefs_macos)
-        proc = await process_launcher.create_async_proc(
-            argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
-        if proc.returncode != 0:
-            err_txt = stderr.decode("utf-8", errors="replace").strip()[:300]
+            out_path = out_dir / f"{stem}.gcode.3mf"
+            is_print_prep, is_sliceable_native, pp_ps, pp_meta = _inspect_print_prep_3mf(model_path)
+            if is_sliceable_native:
+                # Preserve all Print Prep embedded nozzle, filament, support, wall, infill, and brim settings.
+                filament_preset_name = "embedded_print_prep_3mf"
+                filament_match_source = "embedded_print_prep_3mf"
+                argv = [
+                    str(slicer_info["path"]),
+                    "--allow-mix-temp",
+                    "--ensure-on-bed",
+                    "--slice", "0",
+                    "--export-3mf", str(out_path),
+                    str(model_path),
+                ]
+            else:
+                resolved = conn.get("_resolved_filament") if isinstance(conn.get("_resolved_filament"), dict) else None
+                if resolved is None:
+                    resolved = resolve_filament_selection(conn, material=eff_material)
+                prof_material = eff_material
+                prof_fid: Optional[str] = None
+                prof_fname: Optional[str] = None
+                if resolved.get("matched") and str(conn.get("material_override") or "match_project") == "match_project":
+                    if resolved.get("material"):
+                        prof_material = str(resolved["material"])
+                    prof_fid = str(resolved.get("filament_id") or "") or None
+                    prof_fname = str(resolved.get("filament_name") or "") or None
+                rec = pp_meta.get("recommended_settings") if isinstance(pp_meta.get("recommended_settings"), dict) else {}
+                printer_hint = str(
+                    pp_ps.get("printer_model")
+                    or pp_ps.get("printer_settings_id")
+                    or conn.get("name")
+                    or ""
+                )
+                nozzle_hint: Optional[Any] = None
+                if is_print_prep:
+                    if rec.get("nozzle_mm") is not None:
+                        nozzle_hint = rec.get("nozzle_mm")
+                    elif isinstance(pp_ps.get("nozzle_diameter"), list) and pp_ps["nozzle_diameter"]:
+                        nozzle_hint = pp_ps["nozzle_diameter"][0]
+                    elif pp_ps.get("nozzle_diameter"):
+                        nozzle_hint = pp_ps["nozzle_diameter"]
+                layer_h_hint = str(
+                    (rec.get("layer_height_mm") or pp_ps.get("layer_height") or conn.get("layer_height_mm") or "0.20")
+                    if is_print_prep
+                    else (conn.get("layer_height_mm") or "0.20")
+                )
+                profiles = resolve_slicer_profiles(
+                    slicer_info,
+                    profile_id=str(conn.get("profile_id") or "bambu_h2d_h2c"),
+                    material=prof_material,
+                    layer_height_mm=layer_h_hint,
+                    filament_id=prof_fid,
+                    filament_name=prof_fname,
+                    printer_name=printer_hint,
+                    nozzle_mm=nozzle_hint,
+                )
+                if profiles is None:
+                    return {
+                        "sliced": False,
+                        "slicer_used": slicer_info["name"],
+                        "output_path": None,
+                        "fallback_reason": (
+                            f"No matching built-in system preset found in {slicer_info['name']} "
+                            f"for {conn.get('profile_id')} / {prof_material} / {layer_h_hint}mm."
+                        ),
+                    }
+                filament_preset_name = Path(profiles["filament"]).name
+                filament_match_source = str(profiles.get("filament_match_source") or "generic_material")
+
+                mach_path = Path(profiles["machine"])
+                proc_path = Path(profiles["process"])
+                fil_path = Path(profiles["filament"])
+                if mach_path.is_file() and proc_path.is_file() and fil_path.is_file():
+                    bbl_root = mach_path.parent.parent
+                    mach_flat = _flatten_bbl_profile(mach_path, bbl_root / "machine")
+                    _seed_multi_extruder_nozzles(mach_flat)
+                    if prof_material.upper() not in ("PLA", "PVA"):
+                        mach_flat["curr_bed_type"] = "Textured PEI Plate"
+                    proc_flat = _flatten_bbl_profile(proc_path, bbl_root / "process")
+                    fil_flat = _flatten_bbl_profile(fil_path, bbl_root / "filament")
+                    if is_print_prep:
+                        proc_flat.update(_extract_print_prep_process_overrides(proc_flat, pp_ps, pp_meta))
+                        raw_col = pp_ps.get("filament_colour")
+                        col_val = str(raw_col[0] if isinstance(raw_col, list) and raw_col else (raw_col or "")).strip().upper()
+                        if _HEX_RGB_RE.match(col_val):
+                            fil_flat["default_filament_colour"] = [col_val]
+                    mach_out = cfg_dir / "machine.json"
+                    proc_out = cfg_dir / "process.json"
+                    fil_out = cfg_dir / "filament.json"
+                    mach_out.write_text(json.dumps(mach_flat), encoding="utf-8")
+                    proc_out.write_text(json.dumps(proc_flat), encoding="utf-8")
+                    fil_out.write_text(json.dumps(fil_flat), encoding="utf-8")
+                    mach_arg, proc_arg, fil_arg = str(mach_out), str(proc_out), str(fil_out)
+                else:
+                    mach_arg, proc_arg, fil_arg = profiles["machine"], profiles["process"], profiles["filament"]
+
+                slice_input = model_path
+                if model_path.suffix.lower() == ".3mf" and os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") != "1":
+                    slice_input = await asyncio.to_thread(
+                        _extract_3mf_mesh_to_stl, model_path, cfg_dir / f"{stem}.stl"
+                    )
+                argv = [
+                    str(slicer_info["path"]),
+                    "--allow-mix-temp",
+                    "--arrange", "1",
+                    "--ensure-on-bed",
+                    "--load-settings", f"{mach_arg};{proc_arg}",
+                    "--load-filaments", fil_arg,
+                    "--slice", "0",
+                    "--export-3mf", str(out_path),
+                    str(slice_input),
+                ]
+        else:
+            out_path = out_dir / f"{stem}.gcode"
+            argv = [
+                str(slicer_info["path"]),
+                "--export-gcode",
+                "--output", str(out_path),
+                str(model_path),
+            ]
+
+        if os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") == "1":
             return {
                 "sliced": False,
                 "slicer_used": slicer_info["name"],
                 "output_path": None,
-                "fallback_reason": f"{slicer_info['name']} exited with code {proc.returncode}: {err_txt}",
+                "fallback_reason": "Slicer CLI launch skipped (ORBITSCAN_SKIP_SLICER_LAUNCH=1).",
+                "argv_preview": argv,
             }
-    except asyncio.TimeoutError:
-        return {
-            "sliced": False,
-            "slicer_used": slicer_info["name"],
-            "output_path": None,
-            "fallback_reason": f"{slicer_info['name']} headless slicing timed out after 180 s.",
-        }
-    except Exception as exc:
-        return {
-            "sliced": False,
-            "slicer_used": slicer_info["name"],
-            "output_path": None,
-            "fallback_reason": f"{slicer_info['name']} launch failed: {str(exc)[:200]}",
-        }
+
+        try:
+            if slicer_info["family"] == "bambu":
+                await asyncio.to_thread(_ensure_bambu_headless_prefs_macos)
+            proc = await process_launcher.create_async_proc(
+                argv,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180.0)
+            if proc.returncode != 0:
+                err_raw = stderr.decode("utf-8", errors="replace").strip()
+                out_raw = stdout.decode("utf-8", errors="replace").strip()
+                real_err_lines = [
+                    ln.strip()
+                    for ln in err_raw.splitlines()
+                    if ln.strip() and "ApplePersistenceIgnoreState" not in ln
+                ]
+                if real_err_lines:
+                    err_txt = " ".join(real_err_lines)[:300]
+                else:
+                    out_err_lines = [ln.strip() for ln in out_raw.splitlines() if "[error]" in ln.lower()]
+                    if out_err_lines:
+                        err_txt = " ".join(out_err_lines[-2:])[:300]
+                    elif err_raw:
+                        err_txt = err_raw[:300]
+                    else:
+                        err_txt = out_raw[-300:]
+                return {
+                    "sliced": False,
+                    "slicer_used": slicer_info["name"],
+                    "output_path": None,
+                    "fallback_reason": f"{slicer_info['name']} exited with code {proc.returncode}: {err_txt}",
+                }
+        except asyncio.TimeoutError:
+            return {
+                "sliced": False,
+                "slicer_used": slicer_info["name"],
+                "output_path": None,
+                "fallback_reason": f"{slicer_info['name']} headless slicing timed out after 180 s.",
+            }
+        except Exception as exc:
+            return {
+                "sliced": False,
+                "slicer_used": slicer_info["name"],
+                "output_path": None,
+                "fallback_reason": f"{slicer_info['name']} launch failed: {str(exc)[:200]}",
+            }
 
     ok, detail = validate_sliced_artifact(out_path)
     if not ok:
