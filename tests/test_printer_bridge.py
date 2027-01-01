@@ -209,6 +209,37 @@ def test_http_protocol_adapters_moonraker_octoprint_prusalink(
     assert ("PUT", "/api/v1/files/usb/part.gcode") in seen
 
 
+@pytest.mark.parametrize("materials, started", [(["PETG"], True), (["PETG", "PLA"], False)])
+def test_a_print_with_two_materials_is_sent_but_not_started(
+    isolated_printers: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, materials: list[str], started: bool
+) -> None:
+    import asyncio
+
+    sliced = tmp_path / "part.gcode.3mf"
+    with zipfile.ZipFile(sliced, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        rows = "".join(f'<filament id="{i}" type="{m}" used_g="5"/>' for i, m in enumerate(materials, 1))
+        zf.writestr("Metadata/slice_info.config", f"<config><plate>{rows}</plate></config>")
+    sent: list[str] = []
+    commands: list[dict] = []
+    monkeypatch.setattr(printer_bridge, "_bambu_ftps_upload_sync", lambda *a, **k: sent.append(a[4]))
+
+    async def _fake_mqtt(*args, publish_payload=None, **kwargs):
+        commands.append(publish_payload)
+        return {}
+
+    monkeypatch.setattr(printer_bridge, "_bambu_mqtt_exchange", _fake_mqtt)
+    monkeypatch.setenv("ORBITSCAN_SKIP_PRINTER_DNS", "1")
+    conn = {"protocol": "bambu_lan", "host": "192.168.1.50", "serial": "01P00A000000111", "access_code": "11223344"}
+    res = asyncio.run(printer_bridge.upload_to_printer(conn, sliced, start_print=True))
+
+    assert sent == ["part.gcode.3mf"]
+    assert res["print_started"] is started and len(commands) == int(started)
+    if not started:
+        assert "PETG and PLA" in res["start_blocked_reason"]
+        assert "Bambu Studio" in res["message"]
+
+
 def test_all_gates_and_one_shot_bed_clear_arm_latch(
     isolated_printers: Path,
     monkeypatch: pytest.MonkeyPatch,

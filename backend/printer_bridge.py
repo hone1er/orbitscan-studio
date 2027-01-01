@@ -1843,6 +1843,20 @@ def _extract_slice_summary(path_3mf: Path) -> Dict[str, Any]:
     return summary
 
 
+def sliced_filament_types(path: Path) -> List[str]:
+    """The material of every filament a sliced `.gcode.3mf` really uses, e.g. `["PETG", "PLA"]`."""
+    if path.suffix.lower() != ".3mf" or not path.is_file() or path.is_symlink():
+        return []
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            root = ET.fromstring(zf.read("Metadata/slice_info.config"))
+    except Exception:
+        return []
+    # A file can hold several plates that use the same filament.
+    used = {f.attrib.get("id", str(i)): f.attrib.get("type") or "?" for i, f in enumerate(root.findall(".//plate/filament"))}
+    return list(used.values())
+
+
 def validate_sliced_artifact(path: Path) -> Tuple[bool, str]:
     """Validate that a sliced `.gcode.3mf` or `.gcode` file is non-empty and actually contains G-code."""
     if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
@@ -2595,6 +2609,16 @@ async def upload_to_printer(
         access_code = str(conn.get("access_code") or "").strip()
         if not serial or not access_code:
             raise ValueError("Bambu LAN requires serial number and LAN access code.")
+        # Studio can only tell the printer about one spool. Started from here, a print with several materials would
+        # print with the wrong ones, so the file is sent and the person starts it where every spool can be chosen.
+        start_blocked_reason = ""
+        materials = await asyncio.to_thread(sliced_filament_types, file_path) if start_print else []
+        if len(materials) > 1:
+            start_print = False
+            start_blocked_reason = (
+                f"Not started: this print uses {len(materials)} materials ({' and '.join(materials)}), and Studio can only "
+                "choose one spool. Open the print file in Bambu Studio, pick a spool for each material, and print from there."
+            )
         await asyncio.wait_for(
             asyncio.to_thread(
                 _bambu_ftps_upload_sync,
@@ -2610,6 +2634,8 @@ async def upload_to_printer(
         )
         print_started = False
         print_note = f"Uploaded {safe_name} to Bambu printer via FTPS."
+        if start_blocked_reason:
+            print_note = f"{print_note} {start_blocked_reason}"
         if start_print:
             use_ams = bool(conn.get("use_ams", False))
             ams_slot = _normalize_ams_slot(conn.get("ams_slot", 0), 0 if use_ams else 254)
@@ -2654,6 +2680,7 @@ async def upload_to_printer(
             "protocol": protocol,
             "remote_filename": safe_name,
             "print_started": print_started,
+            "start_blocked_reason": start_blocked_reason or None,
             "message": print_note,
         }
 

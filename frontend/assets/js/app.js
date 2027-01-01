@@ -149,6 +149,7 @@ import { createRigVibrationController } from "./rig_vibration_ui.js";
 import {
   DEFAULT_STUDIO_PREFS,
   STUDIO_MATERIALS,
+  normalizeSupportMaterial,
   normalizeStudioDefaults,
   computeAutopilotReadiness,
   shouldOpenPreflightModal,
@@ -3042,12 +3043,18 @@ import {
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(ae.isContentEditable);
     }
 
+    function getProjectSupportMaterial() {
+      const multi = currentSession?.auto_pipeline?.multi_material;
+      return normalizeSupportMaterial(multi ? multi.support : studioDefaults.default_support_material);
+    }
+
     function getCurrentBriefSnapshot() {
       const matEl = document.getElementById("cadMaterial");
       const revEl = document.getElementById("cadRequireReview");
       const flags = Object.keys(CAD_FEATURE_FLAG_LABELS).filter((f) => cadContextFlags.has(f));
       return {
         material: matEl?.value || studioDefaults.default_material,
+        supportMaterial: getProjectSupportMaterial(),
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         includeScanPhotos: true,
         scanPhotoCount: Number(studioDefaults.default_cad_scan_photo_count || 8),
@@ -3282,6 +3289,7 @@ import {
         activePrinterId,
         printerName: printerObj?.name || "",
         material: document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
+        supportMaterial: getProjectSupportMaterial(),
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
         notes: projectNotesValue().trim(),
@@ -3609,6 +3617,10 @@ import {
           filament_slot: patch.filament_slot !== undefined
             ? String(patch.filament_slot || "").trim()
             : String(existingAp.filament_slot || "").trim(),
+          multi_material: {
+            ...existingAp.multi_material,
+            support: normalizeSupportMaterial(patch.support_material ?? existingAp.multi_material?.support),
+          },
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
           manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
             ? Number(patch.manual_shots_per_ring)
@@ -17076,6 +17088,7 @@ import {
           name: brief.projectName,
           mat_preset: brief.matPreset,
           material: brief.material,
+          support_material: brief.supportMaterial,
           cad_goal: brief.goal,
           cad_include_scan_photos: brief.includeScanPhotos,
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17094,6 +17107,7 @@ import {
           auto_cad: Boolean(brief.autopilotAutoCad),
           ai_nbv_infill: Boolean(brief.autopilotNbvInfill),
           material: brief.material,
+          multi_material: { support: brief.supportMaterial },
           cad_goal: brief.goal,
           cad_include_scan_photos: Boolean(brief.includeScanPhotos),
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17157,6 +17171,7 @@ import {
         const snap = getCurrentBriefSnapshot();
         const ok = await saveWorkflowPreferences({
           default_material: snap.material,
+          default_support_material: snap.supportMaterial,
           default_cad_goal: snap.goal,
           default_cad_feature_flags: snap.featureFlags,
           default_cad_include_scan_photos: snap.includeScanPhotos,
@@ -17538,6 +17553,7 @@ import {
               auto_cad: v.autopilot.cad,
               material: v.filament,
               filament_slot: v.filamentSlot || "",
+              support_material: v.supportMaterial,
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || currentSession.auto_pipeline?.cad_ai_provider || "",
@@ -17557,6 +17573,7 @@ import {
               auto_cad: v.autopilot.cad,
               material: v.filament,
               filament_slot: v.filamentSlot || "",
+              multi_material: { support: v.supportMaterial },
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || "",

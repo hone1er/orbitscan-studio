@@ -24,6 +24,7 @@ EXPECTED_DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "require_independent_review": True,
     "default_mat_preset": "standard",
     "default_material": "PETG",
+    "default_support_material": "off",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
     "default_cad_include_scan_photos": True,
@@ -47,7 +48,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
 
     assert set(server.DEFAULT_WORKFLOW_PREFS.keys()) == set(EXPECTED_DEFAULT_WORKFLOW_PREFS.keys())
-    assert len(server.DEFAULT_WORKFLOW_PREFS) == 15
+    assert len(server.DEFAULT_WORKFLOW_PREFS) == 16
 
     with TestClient(server.app) as client:
         r_get = client.get("/api/workflow/preferences")
@@ -61,6 +62,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             "require_independent_review": False,
             "default_mat_preset": "xl_450",
             "default_material": "petg-cf",
+            "default_support_material": "pla",
             "default_cad_goal": "functional_replacement",
             "default_cad_feature_flags": [
                 "keep_vents_louvers",
@@ -84,6 +86,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
         assert saved["require_independent_review"] is False
         assert saved["default_mat_preset"] == "xl_450"
         assert saved["default_material"] == "PETG-CF"
+        assert saved["default_support_material"] == "PLA"
         assert saved["default_cad_goal"] == "functional_replacement"
         assert saved["default_cad_feature_flags"] == ["keep_vents_louvers", "flat_base_for_printing"]
         assert saved["default_cad_include_scan_photos"] is False
@@ -126,6 +129,8 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             {"skip_preflight_when_defaults_ready": 1},
             {"default_material": "NYLON"},
             {"default_material": 123},
+            {"default_support_material": "NYLON"},
+            {"default_support_material": None},
             {"default_cad_goal": "sculpt_art"},
             {"default_surface_mode": "mirror_chrome"},
             {"default_capture_profile": "telephoto_5x"},
@@ -232,6 +237,34 @@ def test_normalize_auto_pipeline_defaults_aliases_clamping_and_timestamp() -> No
     assert norm_bad["cad_context"] is None
     assert norm_bad["cad_goal"] == "exact_replica"
     assert norm_bad["preflight_confirmed_at"] is None
+
+
+def test_support_material_is_off_by_default_inherited_and_kept_by_other_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for raw in (None, {}, {"multi_material": "yes"}, {"multi_material": {"support": "wood"}}, {"multi_material": {"support": 1}}):
+        assert server._normalize_auto_pipeline(raw)["multi_material"] == {"support": "off"}
+    assert server._normalize_auto_pipeline({"multi_material": {"support": "petg"}})["multi_material"] == {"support": "PETG"}
+
+    scans_dir = tmp_path / "scans"
+    scans_dir.mkdir()
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server, "WORKFLOW_PREFS_FILE", scans_dir / "_workflow_prefs.json")
+    monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
+    with TestClient(server.app) as client:
+        assert client.post("/api/workflow/preferences", json={"default_support_material": "auto"}).status_code == 200
+        inherited = client.post("/api/sessions", json={"name": "Inherits"}).json()
+        assert inherited["auto_pipeline"]["multi_material"] == {"support": "auto"}
+
+        own = client.post(
+            "/api/sessions", json={"name": "Own", "auto_pipeline": {"multi_material": {"support": "off"}}}
+        ).json()
+        assert own["auto_pipeline"]["multi_material"] == {"support": "off"}
+
+        url = f"/api/sessions/{inherited['id']}/settings"
+        edited = client.post(url, json={"auto_pipeline": {"material": "PLA"}}).json()
+        assert edited["auto_pipeline"]["material"] == "PLA"
+        assert edited["auto_pipeline"]["multi_material"] == {"support": "auto"}
 
 
 def test_create_session_inherits_studio_defaults_and_respects_overrides(

@@ -1221,7 +1221,8 @@ def test_each_project_setting_has_one_visible_home(live_studio_url: str) -> None
       const byText = (re) => [...document.querySelectorAll("button")].filter(shown).filter((b) => re.test(b.textContent)).map((b) => b.id || b.textContent.trim());
       return {
         surface: has("standard", "smooth_plastic"),
-        filament: has("PETG", "PLA"),
+        filament: has("PETG", "PLA", "ASA"),
+        supports: has("off", "PETG", "PLA"),
         quality: [...has("fast", "high", "ultra"), ...has("12", "18", "24"),
           ...["heroScanPresetGroup"].filter((id) => shown(document.getElementById(id)))],
         scale: has("standard", "macro"),
@@ -1240,6 +1241,7 @@ def test_each_project_setting_has_one_visible_home(live_studio_url: str) -> None
         assert {k: len(v) for k, v in stage1.items()} == dict.fromkeys(stage1, 1), stage1
         assert stage1["surface"] == ["s1SurfaceSelect"]
         assert stage1["filament"] == ["s1FilamentSelect"]
+        assert stage1["supports"] == ["s1SupportMaterial"]
         assert stage1["quality"] == ["s1ScanQuality"]
 
         # AI provider and model are chosen in Stage 2 only; Stage 3 links there

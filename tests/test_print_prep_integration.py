@@ -818,6 +818,17 @@ def test_dispatch_extension_run_inherits_global_part_filament_and_preserves_over
     assert captured[-1]["fields"]["material"] == "6061-T6 Aluminum (CNC)"
     assert captured[-1]["fields"]["filament_slot"] == "ext:254"
 
+    # 4) The pre-flight support material reaches the extension; a choice made for this run wins
+    assert "support_material" not in out1["fields"]
+    meta = scans_dir / sid / "session.json"
+    data = json.loads(meta.read_text(encoding="utf-8"))
+    data["auto_pipeline"]["multi_material"] = {"support": "PLA"}
+    meta.write_text(json.dumps(data), encoding="utf-8")
+    for asked, sent in ((None, "PLA"), ("inherit_part", "PLA"), ("off", "off"), ("SUPPORT", "SUPPORT")):
+        fields = {} if asked is None else {"support_material": asked}
+        asyncio.run(extensions.dispatch_extension_run("print-prep", {"session_id": sid, "fields": fields}))
+        assert captured[-1]["fields"]["support_material"] == sent
+
 
 def test_advisor_proxy_stages_workspace_files_and_validates_filenames(
     monkeypatch: pytest.MonkeyPatch,

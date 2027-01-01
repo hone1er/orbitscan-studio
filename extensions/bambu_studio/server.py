@@ -417,6 +417,7 @@ async def _dispatch_to_lan_printer(
         "selected_filament": fil_sel.get("label") or "",
         "ams_slot": fil_sel.get("ams_slot"),
         "filament_id": fil_sel.get("filament_id") or "",
+        "start_blocked_reason": upload_res.get("start_blocked_reason"),
         "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
     }
 
@@ -786,6 +787,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "launched": bool(launch_info.get("launched", False)),
         "uploaded": bool(dispatch_info.get("uploaded", False)),
         "print_started": bool(dispatch_info.get("print_started", False)),
+        "start_blocked_reason": str(dispatch_info.get("start_blocked_reason") or ""),
         "printer_name": dispatch_info.get("printer_name"),
         "selected_filament": str(dispatch_info.get("selected_filament") or profile.get("selected_filament") or ""),
         "filament_slot": str(dispatch_info.get("filament_slot") or profile.get("filament_slot") or "printer_default"),
@@ -798,6 +800,8 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
 
     if dispatch_info.get("print_started"):
         stage_label = f"Printing on {dispatch_info.get('printer_name')}"
+    elif dispatch_info.get("start_blocked_reason"):
+        stage_label = "Not started: start it in Bambu Studio"
     elif dispatch_info.get("uploaded"):
         stage_label = f"Uploaded to {dispatch_info.get('printer_name')}"
     elif job_status == "waiting_input":
@@ -889,6 +893,7 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
             job["dispatch"] = dispatch_info
             job["outputs"]["uploaded"] = bool(dispatch_info.get("uploaded", False))
             job["outputs"]["print_started"] = bool(dispatch_info.get("print_started", False))
+            job["outputs"]["start_blocked_reason"] = str(dispatch_info.get("start_blocked_reason") or "")
             job["outputs"]["printer_name"] = dispatch_info.get("printer_name")
             if dispatch_info.get("selected_filament") is not None:
                 job["outputs"]["selected_filament"] = str(dispatch_info.get("selected_filament") or "")

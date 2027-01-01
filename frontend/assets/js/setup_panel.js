@@ -10,6 +10,8 @@
  * Security invariant: strictly uses createElement / textContent — zero raw HTML string injection.
  */
 
+import { normalizeSupportMaterial, supportMaterialSummary } from "./preflight_modal.js";
+
 const SAVE_DELAY_MS = 500;
 const UNTITLED_NAME = "Untitled Part";
 
@@ -352,6 +354,7 @@ export function createSetupPanel({
     } else {
       setValue(filSel, $("cadMaterial")?.value || "PETG");
     }
+    setValue($("s1SupportMaterial"), normalizeSupportMaterial(saveTimer?.patch?.support_material ?? s?.auto_pipeline?.multi_material?.support));
     setValue($("s1ScanQuality"), $($("s1ScanQuality")?.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "high");
     pressGoal(callbacks.getGoal?.() || "exact_replica");
     if ($("s1DualPass")) $("s1DualPass").checked = Boolean(callbacks.isDualPass?.());
@@ -392,7 +395,7 @@ export function createSetupPanel({
     const pendingSession = !draft && (creatingProject || !s?.id);
     create.hidden = !(draft || empty || creatingProject);
     create.disabled = creating || pendingSession;
-    for (const id of ["s1PartName", "s1ScaleSelect", "s1SurfaceSelect", "s1FilamentSelect", "s1ScanQuality", "s1DualPass", "s1AgentNotes"]) {
+    for (const id of ["s1PartName", "s1ScaleSelect", "s1SurfaceSelect", "s1FilamentSelect", "s1SupportMaterial", "s1ScanQuality", "s1DualPass", "s1AgentNotes"]) {
       const field = $(id);
       if (field) field.disabled = pendingSession;
     }
@@ -405,7 +408,7 @@ export function createSetupPanel({
       quality: currentQuality()?.short,
       dualPass: $("s1DualPass")?.checked,
       surface: $("s1SurfaceSelect")?.value,
-      filament: filChoice.summaryLabel,
+      filament: [filChoice.summaryLabel, supportMaterialSummary($("s1SupportMaterial")?.value)].filter(Boolean).join(" · "),
       goal: pressedGoal(),
       notes: $("s1AgentNotes")?.value,
       autopilot: ap.enabled,
@@ -490,6 +493,7 @@ export function createSetupPanel({
       $("s1ScaleSelect").value = MAT_PRESETS.includes(defs.default_mat_preset) ? defs.default_mat_preset : "standard";
       $("s1SurfaceSelect").value = defs.default_surface_mode === "smooth_plastic" ? "smooth_plastic" : "standard";
       if (defs.default_material) $("s1FilamentSelect").value = defs.default_material;
+      $("s1SupportMaterial").value = normalizeSupportMaterial(defs.default_support_material);
       if ($("s1ScanQuality").dataset.kind !== "manual") $("s1ScanQuality").value = "high";
       $("s1DualPass").checked = false;
       pressGoal(defs.default_cad_goal || "exact_replica");
@@ -531,6 +535,7 @@ export function createSetupPanel({
       surfaceMode: $("s1SurfaceSelect").value || "standard",
       filament: filChoice.material,
       filamentSlot: filChoice.filamentSlot,
+      supportMaterial: normalizeSupportMaterial($("s1SupportMaterial").value),
       goal: pressedGoal(),
       notes: $("s1AgentNotes").value.trim(),
       scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",
@@ -617,6 +622,10 @@ export function createSetupPanel({
         saveSoon({ material: choice.material, filament_slot: choice.filamentSlot });
       }
       renderFilamentColorPreview();
+      sync();
+    });
+    on("s1SupportMaterial", "change", (e) => {
+      if (!draft) saveSoon({ support_material: normalizeSupportMaterial(e.target.value) });
       sync();
     });
     on("s1PrinterSelect", "change", (e) => drive("printerSelect", e.target.value));

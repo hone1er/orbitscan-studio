@@ -818,6 +818,9 @@ async def _notify_pipeline_outcome(
                 if printer_out.get("print_started") is True:
                     title = f"Print Started on {printer}: {part_name}"
                     body = f"{pipeline_name} finished — print started on {printer}" + (f" ({fil})" if fil else "") + "."
+                elif printer_out.get("start_blocked_reason"):
+                    title = f"Start the print yourself: {part_name}"
+                    body = str(printer_out["start_blocked_reason"])
                 else:
                     title = f"Uploaded to {printer}: {part_name}"
                     body = f"{pipeline_name} finished — sliced file uploaded to {printer}."

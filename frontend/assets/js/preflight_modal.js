@@ -12,12 +12,34 @@ import { formatModelLabel } from "./model_picker.js";
 
 export const STUDIO_MATERIALS = ["PETG", "PETG-CF", "ASA", "PLA", "TPU"];
 
+/** What prints the supports that touch the part. The rest of the supports stays in whichever material is cheaper. */
+export const SUPPORT_MATERIAL_CHOICES = [
+  ["off", "Same as the part (one material)"],
+  ["auto", "Easy release: pick for me"],
+  ["PETG", "PETG (for PLA parts)"],
+  ["PLA", "PLA (for PETG parts)"],
+  ["SUPPORT", "Support for PLA/PETG spool"],
+];
+const VALID_SUPPORT_MATERIALS = new Set(SUPPORT_MATERIAL_CHOICES.map(([value]) => value));
+
+export function normalizeSupportMaterial(raw) {
+  return VALID_SUPPORT_MATERIALS.has(raw) ? raw : "off";
+}
+
+/** Short text for chips and summaries; empty while the part and its supports share one material. */
+export function supportMaterialSummary(raw) {
+  const value = normalizeSupportMaterial(raw);
+  if (value === "off") return "";
+  return { auto: "Easy-release supports", SUPPORT: "Support spool" }[value] || `${value} support contact`;
+}
+
 export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_next_step: "cad_agent",
   auto_launch_next_step: false,
   require_independent_review: true,
   default_mat_preset: "standard",
   default_material: "PETG",
+  default_support_material: "off",
   default_cad_goal: "exact_replica",
   default_cad_feature_flags: Object.freeze([]),
   default_cad_include_scan_photos: true,
@@ -115,7 +137,7 @@ function normalizeNextStep(raw) {
 }
 
 /**
- * Normalize a raw preferences payload into the canonical 15-key Studio Defaults object.
+ * Normalize a raw preferences payload into the canonical 16-key Studio Defaults object.
  */
 export function normalizeStudioDefaults(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -138,6 +160,7 @@ export function normalizeStudioDefaults(raw) {
     default_material: VALID_MATERIAL_SET.has(material)
       ? material
       : DEFAULT_STUDIO_PREFS.default_material,
+    default_support_material: normalizeSupportMaterial(src.default_support_material),
     default_cad_goal: VALID_GOAL_SET.has(goal)
       ? goal
       : DEFAULT_STUDIO_PREFS.default_cad_goal,
@@ -182,6 +205,10 @@ export function differsFromStudioDefaults(current = {}, defaults = DEFAULT_STUDI
       ? String(cur.material)
       : DEFAULT_STUDIO_PREFS.default_material;
     if (mat !== d.default_material) return true;
+  }
+
+  if (cur.supportMaterial !== undefined) {
+    if (normalizeSupportMaterial(cur.supportMaterial) !== d.default_support_material) return true;
   }
 
   const rawGoal = cur.goal !== undefined ? cur.goal : cur.cadGoal;
@@ -295,7 +322,7 @@ export function computeAutopilotReadiness(ctx = {}) {
     },
     {
       key: "material",
-      label: material,
+      label: [material, supportMaterialSummary(c.supportMaterial)].filter(Boolean).join(" · "),
       cls: "b-muted",
       focusField: "material",
     },
@@ -608,6 +635,9 @@ export function createPreflightModalController({
     const material = useDefsDirectly
       ? defs.default_material
       : (VALID_MATERIAL_SET.has(String(live.material || "")) ? String(live.material) : defs.default_material);
+    const supportMaterial = useDefsDirectly
+      ? defs.default_support_material
+      : normalizeSupportMaterial(live.supportMaterial);
     const surfaceMode = useDefsDirectly
       ? defs.default_surface_mode
       : (VALID_SURFACE_MODES.has(String(live.surfaceMode || "")) ? String(live.surfaceMode) : defs.default_surface_mode);
@@ -650,6 +680,7 @@ export function createPreflightModalController({
       activePrinterId,
       printerName,
       material,
+      supportMaterial,
       goal,
       purpose: mode === "new_project" ? "" : String(live.purpose || ""),
       notes: mode === "new_project" ? "" : String(live.notes || ""),
@@ -674,6 +705,7 @@ export function createPreflightModalController({
       matPreset: draft.matPreset,
       goal: draft.goal,
       material: draft.material,
+      supportMaterial: draft.supportMaterial,
       printerName: draft.printerName,
       includeScanPhotos: draft.includeScanPhotos,
       scanPhotoCount: draft.scanPhotoCount,
@@ -697,6 +729,7 @@ export function createPreflightModalController({
         ? draft.matPreset
         : DEFAULT_STUDIO_PREFS.default_mat_preset,
       default_material: draft.material,
+      default_support_material: normalizeSupportMaterial(draft.supportMaterial),
       default_cad_goal: draft.goal,
       default_cad_feature_flags: normalizeFlagList(draft.featureFlags),
       default_cad_include_scan_photos: Boolean(draft.includeScanPhotos),
@@ -719,6 +752,7 @@ export function createPreflightModalController({
       captureProfile: draft.captureProfile,
       activePrinterId: draft.activePrinterId,
       material: draft.material,
+      supportMaterial: normalizeSupportMaterial(draft.supportMaterial),
       goal: draft.goal,
       purpose: draft.purpose.trim().slice(0, 400),
       notes: draft.notes,
@@ -1300,6 +1334,26 @@ export function createPreflightModalController({
 
     sec3Grid.appendChild(printerField);
     sec3Grid.appendChild(matField);
+
+    const supField = makeNode(d, "div", "field");
+    const supLbl = makeNode(d, "label", "", "Support Material");
+    supLbl.setAttribute("for", "pfSupportMaterialSelect");
+    const supSelect = makeNode(d, "select", "pf-select");
+    supSelect.id = "pfSupportMaterialSelect";
+    supSelect.title = "The layers of support that touch the part. A second material needs a multi-material printer.";
+    SUPPORT_MATERIAL_CHOICES.forEach(([value, label]) => {
+      const opt = makeNode(d, "option", "", label);
+      opt.value = value;
+      supSelect.appendChild(opt);
+    });
+    supSelect.value = draft.supportMaterial;
+    supSelect.addEventListener("change", () => {
+      draft.supportMaterial = normalizeSupportMaterial(supSelect.value);
+      syncDynamicSections();
+    });
+    supField.appendChild(supLbl);
+    supField.appendChild(supSelect);
+    sec3Grid.appendChild(supField);
     sec3.appendChild(sec3Grid);
 
     // Rebuild Goal radiogroup

@@ -122,10 +122,10 @@ function createStrictFakeDom() {
 }
 
 describe("normalizeStudioDefaults", () => {
-  it("returns exact 15-key canonical defaults when raw is empty or null", () => {
+  it("returns exact 16-key canonical defaults when raw is empty or null", () => {
     const norm = normalizeStudioDefaults(null);
     assert.deepEqual(Object.keys(norm).sort(), Object.keys(DEFAULT_STUDIO_PREFS).sort());
-    assert.equal(Object.keys(norm).length, 15);
+    assert.equal(Object.keys(norm).length, 16);
     assert.equal(norm.default_mat_preset, "standard");
     assert.equal(norm.default_material, "PETG");
     assert.equal(norm.default_cad_goal, "exact_replica");

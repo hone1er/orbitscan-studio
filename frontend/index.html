@@ -3667,8 +3667,14 @@
                 <div id="s1FilamentColorPreview" class="s1-hint" data-testid="s1-filament-color-preview" style="display:flex;align-items:center;gap:6px;margin-top:4px;" hidden></div>
               </div>
               <div class="field">
-                <label for="s1ScanQuality">Scan Quality</label>
-                <select id="s1ScanQuality" data-testid="s1-scan-quality"></select>
+                <label for="s1SupportMaterial">Support Material</label>
+                <select id="s1SupportMaterial" data-testid="s1-support-material" title="The layers of support that touch the part. A second material needs a multi-material printer.">
+                  <option value="off" selected>Same as the part (one material)</option>
+                  <option value="auto">Easy release: pick for me</option>
+                  <option value="PETG">PETG (for PLA parts)</option>
+                  <option value="PLA">PLA (for PETG parts)</option>
+                  <option value="SUPPORT">Support for PLA/PETG spool</option>
+                </select>
               </div>
               <div class="field">
                 <label id="s1GoalLabel">Rebuild Goal</label>
@@ -3677,6 +3683,10 @@
                   <button type="button" data-goal="functional_replacement" aria-pressed="false">Functional</button>
                   <button type="button" data-goal="fit_dummy" aria-pressed="false">Fit Dummy</button>
                 </div>
+              </div>
+              <div class="field">
+                <label for="s1ScanQuality">Scan Quality</label>
+                <select id="s1ScanQuality" data-testid="s1-scan-quality"></select>
               </div>
             </div>
             <div class="s1-quality-row">

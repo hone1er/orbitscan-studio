@@ -4329,6 +4329,21 @@ def _sanitize_preflight_confirmed_at(raw: Any) -> Optional[str]:
 
 _MANUAL_ARM_SHOTS = (12, 18, 24, 36)
 
+# Pre-flight "Support Material": print the supports that touch the part in a second material that lets go easily.
+# "off" keeps one material; "auto" pairs PLA with PETG. "SUPPORT" is a dedicated support spool.
+SUPPORT_MATERIAL_CHOICES: tuple[str, ...] = ("off", "auto", "PLA", "PETG", "SUPPORT")
+
+
+def _normalize_support_material(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    return next((choice for choice in SUPPORT_MATERIAL_CHOICES if choice.lower() == text), "off")
+
+
+def _normalize_multi_material(raw: Any) -> Dict[str, Any]:
+    """The project's multi-material choices. A dict, so that part colors can be added beside the supports later."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {"support": _normalize_support_material(raw.get("support"))}
+
 
 def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
     from backend.printer_bridge import _normalize_selected_filament_slot
@@ -4365,6 +4380,7 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "notes": str(raw.get("notes") or "").strip(),
         "material": str(raw.get("material") or "PETG").strip() or "PETG",
         "filament_slot": _normalize_selected_filament_slot(raw.get("filament_slot")),
+        "multi_material": _normalize_multi_material(raw.get("multi_material")),
         "dry_run": raw.get("dry_run") is True,
         "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
         "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),
@@ -4578,6 +4594,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         "enabled": prefs["default_autopilot_enabled"],
         "ai_nbv_infill": prefs["default_autopilot_nbv_infill"],
         "material": prefs["default_material"],
+        "multi_material": {"support": prefs["default_support_material"]},
         "cad_goal": prefs["default_cad_goal"],
         "cad_include_scan_photos": prefs["default_cad_include_scan_photos"],
         "cad_scan_photo_count": prefs["default_cad_scan_photo_count"],
@@ -5841,6 +5858,7 @@ DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "require_independent_review": True,
     "default_mat_preset": "standard",
     "default_material": "PETG",
+    "default_support_material": "off",
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
     "default_cad_include_scan_photos": True,
@@ -5902,6 +5920,7 @@ def _load_workflow_prefs() -> Dict[str, Any]:
         mat_canon = _WORKFLOW_MATERIALS.get(raw_mat.strip().lower())
         if mat_canon is not None:
             prefs["default_material"] = mat_canon
+    prefs["default_support_material"] = _normalize_support_material(raw.get("default_support_material"))
     raw_goal = raw.get("default_cad_goal")
     if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
         prefs["default_cad_goal"] = raw_goal.strip()
@@ -5994,6 +6013,14 @@ async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Di
                 detail="default_material must be one of: PETG, PETG-CF, ASA, PLA, TPU",
             )
         cur["default_material"] = mat_canon
+    if "default_support_material" in payload:
+        raw_sup = payload["default_support_material"]
+        if not isinstance(raw_sup, str) or raw_sup.strip().lower() not in {c.lower() for c in SUPPORT_MATERIAL_CHOICES}:
+            raise HTTPException(
+                status_code=400,
+                detail=f"default_support_material must be one of: {', '.join(SUPPORT_MATERIAL_CHOICES)}",
+            )
+        cur["default_support_material"] = _normalize_support_material(raw_sup)
     if "default_cad_goal" in payload:
         raw_goal = payload["default_cad_goal"]
         if not isinstance(raw_goal, str) or raw_goal.strip() not in CAD_CONTEXT_REBUILD_GOALS:

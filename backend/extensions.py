@@ -1177,6 +1177,7 @@ def _collect_session_payload(
         "material": part_material,
         "filament_slot": part_slot,
     }
+    multi_material = ap.get("multi_material") if isinstance(ap.get("multi_material"), dict) else {}
     printer_context = _build_printer_context()
     if part_slot:
         try:
@@ -1212,6 +1213,7 @@ def _collect_session_payload(
         "material": part_material,
         "filament_slot": part_slot,
         "part_filament": part_filament,
+        "multi_material": {"support": str(multi_material.get("support") or "off")},
         "printer_context": printer_context,
         "reference_photos": photos,
     }
@@ -1343,6 +1345,10 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
         cur_slot = str(out_fields.get("filament_slot") or "").strip()
         if part_slot and cur_slot in ("", "inherit_part", "printer_default", "auto_match"):
             out_fields["filament_slot"] = part_slot
+        # Likewise the pre-flight support material when there is one, unless this run names its own.
+        support = session_bundle["multi_material"]["support"]
+        if support != "off" and str(out_fields.get("support_material") or "").strip() in ("", "inherit_part"):
+            out_fields["support_material"] = support
 
     if has_promoted_mesh:
         if not isinstance(promoted_b64, str):
@@ -1782,6 +1788,8 @@ async def api_extension_internal_printer_dispatch(
             "filament_id": fil_sel.get("filament_id") or "",
             "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
         }
+        if upload_res.get("start_blocked_reason"):
+            out_resp["start_blocked_reason"] = str(upload_res["start_blocked_reason"])
         if slice_summary:
             out_resp["slice_summary"] = slice_summary
         return out_resp
