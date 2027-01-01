@@ -111,6 +111,8 @@ def test_dispatch_extension_run_includes_exception_type_on_empty_read_timeout(
 def test_pipeline_default_and_max_step_timeouts() -> None:
     assert pipelines.DEFAULT_STEP_TIMEOUT_S >= 180.0
     assert pipelines.MAX_STEP_TIMEOUT_S >= 600.0
+    # An extension may work for most of its step before it asks the advisor.
+    assert extensions_advisor.ADVISOR_TOKEN_TTL_S >= pipelines.DEFAULT_STEP_TIMEOUT_S
 
 
 def test_extract_harness_stdout_text_handles_t3_json_envelopes() -> None:

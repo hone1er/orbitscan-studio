@@ -32,7 +32,7 @@ from backend.process_launcher import aterminate_process_group, create_async_proc
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 ADVISOR_TOKEN_HEADER = "X-OrbitScan-Advisor-Token"
-ADVISOR_TOKEN_TTL_S = 180.0
+ADVISOR_TOKEN_TTL_S = 420.0  # Print Prep slices several poses before it asks
 ADVISOR_TOKEN_MAX_CALLS = 3
 MAX_ACTIVE_ADVISOR_TOKENS = 128
 
