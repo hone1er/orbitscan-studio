@@ -16,6 +16,7 @@ import subprocess  # noqa: F401 - exposed via cad_agent facade for test monkeypa
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -2390,8 +2391,17 @@ def _consume_mcp_trace_for_job(
             tool_name = str(rec["tool"])
             thumb_rel = rec.get("thumbnail_rel")
             thumb_url = None
-            if isinstance(thumb_rel, str) and thumb_rel.strip() and ".." not in thumb_rel.split("/"):
-                thumb_url = f"/api/sessions/{scan_id}/files/{thumb_rel.lstrip('/')}"
+            if isinstance(thumb_rel, str):
+                clean_rel = thumb_rel.strip().lstrip("/")
+                rel_parts = clean_rel.split("/")
+                if (
+                    clean_rel
+                    and "\\" not in clean_rel
+                    and "\x00" not in clean_rel
+                    and ".." not in rel_parts
+                    and Path(rel_parts[-1]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+                ):
+                    thumb_url = f"/api/sessions/{scan_id}/files/{urllib.parse.quote(clean_rel, safe='/')}"
             ok_val = rec.get("ok") is not False
             # Deduplicate/enrich recent CLI tool_use event for the same tool within 5s
             enriched = False

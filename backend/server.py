@@ -6453,6 +6453,47 @@ async def serve_artifact(
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 
+_SESSION_PREVIEW_FILE_ROOTS = frozenset({"cad_job", "frames", "thumbs", "output", "reference_photos"})
+_SESSION_PREVIEW_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+
+
+@app.get("/api/sessions/{session_id}/files/{rel_path:path}")
+async def serve_session_preview_file(session_id: str, rel_path: str) -> Response:
+    """Serve allowlisted raster preview images under a session directory for Agent Chat thumbnails."""
+    raw = str(rel_path or "").strip().lstrip("/")
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise HTTPException(status_code=400, detail="Invalid preview path")
+    parts = raw.split("/")
+    if len(parts) < 2 or parts[0] not in _SESSION_PREVIEW_FILE_ROOTS:
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    for part in parts:
+        if (
+            not part
+            or part in (".", "..")
+            or part.startswith(".")
+            or (len(part) >= 2 and part[0].isalpha() and part[1] == ":")
+        ):
+            raise HTTPException(status_code=400, detail="Invalid preview path")
+    if Path(parts[-1]).suffix.lower() not in _SESSION_PREVIEW_IMAGE_EXTS:
+        raise HTTPException(status_code=404, detail="Preview file not found")
+
+    sdir = _session_dir(session_id)
+    if sdir.is_symlink() or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    cur = sdir
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise HTTPException(status_code=404, detail="Preview file not found")
+    try:
+        cand = ensure_within_dir(sdir, cur)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid preview path") from exc
+    if cand.is_symlink() or not cand.is_file():
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    return _safe_inline_artifact_response(cand, cand.name, inline=True)
+
+
 _PROJECT_ZIP_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"})
 _PROJECT_ZIP_MESH_EXTS = frozenset({".stl", ".obj", ".mtl", ".3mf", ".ply", ".step", ".stp", ".usdz"})
 _PROJECT_ZIP_RAW_MESH_EXTS = frozenset({".stl", ".obj", ".ply", ".3mf"})
