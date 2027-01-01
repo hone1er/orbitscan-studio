@@ -2022,6 +2022,7 @@ export function createStudioShell({
   return {
     init,
     setStage,
+    expandCard: (key) => collapsibleCards?.setCollapsed?.(key, false),
     getStage: () => activeStage,
     setStageLayer,
     getStageLayer: () => activeLayer,

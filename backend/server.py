@@ -1633,6 +1633,7 @@ class HubState:
 
 hub = HubState()
 set_ws_broadcaster(hub.broadcast)
+pipelines.set_ws_broadcaster(hub.broadcast)
 heavy_job_runner.set_scans_dir_getter(lambda: SCANS_DIR)
 hub.rig._names_path_getter = lambda: SCANS_DIR / "_rig_names.json"
 hub.rig._state_path_getter = lambda: SCANS_DIR / "_rig_state.json"
@@ -14853,17 +14854,12 @@ async def _run_reconstruction_pipeline(
 
         # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
         try:
-            triggered_runs = await pipelines.trigger_pipelines_for_event(
+            await pipelines.trigger_pipelines_for_event(
                 "on_scan_complete",
                 session_id,
                 wait=False,
                 exclude_ids=already_triggered_pipelines,
             )
-            if triggered_runs:
-                await hub.broadcast(
-                    session_id,
-                    {"type": "pipelines_triggered", "trigger_event": "on_scan_complete", "runs": triggered_runs},
-                )
         except Exception:
             pass
 

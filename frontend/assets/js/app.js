@@ -26,6 +26,12 @@ import {
 } from "./dom.js";
 
 import {
+  formatTriggerLabel,
+  renderPipelineProgressSummary,
+  shouldAutoNavigateToPipeline,
+} from "./pipeline_progress.js";
+
+import {
   loadThreeModules,
   disposeObject3D,
   MESH_SURFACE,
@@ -300,6 +306,8 @@ import {
     let activePipelineDraft = null;
     let activePipelineRunId = null;
     let activePipelineRunPoll = null;
+    const autoNavigatedPipelineRunIds = new Set();
+    const notifiedPipelineStatusKeys = new Set();
 
     // Multi-Printer & Build-Volume Fit state
     let printersCatalog = [];
@@ -4850,13 +4858,51 @@ import {
         } else if (msg.type === "rig_stop_recovered") {
           hideRigStopFailedAlert();
           showToast("Rig Stop Confirmed ✓", msg.message || "Rig halted safely.", "ok", 4500);
+        } else if (msg.type === "pipeline_run_updated" && msg.run) {
+          const run = msg.run;
+          if (!run.session_id || !currentSession?.id || run.session_id === currentSession.id) {
+            const idx = pipelineRunsList.findIndex(r => r.run_id === run.run_id);
+            if (idx >= 0) pipelineRunsList[idx] = run;
+            else pipelineRunsList.unshift(run);
+            renderPipelineRunsDropdown();
+
+            const evKind = String(msg.event || "");
+            if (shouldAutoNavigateToPipeline(run, { seenAutoNavIds: autoNavigatedPipelineRunIds, eventKind: evKind })) {
+              const navKey = evKind === "waiting_input"
+                ? `${run.run_id}:waiting:${run.paused_step_index ?? 0}`
+                : run.run_id;
+              autoNavigatedPipelineRunIds.add(navKey);
+              navigateToPipelineProgress(run, { eventKind: evKind, notify: true });
+            } else if (activePipelineRunId === run.run_id || !activePipelineRunId) {
+              renderPipelineRun(run);
+            }
+
+            if (run.status === "completed" || run.status === "failed") {
+              if (activePipelineRunId === run.run_id) stopPipelineRunPoll();
+              const termKey = `${run.run_id}:${run.status}`;
+              if (!notifiedPipelineStatusKeys.has(termKey)) {
+                notifiedPipelineStatusKeys.add(termKey);
+                const pName = run.pipeline_name || run.pipeline_id || "Pipeline";
+                if (run.status === "completed") {
+                  showToast("Pipeline Complete ✓", `${pName} finished (${run.run_id}).`, "ok", 7000);
+                } else {
+                  showToast("Pipeline Failed", `${pName}: ${run.error || "step failed"}`, "error", 9000);
+                }
+              }
+            }
+          }
         } else if (msg.type === "pipelines_triggered" && Array.isArray(msg.runs) && msg.runs.length) {
-          showToast(
-            "Pipeline Triggered",
-            `Started ${msg.runs.length} ${msg.trigger_event || ""} pipeline run(s).`,
-            "info",
-            6000,
-          );
+          const matchRun = msg.runs.find(r => r?.run_id && (!r.session_id || !currentSession?.id || r.session_id === currentSession.id)) || msg.runs[0];
+          if (matchRun?.run_id) {
+            const idx = pipelineRunsList.findIndex(r => r.run_id === matchRun.run_id);
+            if (idx >= 0) pipelineRunsList[idx] = matchRun;
+            else pipelineRunsList.unshift(matchRun);
+            renderPipelineRunsDropdown();
+            if (shouldAutoNavigateToPipeline(matchRun, { seenAutoNavIds: autoNavigatedPipelineRunIds, eventKind: "triggered" })) {
+              autoNavigatedPipelineRunIds.add(matchRun.run_id);
+              navigateToPipelineProgress(matchRun, { eventKind: "triggered", notify: true });
+            }
+          }
           fetchPipelines().catch(() => {});
         } else if (msg.type === "rig_button" && msg.event) {
           handleRigButtonEvent(msg.event);
@@ -5213,12 +5259,16 @@ import {
       selectedExtJobId = null;
       pipelineRunsList = [];
       activePipelineRunId = null;
+      autoNavigatedPipelineRunIds.clear();
+      notifiedPipelineStatusKeys.clear();
       document.getElementById("extRunStatusMsg").textContent = "";
       document.getElementById("extJobsCount").textContent = "0 jobs";
       setExtJobDetail("");
       renderExtensionJobs(selectedExtId);
       renderPipelineRunsDropdown();
       document.getElementById("pipeRunCard").style.display = "none";
+      const progEl = document.getElementById("pipeRunProgress");
+      if (progEl) progEl.replaceChildren();
       document.getElementById("pipeRunMeta").textContent = "";
       document.getElementById("pipeRunStepsList").innerHTML = "";
       document.getElementById("pipeResumePrompt").textContent = "";
@@ -8930,9 +8980,62 @@ import {
       renderPipelineSteps();
     }
 
+    function navigateToPipelineProgress(run, { eventKind = "started", notify = true } = {}) {
+      if (!run?.run_id) return;
+      const idx = pipelineRunsList.findIndex(r => r.run_id === run.run_id);
+      if (idx >= 0) pipelineRunsList[idx] = run;
+      else pipelineRunsList.unshift(run);
+      activePipelineRunId = run.run_id;
+
+      if (studioShellRef) {
+        studioShellRef.setStage(4);
+        studioShellRef.expandCard?.("s4-pipelines");
+      } else {
+        switchTab("extensions");
+      }
+      renderPipelineRunsDropdown();
+      renderPipelineRun(run);
+      requestAnimationFrame(() => {
+        document.getElementById("pipeRunCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      if (run.status === "running" || run.status === "queued") {
+        pollPipelineRun(run.run_id);
+      }
+
+      if (notify) {
+        const pName = run.pipeline_name || run.pipeline_id || "Pipeline";
+        const trigTxt = formatTriggerLabel(run.trigger_event);
+        const chain = (run.step_results || []).map(s => s.extension_id || s.step_id).filter(Boolean).join(" → ");
+        if (eventKind === "waiting_input") {
+          const nKey = `${run.run_id}:waiting:${run.paused_step_index ?? 0}`;
+          if (!notifiedPipelineStatusKeys.has(nKey)) {
+            notifiedPipelineStatusKeys.add(nKey);
+            const title = `Pipeline Needs Input: ${pName}`;
+            const body = `${trigTxt} · Step ${(run.paused_step_index ?? 0) + 1} is waiting for your decision.`;
+            showToast(title, body, "warn", 9000);
+            if (typeof document !== "undefined" && document.hidden) {
+              fireBrowserReconNotification("need_help", `OrbitScan: ${title}`, body);
+            }
+          }
+        } else {
+          const nKey = `${run.run_id}:started`;
+          if (!notifiedPipelineStatusKeys.has(nKey)) {
+            notifiedPipelineStatusKeys.add(nKey);
+            const title = `Pipeline Started: ${pName}`;
+            const body = `${trigTxt}${chain ? ` · ${chain}` : ""}`;
+            showToast(title, body, "info", 7000);
+            if (typeof document !== "undefined" && document.hidden) {
+              fireBrowserReconNotification("queue_started", `OrbitScan: ${title}`, body);
+            }
+          }
+        }
+      }
+    }
+
     function renderPipelineRun(run) {
       const card = document.getElementById("pipeRunCard");
       const badge = document.getElementById("pipeRunStatusBadge");
+      const progressEl = document.getElementById("pipeRunProgress");
       const metaEl = document.getElementById("pipeRunMeta");
       const resumeBox = document.getElementById("pipeResumeBox");
       const resumePrompt = document.getElementById("pipeResumePrompt");
@@ -8946,6 +9049,7 @@ import {
       syncStudioShellState();
       badge.className = "badge " + extStatusBadgeClass(run.status);
       badge.textContent = String(run.status || "running").toUpperCase();
+      if (progressEl) renderPipelineProgressSummary(progressEl, run, { doc: document });
 
       metaEl.innerHTML = `Run <code>${escHtml(run.run_id)}</code> · Pipeline: <b>${escHtml(run.pipeline_name || run.pipeline_id)}</b>${run.error ? ` · <span style="color:#fca5a5;">${escHtml(run.error)}</span>` : ""}`;
 
@@ -8975,7 +9079,15 @@ import {
       stepsEl.innerHTML = "";
       (run.step_results || []).forEach(sr => {
         const item = document.createElement("div");
-        const cls = sr.status === "waiting_input" ? "waiting" : sr.status === "completed" ? "completed" : sr.status === "failed" ? "failed" : "";
+        const cls = sr.status === "waiting_input"
+          ? "waiting"
+          : sr.status === "completed"
+            ? "completed"
+            : sr.status === "failed"
+              ? "failed"
+              : (sr.status === "running" || sr.status === "queued")
+                ? "running"
+                : "";
         item.className = `pipe-run-step ${cls}`;
 
         const outEntries = Object.entries(sr.outputs || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
@@ -8994,9 +9106,13 @@ import {
           sentTags.push(`Forwarded: ${sentMeta.artifacts_in_names.join(", ")}`);
         }
 
+        const stageHtml = sr.stage ? `<span class="pipe-stage-pill">${escHtml(sr.stage)}</span>` : "";
         item.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span style="font-weight:700;font-size:13px;">Step ${(sr.step_index ?? 0) + 1} · ${escHtml(sr.extension_id)}</span>
+            <span style="display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <span style="font-weight:700;font-size:13px;">Step ${(sr.step_index ?? 0) + 1} · ${escHtml(sr.extension_id)}</span>
+              ${stageHtml}
+            </span>
             <span class="badge ${extStatusBadgeClass(sr.status)}">${escHtml(sr.status || "pending")}</span>
           </div>
           ${sr.message ? `<div style="font-size:12px;color:var(--muted);">${escHtml(sr.message)}</div>` : ""}
@@ -9251,11 +9367,14 @@ import {
         return;
       }
       const run = await res.json();
+      autoNavigatedPipelineRunIds.add(run.run_id);
+      notifiedPipelineStatusKeys.add(`${run.run_id}:started`);
       activePipelineRunId = run.run_id;
       pipelineRunsList.unshift(run);
+      studioShellRef?.expandCard?.("s4-pipelines");
       renderPipelineRunsDropdown();
       renderPipelineRun(run);
-      document.getElementById("pipeRunCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      document.getElementById("pipeRunCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
       showToast("Pipeline started", `${saved.name} (${run.run_id})`, "ok");
       pollPipelineRun(run.run_id);
     }));

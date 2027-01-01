@@ -25,7 +25,7 @@ from pathlib import Path
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import urllib.parse
 import uuid
 import weakref
@@ -61,6 +61,23 @@ _MISSING = object()
 _STORE_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
 _RUNS: Dict[str, Dict[str, Any]] = {}
 _RUN_TASKS: Dict[str, asyncio.Task] = {}
+_WS_BROADCASTER: Optional[Callable[..., Any]] = None
+
+
+def set_ws_broadcaster(fn: Optional[Callable[..., Any]]) -> None:
+    """Register Studio's WebSocket broadcaster so pipeline runs stream live updates to clients."""
+    global _WS_BROADCASTER
+    _WS_BROADCASTER = fn
+
+
+async def _broadcast_ws(session_id: Optional[str], payload: Dict[str, Any]) -> None:
+    fn = _WS_BROADCASTER
+    if fn is None or not session_id:
+        return
+    try:
+        await fn(str(session_id), payload)
+    except Exception:
+        pass
 
 router = APIRouter(prefix="/api/pipelines", tags=["pipelines"])
 
@@ -372,7 +389,11 @@ async def delete_pipeline(pipeline_id: str) -> bool:
         return True
 
 
-async def _persist_run_snapshot(run: Dict[str, Any]) -> None:
+async def _persist_run_snapshot(
+    run: Dict[str, Any],
+    *,
+    broadcast_event: Optional[str] = None,
+) -> None:
     snap = deepcopy(run)
     _RUNS[snap["run_id"]] = snap
     if len(_RUNS) > MAX_RUN_HISTORY * 2:
@@ -386,6 +407,16 @@ async def _persist_run_snapshot(run: Dict[str, Any]) -> None:
         kept = [r for r in disk_runs if r.get("run_id") != snap["run_id"]]
         kept.insert(0, snap)
         _save_runs_sync(kept)
+    if broadcast_event:
+        await _broadcast_ws(
+            snap.get("session_id"),
+            {
+                "type": "pipeline_run_updated",
+                "event": broadcast_event,
+                "trigger_event": snap.get("trigger_event"),
+                "run": deepcopy(snap),
+            },
+        )
 
 
 async def list_runs(limit: int = MAX_RUN_HISTORY, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -510,6 +541,7 @@ def _build_step_result_skeleton(step: Dict[str, Any], index: int) -> Dict[str, A
         "trigger_on": step["trigger_on"],
         "status": "pending",
         "raw_status": None,
+        "stage": None,
         "job_id": None,
         "message": "",
         "inputs_sent": {},
@@ -601,10 +633,17 @@ async def _poll_until_settled(
     initial_status: str,
     initial_detail: Optional[Dict[str, Any]],
     timeout_s: float,
+    *,
+    on_progress: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Tuple[str, Dict[str, Any], Optional[str]]:
     """Poll extension job until it leaves IN_PROGRESS_STATUSES or timeout_s expires."""
     cur_status = initial_status
     detail: Dict[str, Any] = dict(initial_detail) if isinstance(initial_detail, dict) else {}
+    last_seen = (
+        cur_status,
+        str(detail.get("stage") or ""),
+        str(detail.get("message") or ""),
+    )
     deadline = time.monotonic() + float(timeout_s)
 
     while cur_status in IN_PROGRESS_STATUSES:
@@ -619,6 +658,19 @@ async def _poll_until_settled(
         except Exception as exc:
             return "failed", detail, str(exc)
         cur_status = str(detail.get("status") or cur_status).strip().lower()
+        cur_seen = (
+            cur_status,
+            str(detail.get("stage") or ""),
+            str(detail.get("message") or ""),
+        )
+        if on_progress is not None and cur_status in IN_PROGRESS_STATUSES and cur_seen != last_seen:
+            last_seen = cur_seen
+            try:
+                maybe_awaitable = on_progress(detail)
+                if asyncio.iscoroutine(maybe_awaitable):
+                    await maybe_awaitable
+            except Exception:
+                pass
 
     return cur_status, detail, None
 
@@ -681,6 +733,40 @@ async def _fetch_upstream_artifacts(
             "source_extension_id": prev_ext_id,
         })
     return fetched, total_bytes
+
+
+async def _notify_pipeline_started(run: Dict[str, Any]) -> None:
+    """Deliver a deduplicated start notification whenever a pipeline begins running."""
+    try:
+        from backend import notifier
+
+        run_id = str(run.get("run_id") or "")
+        raw_sid = run.get("session_id")
+        session_id = str(raw_sid or run_id)
+        pipeline_name = str(run.get("pipeline_name") or run.get("pipeline_id") or "Pipeline")
+        part_name = str(_load_session_context(raw_sid).get("name") or session_id)
+        trig = str(run.get("trigger_event") or "manual").strip()
+        trig_label = {
+            "on_cad_complete": "after CAD completed",
+            "on_scan_complete": "after scan completed",
+            "manual": "manually",
+        }.get(trig, f"on {trig}")
+        step_chain = " -> ".join(
+            str(s.get("extension_id") or s.get("step_id") or "step")
+            for s in (run.get("step_results") or [])
+            if isinstance(s, dict)
+        )
+        body = f"{pipeline_name} started {trig_label}" + (f": {step_chain}." if step_chain else ".")
+        await notifier.notify_event(
+            "queue_started",
+            session_id,
+            f"Pipeline Started: {part_name}",
+            body[:320],
+            dedupe_key=f"pipeline:{run_id}:started",
+            skip_osascript=bool(os.environ.get("PYTEST_CURRENT_TEST")),
+        )
+    except Exception:
+        pass
 
 
 async def _notify_pipeline_outcome(
@@ -966,6 +1052,12 @@ async def _execute_steps_from(
                 "upstream_step_id": prev_res.get("step_id") if prev_res else None,
             }
 
+            step_res["status"] = "running"
+            step_res["stage"] = "Starting"
+            step_res["message"] = f"Dispatching to {step['extension_id']}..."
+            run["updated_at"] = _now_iso()
+            await _persist_run_snapshot(run, broadcast_event="step_started")
+
             dispatch_res = await extensions.dispatch_extension_run(step["extension_id"], dispatch_payload)
             raw_result = dispatch_res.get("result") if isinstance(dispatch_res.get("result"), dict) else {}
             job_id = dispatch_res.get("job_id")
@@ -977,13 +1069,29 @@ async def _execute_steps_from(
             )
             step_res["job_id"] = job_id
 
+            async def _on_step_progress(d: Dict[str, Any], _sr: Dict[str, Any] = step_res) -> None:
+                _sr["raw_status"] = str(d.get("status") or _sr.get("raw_status") or "running").strip().lower()
+                if d.get("stage"):
+                    _sr["stage"] = str(d["stage"])
+                if d.get("message"):
+                    _sr["message"] = str(d["message"])
+                run["updated_at"] = _now_iso()
+                await _persist_run_snapshot(run, broadcast_event="step_progress")
+
             if cur_status in IN_PROGRESS_STATUSES and job_id:
+                step_res["raw_status"] = cur_status
+                if detail.get("stage"):
+                    step_res["stage"] = str(detail["stage"])
+                if detail.get("message"):
+                    step_res["message"] = str(detail["message"])
+                await _persist_run_snapshot(run, broadcast_event="step_progress")
                 cur_status, detail, poll_err = await _poll_until_settled(
                     step["extension_id"],
                     str(job_id),
                     cur_status,
                     detail,
                     step["timeout_s"],
+                    on_progress=_on_step_progress,
                 )
                 if poll_err:
                     step_res["status"] = "failed"
@@ -992,7 +1100,7 @@ async def _execute_steps_from(
                     step_res["message"] = poll_err
                     step_res["finished_at"] = _now_iso()
                     step_res["events_emitted"].append("step.failed")
-                    await _persist_run_snapshot(run)
+                    await _persist_run_snapshot(run, broadcast_event="step_failed")
                     continue
 
             if cur_status in PAUSED_STATUSES:
@@ -1030,7 +1138,7 @@ async def _execute_steps_from(
                 run["paused_step_index"] = i
                 run["paused_job_id"] = job_id
                 run["updated_at"] = _now_iso()
-                await _persist_run_snapshot(run)
+                await _persist_run_snapshot(run, broadcast_event="waiting_input")
                 await _notify_pipeline_outcome(run, paused_step=step_res)
                 return run
 
@@ -1048,7 +1156,7 @@ async def _execute_steps_from(
                 step_res["message"] = err_msg
                 step_res["finished_at"] = _now_iso()
                 step_res["events_emitted"].append("step.failed")
-                await _persist_run_snapshot(run)
+                await _persist_run_snapshot(run, broadcast_event="step_failed")
                 continue
 
             # Terminal success: fetch job detail if not already fetched via polling
@@ -1070,7 +1178,7 @@ async def _execute_steps_from(
                 )
 
             _finalize_step_detail(step_res, job_id, cur_status, detail, raw_result)
-            await _persist_run_snapshot(run)
+            await _persist_run_snapshot(run, broadcast_event="step_completed")
 
         except HTTPException as exc:
             step_res["status"] = "failed"
@@ -1079,7 +1187,7 @@ async def _execute_steps_from(
             step_res["message"] = str(exc.detail)
             step_res["finished_at"] = _now_iso()
             step_res["events_emitted"].append("step.failed")
-            await _persist_run_snapshot(run)
+            await _persist_run_snapshot(run, broadcast_event="step_failed")
         except Exception as exc:
             step_res["status"] = "failed"
             step_res["raw_status"] = "error"
@@ -1087,7 +1195,7 @@ async def _execute_steps_from(
             step_res["message"] = str(exc)
             step_res["finished_at"] = _now_iso()
             step_res["events_emitted"].append("step.failed")
-            await _persist_run_snapshot(run)
+            await _persist_run_snapshot(run, broadcast_event="step_failed")
 
     failed_step = next((s for s in step_results if s.get("status") == "failed"), None)
     if failed_step is not None:
@@ -1100,7 +1208,7 @@ async def _execute_steps_from(
     run["paused_job_id"] = None
     run["finished_at"] = _now_iso()
     run["updated_at"] = _now_iso()
-    await _persist_run_snapshot(run)
+    await _persist_run_snapshot(run, broadcast_event="failed" if failed_step is not None else "completed")
     await _notify_pipeline_outcome(run)
     return run
 
@@ -1137,7 +1245,8 @@ async def execute_pipeline_by_id(
         "pipeline_snapshot": deepcopy(pipeline),
         "step_results": [_build_step_result_skeleton(s, idx) for idx, s in enumerate(pipeline["steps"])],
     }
-    await _persist_run_snapshot(run)
+    await _persist_run_snapshot(run, broadcast_event="started")
+    await _notify_pipeline_started(run)
 
     if wait:
         return await _execute_steps_from(run, pipeline, 0, fields_by_step=fields_by_step)
@@ -1190,6 +1299,11 @@ async def trigger_pipelines_for_event(
                 "status": "failed",
                 "error": str(exc),
             })
+    if dispatched and session_id:
+        await _broadcast_ws(
+            session_id,
+            {"type": "pipelines_triggered", "trigger_event": event, "runs": deepcopy(dispatched)},
+        )
     return dispatched
 
 
@@ -1231,7 +1345,7 @@ async def resume_pipeline_run(
     async def _finish_resume() -> Dict[str, Any]:
         run["status"] = "running"
         run["updated_at"] = _now_iso()
-        await _persist_run_snapshot(run)
+        await _persist_run_snapshot(run, broadcast_event="resumed")
 
         detail = await extensions.fetch_extension_job_detail(step["extension_id"], job_id)
         cur_status = str(detail.get("status") or "").strip().lower()
