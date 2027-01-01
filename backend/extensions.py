@@ -1325,8 +1325,12 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
         if grant is not None:
             outbound["studio_advisor"] = grant
 
+    def _format_exc(exc: Exception) -> str:
+        msg = str(exc).strip()
+        return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(f"{ext['url']}/run", json=outbound)
             if resp.status_code >= 400:
                 raise HTTPException(
@@ -1337,7 +1341,7 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extension request failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Extension request failed ({_format_exc(exc)})") from exc
 
     if session_id and res.get("job_id"):
         await asyncio.to_thread(_remember_project_job, session_id, ext["id"], str(res["job_id"]))
@@ -1366,7 +1370,9 @@ async def fetch_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Extension job detail failed: {exc}") from exc
+        msg = str(exc).strip()
+        err_desc = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+        raise HTTPException(status_code=502, detail=f"Extension job detail failed ({err_desc})") from exc
 
     artifacts = []
     for art in detail.get("artifacts") or []:

@@ -41,9 +41,9 @@ SCANS_DIR = ROOT_DIR / "scans"
 
 MAX_PIPELINE_STEPS = 12
 MAX_RUN_HISTORY = 50
-DEFAULT_STEP_TIMEOUT_S = 45.0
+DEFAULT_STEP_TIMEOUT_S = 180.0
 MIN_STEP_TIMEOUT_S = 5.0
-MAX_STEP_TIMEOUT_S = 300.0
+MAX_STEP_TIMEOUT_S = 600.0
 POLL_INTERVAL_S = 0.5
 
 IN_PROGRESS_STATUSES = frozenset({"queued", "running", "pending", "in_progress", "processing", "started"})

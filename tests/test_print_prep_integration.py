@@ -523,18 +523,30 @@ def test_print_prep_end_to_end_via_studio_advisor_proxy(
 
     monkeypatch.setattr(pp_advisor.httpx, "AsyncClient", _LoopbackBridge)
 
-    pp_tc = TestClient(pp_mod.app)
-    resp = pp_tc.post(
-        "/run",
-        json={
-            "stl_filename": "bracket.stl",
-            "stl_base64": _box_b64(),
-            "studio_advisor": grant,
-            "fields": {"agent_mode": "inherit_studio", "material": "PETG", "simulate_print": True},
-        },
-    )
-    assert resp.status_code == 200, resp.text
-    out = resp.json()
+    with TestClient(pp_mod.app) as pp_tc:
+        resp = pp_tc.post(
+            "/run",
+            json={
+                "stl_filename": "bracket.stl",
+                "stl_base64": _box_b64(),
+                "studio_advisor": grant,
+                "fields": {"agent_mode": "inherit_studio", "material": "PETG", "simulate_print": True},
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        out = resp.json()
+        if out["status"] in ("queued", "running"):
+            import time
+
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                poll = pp_tc.get(f"/jobs/{out['job_id']}")
+                assert poll.status_code == 200, poll.text
+                job_data = poll.json()
+                if job_data.get("status") not in ("queued", "running"):
+                    out = {**job_data, "job": job_data}
+                    break
+                time.sleep(0.05)
     assert out["status"] == "completed"
     assert out["job"]["plan"]["agent_advisor"]["via"] == "studio_proxy"
     assert out["job"]["plan"]["agent_advisor"]["used"] is True

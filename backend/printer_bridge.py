@@ -34,6 +34,7 @@ import shutil
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import uuid
 import zipfile
@@ -1272,6 +1273,30 @@ def validate_sliced_artifact(path: Path) -> Tuple[bool, str]:
     return False, f"Unsupported sliced output format: {path.suffix}"
 
 
+_BAMBU_PREFS_CONFIGURED = False
+
+
+def _ensure_bambu_headless_prefs_macos() -> None:
+    """Best-effort guard disabling macOS persistent-UI crash dialogs before headless BambuStudio CLI runs."""
+    global _BAMBU_PREFS_CONFIGURED
+    if _BAMBU_PREFS_CONFIGURED:
+        return
+    if sys.platform != "darwin" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    if os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") == "1":
+        return
+    _BAMBU_PREFS_CONFIGURED = True
+    try:
+        subprocess.run(
+            ["defaults", "write", "com.bambulab.bambu-studio", "ApplePersistenceIgnoreState", "-bool", "YES"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 async def slice_model_for_printer(
     model_path: Path,
     out_dir: Path,
@@ -1373,6 +1398,8 @@ async def slice_model_for_printer(
         }
 
     try:
+        if slicer_info["family"] == "bambu":
+            await asyncio.to_thread(_ensure_bambu_headless_prefs_macos)
         proc = await process_launcher.create_async_proc(
             argv,
             stdout=asyncio.subprocess.PIPE,

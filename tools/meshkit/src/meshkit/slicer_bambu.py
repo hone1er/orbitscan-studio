@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from typing import Any, Mapping, Sequence
 import zipfile
@@ -39,6 +41,30 @@ H2C_EXCLUSION_BOXES: tuple[tuple[float, float, float, float], ...] = ((145.0, 31
 # Area both nozzles reach, and the larger area of the left nozzle alone: ((x0, x1), (y0, y1))
 SHARED_BED = ((25.0, 325.0), (10.0, 320.0))
 LEFT_BED = ((0.0, 325.0), (0.0, 320.0))
+
+
+_BAMBU_PREFS_CONFIGURED = False
+
+
+def _ensure_bambu_headless_prefs_macos() -> None:
+    """Best-effort guard disabling macOS persistent-UI crash dialogs before headless BambuStudio CLI runs."""
+    global _BAMBU_PREFS_CONFIGURED
+    if _BAMBU_PREFS_CONFIGURED:
+        return
+    if sys.platform != "darwin" or "PYTEST_CURRENT_TEST" in os.environ:
+        return
+    if os.environ.get("ORBITSCAN_SKIP_SLICER_LAUNCH") == "1":
+        return
+    _BAMBU_PREFS_CONFIGURED = True
+    try:
+        subprocess.run(
+            ["defaults", "write", "com.bambulab.bambu-studio", "ApplePersistenceIgnoreState", "-bool", "YES"],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except Exception:
+        pass
 
 
 def _hull_polygon_2d(vertices_xy: np.ndarray) -> Polygon:
@@ -719,6 +745,7 @@ def slice_bambu_plate(
                 # A fresh folder each time: an old result.json or plate must never be read as this run's.
                 shutil.rmtree(folder, ignore_errors=True)
                 folder.mkdir(parents=True)
+                _ensure_bambu_headless_prefs_macos()
                 cmd = [str(bs_path), "--debug", "2", "--allow-mix-temp", "--load-settings", f"{cfg / 'mach.json'};{wdir / 'proc.json'}",
                        "--load-filaments", ";".join(map(str, fil_paths)), "--arrange", "0", "--slice", "0", "--outputdir", str(folder),
                        "--export-3mf", out_target.name, *map(str, inputs)]  # fmt: skip

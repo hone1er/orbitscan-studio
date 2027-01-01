@@ -417,6 +417,39 @@ def _stage_advisor_workspace_files(raw_files: Any, tmp_dir: Path) -> List[Path]:
     return staged
 
 
+def _resolve_advisor_temp_parent() -> Optional[Path]:
+    """Keep advisor temp workspaces under `SCANS_DIR/_advisor_tmp` (within the T3 project root)."""
+    scans_dir = getattr(cad_agent, "SCANS_DIR", None)
+    if not isinstance(scans_dir, Path) or not scans_dir.is_dir() or scans_dir.is_symlink():
+        return None
+    adv_dir = scans_dir / "_advisor_tmp"
+    if adv_dir.is_symlink():
+        return None
+    try:
+        adv_dir.mkdir(parents=True, exist_ok=True)
+        if not adv_dir.resolve().is_relative_to(scans_dir.resolve()):
+            return None
+        return adv_dir
+    except OSError:
+        return None
+
+
+def _format_staged_files_prefix(files_list: List[Path], *, relative_to: Optional[Path] = None) -> str:
+    if not files_list:
+        return ""
+    if relative_to is None:
+        names = ", ".join(p.name for p in files_list)
+        return f"Staged workspace files in your current directory: {names}\n\n"
+    root_res = relative_to.resolve()
+    rels: List[str] = []
+    for p in files_list:
+        try:
+            rels.append(p.resolve().relative_to(root_res).as_posix())
+        except ValueError:
+            rels.append(str(p))
+    return f"Staged workspace files to inspect: {', '.join(rels)}\n\n"
+
+
 async def _call_harness_single_shot(
     provider_id: str,
     model: str,
@@ -436,15 +469,13 @@ async def _call_harness_single_shot(
         )
 
     files_list = list(staged_files or [])
-    manifest_prefix = ""
-    if files_list:
-        names = ", ".join(p.name for p in files_list)
-        manifest_prefix = f"Staged workspace files in your current directory: {names}\n\n"
-    combined_prompt = f"{manifest_prefix}{system_prompt}\n\n{user_prompt}".strip() if system_prompt else f"{manifest_prefix}{user_prompt}".strip()
+    base_prompt = f"{system_prompt}\n\n{user_prompt}".strip() if system_prompt else user_prompt.strip()
 
     async def _run_in_dir(tmp_dir: str) -> Tuple[bool, str, str]:
         env: Optional[Dict[str, str]] = None
+        proc_cwd = tmp_dir
         if provider_id == "claude_code":
+            combined_prompt = f"{_format_staged_files_prefix(files_list)}{base_prompt}".strip()
             cli_bin = cad_agent._find_claude_bin()
             if not cli_bin:
                 return False, "", "Claude Code CLI ('claude') not found on this host."
@@ -458,6 +489,7 @@ async def _call_harness_single_shot(
                 cmd.extend(["--model", m_arg])
             cmd.extend(["--", combined_prompt])
         elif provider_id == "opencode":
+            combined_prompt = f"{_format_staged_files_prefix(files_list)}{base_prompt}".strip()
             cli_bin = cad_agent._find_opencode_bin()
             if not cli_bin:
                 return False, "", "OpenCode CLI ('opencode') not found on this host."
@@ -467,6 +499,11 @@ async def _call_harness_single_shot(
                 cmd.extend(["-m", m_arg])
             cmd.extend(["--", combined_prompt])
         elif provider_id == "t3_code":
+            project_dir = Path(cad_agent.ROOT_DIR)
+            proc_cwd = str(project_dir)
+            combined_prompt = (
+                f"{_format_staged_files_prefix(files_list, relative_to=project_dir)}{base_prompt}".strip()
+            )
             cli_bin = cad_agent._find_t3_bin()
             if not cli_bin:
                 return False, "", "T3 Code CLI ('t3') not found on this host."
@@ -476,14 +513,14 @@ async def _call_harness_single_shot(
                 cmd.extend(["--provider", prov, "--model", model_slug])
             elif model_slug:
                 cmd.extend(["--model", model_slug])
-            cmd.extend(["--title", "OrbitScan Extension Advisor", "--wait", "--json", "--", tmp_dir, combined_prompt])
+            cmd.extend(["--title", "OrbitScan Extension Advisor", "--wait", "--json", "--", proc_cwd, combined_prompt])
             env = cad_agent._t3_subprocess_env()
         else:
             return False, "", f"Unsupported harness provider '{provider_id}'."
 
         proc = await create_async_proc(
             cmd,
-            cwd=tmp_dir,
+            cwd=proc_cwd,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
@@ -562,7 +599,7 @@ async def run_extension_advisor_prompt(
     if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool):
         eff_timeout_s = max(MIN_ADVISOR_TIMEOUT_S, min(MAX_ADVISOR_TIMEOUT_S, float(raw_timeout)))
 
-    with tempfile.TemporaryDirectory(prefix="orbitscan_ext_imgs_") as img_tmp:
+    with tempfile.TemporaryDirectory(prefix="orbitscan_ext_imgs_", dir=_resolve_advisor_temp_parent()) as img_tmp:
         ws_dir = Path(img_tmp)
         image_paths = _decode_advisor_images(payload.get("images"), ws_dir)
         staged_files = _stage_advisor_workspace_files(payload.get("workspace_files"), ws_dir)
