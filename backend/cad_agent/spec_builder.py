@@ -169,6 +169,75 @@ def _compute_min_wall_mm(cad_context: Optional[Dict[str, Any]], output_scale: fl
     return _FUNCTIONAL_WARN_WALL_MM
 
 
+def _sanitize_finite_nonneg_float(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0.0:
+        return None
+    return fval
+
+
+def _sanitize_valid_rig_calibration(rig_calibration: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Extract compact, PII-free fields from a valid AutoRig calibration payload."""
+    if not isinstance(rig_calibration, dict) or rig_calibration.get("valid") is not True:
+        return None
+    raw_status = str(rig_calibration.get("status") or "").strip().lower()
+    status = raw_status if raw_status else None
+    reproj_rms: Optional[float] = None
+    for key in ("reprojection_rms_mm", "kinematic_surface_rms_mm", "rms_mm"):
+        cand = _sanitize_finite_nonneg_float(rig_calibration.get(key))
+        if cand is not None:
+            reproj_rms = round(cand, 4)
+            break
+    rot_rms_raw = _sanitize_finite_nonneg_float(rig_calibration.get("rotation_rms_deg"))
+    rot_rms = round(rot_rms_raw, 4) if rot_rms_raw is not None else None
+    raw_profile = str(rig_calibration.get("rig_profile") or "").strip()
+    rig_profile = raw_profile if raw_profile else None
+    return {
+        "valid": True,
+        "status": status,
+        "reprojection_rms_mm": reproj_rms,
+        "rotation_rms_deg": rot_rms,
+        "rig_profile": rig_profile,
+    }
+
+
+def _format_aruco_scale_source(
+    *,
+    calibration_method: Optional[str],
+    calibration_rms_mm: Optional[float],
+    rig_calibration: Optional[Dict[str, Any]],
+) -> str:
+    """Format an honest `scale.source` string for ArUco/rig-calibrated scans."""
+    method = str(calibration_method or "").strip()
+    scan_rms = _sanitize_finite_nonneg_float(calibration_rms_mm)
+    rig_info = _sanitize_valid_rig_calibration(rig_calibration)
+    if not method and scan_rms is None and rig_info is None:
+        return "aruco_calibrated_scan (ArUco mat calibration only; not yet confirmed with physical calipers)"
+
+    parts: List[str] = []
+    if method and scan_rms is not None:
+        parts.append(f"{method}, ±{scan_rms:.3f} mm scan RMS")
+    elif method:
+        parts.append(method)
+    elif scan_rms is not None:
+        parts.append(f"±{scan_rms:.3f} mm scan RMS")
+
+    if rig_info is not None:
+        rig_label = (
+            f"AutoRig kinematic calibration {rig_info['status']}"
+            if rig_info.get("status")
+            else "AutoRig kinematic calibration valid"
+        )
+        if rig_info.get("reprojection_rms_mm") is not None:
+            rig_label += f" (±{rig_info['reprojection_rms_mm']:.3f} mm reproj RMS)"
+        parts.append(rig_label)
+
+    parts.append("no physical caliper check — spot-check tight bores/fits if critical")
+    return f"aruco_calibrated_scan ({'; '.join(parts)})"
+
+
 def build_and_write_job_spec(
     job_dir: Path,
     *,
@@ -180,6 +249,9 @@ def build_and_write_job_spec(
     real_measurement_mm: str = "",
     output_scale: float = 1.0,
     cad_context: Optional[Dict[str, Any]] = None,
+    calibration_method: Optional[str] = None,
+    calibration_rms_mm: Optional[float] = None,
+    rig_calibration: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build, validate (`meshkit.spec.validate_spec`), atomically write `spec.json`, and init `run/` ledger.
 
@@ -205,6 +277,14 @@ def build_and_write_job_spec(
     dimensions = _build_dimensions_from_cad_context(cad_context)
     source_ref = _resolve_spec_source_ref(job_path, mesh_path)
 
+    scan_rms = _sanitize_finite_nonneg_float(calibration_rms_mm)
+    rig_info = _sanitize_valid_rig_calibration(rig_calibration)
+    best_rms_mm = (
+        scan_rms
+        if scan_rms is not None
+        else (rig_info.get("reprojection_rms_mm") if rig_info is not None else None)
+    )
+
     has_real_measurement = bool(str(real_measurement_mm or "").strip())
     if scale_confirmed or has_real_measurement:
         if dimensions:
@@ -220,6 +300,8 @@ def build_and_write_job_spec(
             "scan_mm": ref_mm,
             "source": "user_confirmed_scale" if scale_confirmed else "user_real_measurement_mm",
         }
+        if best_rms_mm is not None:
+            scale_block["rms_mm"] = round(best_rms_mm, 4)
     elif scale_calibrated:
         if dimensions:
             ref_feat = dimensions[0]["name"]
@@ -232,8 +314,14 @@ def build_and_write_job_spec(
             "feature": ref_feat,
             "real_mm": ref_mm,
             "scan_mm": ref_mm,
-            "source": "aruco_calibrated_scan (ArUco mat calibration only; not yet confirmed with physical calipers)",
+            "source": _format_aruco_scale_source(
+                calibration_method=calibration_method,
+                calibration_rms_mm=calibration_rms_mm,
+                rig_calibration=rig_calibration,
+            ),
         }
+        if best_rms_mm is not None:
+            scale_block["rms_mm"] = round(best_rms_mm, 4)
     else:
         scale_block = {
             "status": "unconfirmed",

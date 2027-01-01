@@ -919,6 +919,105 @@ def _maybe_prepare_canonical_scan(
         return fallback
 
 
+_MAX_CALIBRATION_REPORT_BYTES = 2 * 1024 * 1024
+
+
+def _safe_nonneg_float(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    fval = float(value)
+    if not math.isfinite(fval) or fval < 0.0:
+        return None
+    return fval
+
+
+def _compact_valid_rig_calibration(raw_cal: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw_cal, dict) or raw_cal.get("valid") is not True:
+        return None
+    raw_status = str(raw_cal.get("status") or "").strip().lower()
+    reproj_rms: Optional[float] = None
+    for key in ("reprojection_rms_mm", "kinematic_surface_rms_mm", "rms_mm"):
+        cand = _safe_nonneg_float(raw_cal.get(key))
+        if cand is not None:
+            reproj_rms = round(cand, 4)
+            break
+    rot_rms_raw = _safe_nonneg_float(raw_cal.get("rotation_rms_deg"))
+    raw_profile = str(raw_cal.get("rig_profile") or "").strip()
+    return {
+        "valid": True,
+        "status": raw_status or None,
+        "reprojection_rms_mm": reproj_rms,
+        "rotation_rms_deg": round(rot_rms_raw, 4) if rot_rms_raw is not None else None,
+        "rig_profile": raw_profile or None,
+    }
+
+
+def _read_safe_json_within_scans(path: Path, *, max_bytes: int = _MAX_CALIBRATION_REPORT_BYTES) -> Optional[Dict[str, Any]]:
+    try:
+        if SCANS_DIR.is_symlink() or path.is_symlink():
+            return None
+        safe_path = ensure_within_dir(SCANS_DIR, path)
+        if safe_path.is_symlink() or not safe_path.is_file():
+            return None
+        if safe_path.stat().st_size > max_bytes:
+            return None
+        parsed = json.loads(safe_path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _extract_calibration_provenance(sdir: Path, sess_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Read scan metrology and valid AutoRig calibration provenance safely (symlink- & size-guarded)."""
+    meta = sess_meta if isinstance(sess_meta, dict) else {}
+    raw_met = meta.get("metrology") if isinstance(meta.get("metrology"), dict) else {}
+    metrology: Dict[str, Any] = dict(raw_met)
+
+    def _first_rms(src: Dict[str, Any]) -> Optional[float]:
+        for key in ("rms_error_mm", "rms_mm"):
+            cand = _safe_nonneg_float(src.get(key))
+            if cand is not None:
+                return cand
+        pdc = src.get("pose_direct_calibration")
+        if isinstance(pdc, dict):
+            return _safe_nonneg_float(pdc.get("rms_mm"))
+        return None
+
+    rms_mm = _first_rms(metrology)
+    cal_method = str(metrology.get("calibration_method") or "").strip() or None
+    preset = str(metrology.get("preset") or "").strip() or None
+    calibrated = metrology.get("calibrated") is True
+
+    if (rms_mm is None or cal_method is None) and not sdir.is_symlink():
+        out_dir = sdir / "output"
+        if not out_dir.is_symlink():
+            report = _read_safe_json_within_scans(out_dir / "calibration_report.json")
+            if isinstance(report, dict):
+                if rms_mm is None:
+                    rms_mm = _first_rms(report)
+                if cal_method is None:
+                    cal_method = str(report.get("calibration_method") or "").strip() or None
+                if preset is None:
+                    preset = str(report.get("preset") or "").strip() or None
+                if not calibrated and report.get("calibrated") is True:
+                    calibrated = True
+
+    scale_from_mat = cal_method not in ("handheld_known_dimension", "caliper_2pt")
+    rig_cal_clean = _compact_valid_rig_calibration(meta.get("rig_calibration"))
+    if rig_cal_clean is None:
+        global_rig = _read_safe_json_within_scans(SCANS_DIR / "_rig_calibration.json")
+        rig_cal_clean = _compact_valid_rig_calibration(global_rig)
+
+    return {
+        "calibrated": calibrated,
+        "calibration_method": cal_method,
+        "scale_from_mat": scale_from_mat,
+        "rms_mm": round(rms_mm, 4) if rms_mm is not None else None,
+        "preset": preset,
+        "rig_calibration": rig_cal_clean,
+    }
+
+
 def _maybe_build_and_write_job_spec(
     *,
     job_dir: Path,
@@ -935,6 +1034,9 @@ def _maybe_build_and_write_job_spec(
     output_scale: float = 1.0,
     scale_confirmed: bool = False,
     scale_calibrated: bool = False,
+    calibration_method: Optional[str] = None,
+    calibration_rms_mm: Optional[float] = None,
+    rig_calibration: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Lazily invoke Track 4B `backend.cad_agent.spec_builder.build_and_write_job_spec`."""
     try:
@@ -962,6 +1064,9 @@ def _maybe_build_and_write_job_spec(
             output_scale=output_scale,
             scale_confirmed=scale_confirmed,
             scale_calibrated=scale_calibrated,
+            calibration_method=calibration_method,
+            calibration_rms_mm=calibration_rms_mm,
+            rig_calibration=rig_calibration,
             prefix="rebuilt_cad_mm",
         )
         return res if isinstance(res, dict) else {"ok": True}
@@ -1559,20 +1664,18 @@ def _run_deterministic_analysis_sync(
     json_path = ensure_within_dir(SCANS_DIR, out_dir / "mesh_analysis.json")
     handoff_path = ensure_within_dir(SCANS_DIR, out_dir / "agent_handoff.md")
 
-    scale_calibrated = False
-    scale_from_mat = True
     sess_meta: Optional[Dict[str, Any]] = None
     sess_meta_path = sdir / "session.json"
-    if sess_meta_path.is_file():
+    if sess_meta_path.is_file() and not sess_meta_path.is_symlink():
         try:
             loaded_meta = json.loads(sess_meta_path.read_text(encoding="utf-8"))
             if isinstance(loaded_meta, dict):
                 sess_meta = loaded_meta
-                metrology = sess_meta.get("metrology") or {}
-                scale_calibrated = metrology.get("calibrated") is True
-                scale_from_mat = metrology.get("calibration_method") != "handheld_known_dimension"
         except Exception:
             pass
+    cal_prov = _extract_calibration_provenance(sdir, sess_meta)
+    scale_calibrated = bool(cal_prov["calibrated"])
+    scale_from_mat = bool(cal_prov["scale_from_mat"])
 
     work_dir = ensure_within_dir(
         SCANS_DIR,
@@ -1612,6 +1715,7 @@ def _run_deterministic_analysis_sync(
         "scan_id": scan_id,
         "mesh_path": rel_mesh,
         "canonical_scan": canonical_meta_json,
+        "calibration": cal_prov,
         "primitives": primitives,
         "scan_confidence": scan_confidence,
         "inspection": inspection,
@@ -1642,6 +1746,9 @@ def _run_deterministic_analysis_sync(
             output_scale=output_scale,
             scale_confirmed=scale_confirmed,
             scale_calibrated=scale_calibrated,
+            calibration_method=cal_prov["calibration_method"],
+            calibration_rms_mm=cal_prov["rms_mm"],
+            rig_calibration=cal_prov["rig_calibration"],
         )
 
     handoff_md = _render_handoff_markdown(
@@ -1659,6 +1766,9 @@ def _run_deterministic_analysis_sync(
         scale_from_mat=scale_from_mat,
         cad_context=cad_context,
         output_scale=output_scale,
+        calibration_method=cal_prov["calibration_method"],
+        calibration_rms_mm=cal_prov["rms_mm"],
+        rig_calibration=cal_prov["rig_calibration"],
     )
     handoff_path.write_text(handoff_md, encoding="utf-8")
 
@@ -1667,6 +1777,7 @@ def _run_deterministic_analysis_sync(
         "scan_id": scan_id,
         "mesh_path": rel_mesh,
         "canonical_scan": canonical_meta_json,
+        "calibration": cal_prov,
         "primitives": primitives,
         "scan_confidence": scan_confidence,
         "inspection": inspection,
@@ -4847,15 +4958,30 @@ async def _run_cad_agent_job(
                 step_export_hint = f"   - '{job_dir / 'rebuilt_cad_mm.step'}' (smooth B-Rep STEP via SolidCraft or './bin/meshkit step_export')\n"
                 source_hint = "   - editable parametric source script (.sc / .py / .json) + 'spec.json' + corner inspection sheet & comparison PNGs.\n"
 
-            scale_note_val = (
-                safe_meas
-                if safe_meas
-                else (
-                    "confirmed 1:1 mm by user in UI (set scale.status='confirmed' in spec.json)"
-                    if scale_confirmed
-                    else "(use calibrated scan scale; ArUco-only runs use scale.status='aruco_only' in spec.json)"
-                )
-            )
+            cal_prov = analysis.get("calibration") if isinstance(analysis.get("calibration"), dict) else {}
+            if safe_meas:
+                scale_note_val = safe_meas
+            elif scale_confirmed:
+                scale_note_val = "confirmed 1:1 mm by user in UI (set scale.status='confirmed' in spec.json)"
+            else:
+                cal_parts: list[str] = []
+                if cal_prov.get("calibration_method"):
+                    cal_parts.append(str(cal_prov["calibration_method"]))
+                if _safe_nonneg_float(cal_prov.get("rms_mm")) is not None:
+                    cal_parts.append(f"±{float(cal_prov['rms_mm']):.3f} mm scan RMS")
+                rig_info = _compact_valid_rig_calibration(cal_prov.get("rig_calibration"))
+                if rig_info is not None:
+                    rig_lbl = f"AutoRig {rig_info['status']}" if rig_info.get("status") else "AutoRig valid"
+                    if rig_info.get("reprojection_rms_mm") is not None:
+                        rig_lbl += f" ±{float(rig_info['reprojection_rms_mm']):.3f} mm reproj RMS"
+                    cal_parts.append(rig_lbl)
+                if cal_parts:
+                    scale_note_val = (
+                        f"(use calibrated scan scale: {', '.join(cal_parts)}; "
+                        "spec.json records scale.status='aruco_only' + rms_mm)"
+                    )
+                else:
+                    scale_note_val = "(use calibrated scan scale; ArUco-only runs use scale.status='aruco_only' in spec.json)"
             ctx_lines = _format_cad_context_note_lines(cad_context)
             ctx_block = ("\n" + "\n".join(ctx_lines)) if ctx_lines else ""
             scale_block = _format_output_scale_section(

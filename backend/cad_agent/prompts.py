@@ -445,6 +445,60 @@ def _format_output_scale_section(
     )
 
 
+def _format_calibration_provenance_line(
+    *,
+    scale_calibrated: bool,
+    scale_confirmed: bool,
+    scale_from_mat: bool,
+    calibration_method: Optional[str],
+    calibration_rms_mm: Optional[float],
+    rig_calibration: Optional[Dict[str, Any]],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Build `(summary_bullet, scale_note_suffix)` from scan metrology and valid rig calibration."""
+    parts: list[str] = []
+    method = _sanitize_untrusted_prompt_text(calibration_method, 80) if calibration_method else ""
+    if method:
+        parts.append(f"method={method}")
+    if (
+        not isinstance(calibration_rms_mm, bool)
+        and isinstance(calibration_rms_mm, (int, float))
+        and math.isfinite(float(calibration_rms_mm))
+        and float(calibration_rms_mm) >= 0.0
+    ):
+        parts.append(f"scan_rms=±{float(calibration_rms_mm):.3f} mm")
+    if isinstance(rig_calibration, dict) and rig_calibration.get("valid") is True:
+        raw_status = _sanitize_untrusted_prompt_text(rig_calibration.get("status"), 32).lower()
+        rig_label = f"rig_calibration={raw_status or 'valid'}"
+        rig_rms: Optional[float] = None
+        for key in ("reprojection_rms_mm", "kinematic_surface_rms_mm", "rms_mm"):
+            cand = rig_calibration.get(key)
+            if (
+                not isinstance(cand, bool)
+                and isinstance(cand, (int, float))
+                and math.isfinite(float(cand))
+                and float(cand) >= 0.0
+            ):
+                rig_rms = float(cand)
+                break
+        if rig_rms is not None:
+            rig_label += f" (±{rig_rms:.3f} mm reproj RMS)"
+        parts.append(rig_label)
+    if not parts:
+        return None, None
+    joined = ", ".join(parts)
+    if scale_confirmed:
+        bullet = f"- **Scale & Rig Calibration:** {joined} — user-confirmed 1:1 mm scale."
+        return bullet, None
+    if scale_calibrated and scale_from_mat:
+        bullet = (
+            f"- **Scale & Rig Calibration:** {joined} — calibrated 1:1 mm scan scale "
+            "(non-blocking `aruco_only` in `spec.json` unless caliper-confirmed; only flag tight bores or critical mating fits for caliper spot-checks)."
+        )
+        return bullet, joined
+    bullet = f"- **Scale & Rig Calibration:** {joined} — calibrated 1:1 mm scan scale."
+    return bullet, joined
+
+
 def _render_handoff_markdown(
     scan_id: str,
     part_name: str,
@@ -460,6 +514,9 @@ def _render_handoff_markdown(
     scale_from_mat: bool = True,
     cad_context: Optional[Dict[str, Any]] = None,
     output_scale: float = 1.0,
+    calibration_method: Optional[str] = None,
+    calibration_rms_mm: Optional[float] = None,
+    rig_calibration: Optional[Dict[str, Any]] = None,
 ) -> str:
     insp = analysis.get("inspection") or {}
     ext = insp.get("extents_mm") or {}
@@ -468,10 +525,23 @@ def _render_handoff_markdown(
     circles = feats.get("circular_features") or []
     wall = feats.get("wall_thickness_mm") or {}
     mcp_cfg = build_universal_mcp_config(cad_adapter, cad_settings)
+    cal_bullet, cal_note_suffix = _format_calibration_provenance_line(
+        scale_calibrated=scale_calibrated,
+        scale_confirmed=scale_confirmed,
+        scale_from_mat=scale_from_mat,
+        calibration_method=calibration_method,
+        calibration_rms_mm=calibration_rms_mm,
+        rig_calibration=rig_calibration,
+    )
     if scale_confirmed or str(real_measurement_mm or "").strip():
         scale_default_note = "(confirmed 1:1 mm by user in UI — record scale.status='confirmed' in spec.json)"
     elif scale_calibrated and scale_from_mat:
-        scale_default_note = "(use calibrated ArUco scale) — record scale.status='aruco_only' in spec.json until caliper-confirmed"
+        if cal_note_suffix:
+            scale_default_note = (
+                f"(use calibrated ArUco scale: {cal_note_suffix}) — record scale.status='aruco_only' in spec.json until caliper-confirmed"
+            )
+        else:
+            scale_default_note = "(use calibrated ArUco scale) — record scale.status='aruco_only' in spec.json until caliper-confirmed"
     elif scale_calibrated:
         scale_default_note = "(the scan is already scaled to one dimension the user measured; use its millimetres)"
     else:
@@ -488,6 +558,7 @@ def _render_handoff_markdown(
         f"- **Target CAD Adapter:** `{cad_adapter}`",
         f"- **Target Material:** `{material or 'PETG'}`",
         f"- **Measured Bounding Box:** `{ext.get('x', '?')} × {ext.get('y', '?')} × {ext.get('z', '?')} mm` (watertight=`{insp.get('watertight')}`, scale=`{insp.get('scale_sanity')}`, aruco_calibrated=`{scale_calibrated and scale_from_mat}`, scaled_to_user_dimension=`{scale_calibrated and not scale_from_mat}`)",
+        *([cal_bullet] if cal_bullet else []),
         f"- **Estimated Wall Thickness:** median `{wall.get('median_mm')}` mm / P10 `{wall.get('p10_mm')}` mm",
         f"- **Detected Circular Holes/Bosses:** `{len(circles)}`",
         f"- **Printability QA:** printable=`{qa.get('printable')}`, overhang>45°=`{qa.get('overhang_gt45_pct')}%`, recommended=`{qa.get('recommended_orientation')}`",
