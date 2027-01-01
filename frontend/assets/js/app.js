@@ -1028,7 +1028,7 @@ import {
       const opensIn = file.opens_in || "your slicer";
       const intro = file.settings_embedded
         ? `Open it in ${opensIn}. These settings are already in the file, so you can check the preview, pick the spool and print.`
-        : `This file holds the part in its chosen position, but not the settings. Enter the ones below in your slicer.`;
+        : `This file holds the part in its chosen position, but not the settings. ${settings.length ? "Enter the ones below in your slicer." : "Set them in your slicer."}`;
       return `
         <div class="slicer-file-card${file.settings_embedded ? "" : " no-settings"}">
           <div class="slicer-file-head">

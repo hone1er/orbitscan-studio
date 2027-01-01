@@ -52,18 +52,18 @@ def test_opens_the_scan(scans: Path, local: TestClient) -> None:
     _box(_project(scans, metrology=SCAN) / "calibrated_part_mm.stl")
     res = _open(local)
     assert res.status_code == 200, res.text
-    assert (res.json()["filename"], res.json()["slicer"]) == ("calibrated_part_mm.stl", "Bambu Studio")
+    assert (res.json()["filename"], res.json()["slicer"]) == ("House_calibrated_part_mm.stl", "Bambu Studio")
 
 
 def test_failed_cad_is_never_printed_and_an_accepted_change_is(scans: Path, local: TestClient) -> None:
     out = _project(scans, metrology=SCAN, cad_rebuild={"promoted": False, "grade": "FAIL", "stl_url": "x"})
     _box(out / "calibrated_part_mm.stl")
     _box(out / "rebuilt_cad_mm.stl")
-    assert _open(local).json()["filename"] == "calibrated_part_mm.stl"
+    assert _open(local).json()["filename"] == "House_calibrated_part_mm.stl"
 
     # A change the user asked for differs from the scan on purpose, so its grade can be FAIL.
     _project(scans, metrology=SCAN, cad_rebuild={"promoted": True, "grade": "FAIL", "stl_url": "x"})
-    assert _open(local).json()["filename"] == "rebuilt_cad_mm.stl"
+    assert _open(local).json()["filename"] == "House_rebuilt_cad_mm.stl"
 
 
 def test_a_scan_without_real_size_is_refused(scans: Path, local: TestClient) -> None:

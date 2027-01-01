@@ -389,7 +389,7 @@ def test_one_version_can_be_opened_in_the_slicer(cleaned_project) -> None:
     ):
         r = client.post(f"{base}/open-in-slicer", json=body)
         assert r.status_code == 200, r.text
-        assert opened[-1] == name
+        assert opened[-1] == f"Versions_{name}"  # the title bar shows the part
         assert r.json()["source"] == source and r.json()["stl_url"] == f"{base}/artifacts/{name}"
 
     opened.clear()

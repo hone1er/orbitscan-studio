@@ -71,7 +71,7 @@ from backend.security import (
 from backend.bonjour import BonjourAdvertiser
 from backend import process_launcher
 from backend.job_memory_guard import JobMemoryGuard
-from backend.part_names import part_slug, project_name, with_part_name
+from backend.part_names import copy_named_after_part, part_slug, project_name, with_part_name
 from backend.job_runner import heavy_job_runner, reconcile_on_startup
 from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
@@ -9230,9 +9230,10 @@ async def open_session_model_in_slicer(request: Request, session_id: str, payloa
             "stl_url": stl_url,
             "source": source,
         }
+    named_dir = ensure_within_dir(safe_out_dir, safe_out_dir / "printer_dispatch")
     result = await asyncio.to_thread(
         launch_3mf_in_slicer,
-        safe_stl,
+        await asyncio.to_thread(copy_named_after_part, safe_stl, named_dir, data.get("name")),
         slicer_id=str(payload.get("slicer") or "auto"),
     )
     return {**result, "stl_url": stl_url, "source": source}

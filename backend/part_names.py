@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -39,3 +40,12 @@ def with_part_name(filename: str, part_name: Any) -> str:
     if not slug or not filename or filename.lower().endswith(_KEEP_NAME) or filename.lower().startswith(slug.lower()):
         return filename
     return f"{slug}_{filename}"
+
+
+def copy_named_after_part(model: Path, folder: Path, part_name: Any) -> Path:
+    """Copy a model under the part's name, for a slicer's title bar or a printer's screen."""
+    named = with_part_name(model.name, part_name)
+    if named == model.name:
+        return model
+    folder.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copy2(model, folder / named))
