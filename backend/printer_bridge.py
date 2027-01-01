@@ -34,12 +34,12 @@ import shutil
 import socket
 import ssl
 import struct
-import subprocess
 import sys
 import tempfile
 import uuid
+import xml.etree.ElementTree as ET
 import zipfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -413,6 +413,156 @@ def parse_bambu_filaments_from_print_report(print_obj: Dict[str, Any]) -> List[D
     return filaments[:_MAX_SYNCED_FILAMENTS]
 
 
+def _sanitize_nozzle_dict(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    raw_dia = raw.get("diameter_mm") if raw.get("diameter_mm") is not None else raw.get("diameter")
+    try:
+        dia = float(raw_dia)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(dia) and 0.15 <= dia <= 1.2):
+        return None
+    raw_id = str(raw.get("id") or "").strip()[:32]
+    ext_id = _safe_int(raw.get("extruder_id"))
+    if not raw_id:
+        raw_id = f"e{ext_id}" if ext_id is not None else f"{dia:.1f}"
+    ntype = str(raw.get("nozzle_type") or raw.get("type") or "").strip()[:48]
+    return {
+        "id": raw_id,
+        "extruder_id": ext_id,
+        "diameter_mm": round(dia, 2),
+        "nozzle_type": ntype,
+        "installed": bool(raw.get("installed", True)),
+    }
+
+
+def _sanitize_unidentified_slots(raw: Any) -> List[Dict[str, str]]:
+    """Slots holding a spool whose filament type the printer does not know."""
+    out: List[Dict[str, str]] = []
+    for item in (raw if isinstance(raw, list) else [])[:_MAX_SYNCED_FILAMENTS]:
+        if not isinstance(item, dict):
+            continue
+        slot_key = _normalize_selected_filament_slot(item.get("slot_key"))
+        if slot_key and slot_key not in ("printer_default", "auto_match"):
+            out.append({"slot_key": slot_key, "slot_label": str(item.get("slot_label") or slot_key)[:24]})
+    return out
+
+
+def parse_bambu_unidentified_slots(print_obj: Dict[str, Any]) -> List[Dict[str, str]]:
+    """List AMS slots that hold a spool (`tray_exist_bits`) but report no filament type."""
+    ams_root = print_obj.get("ams") if isinstance(print_obj, dict) else None
+    if not isinstance(ams_root, dict):
+        return []
+    try:
+        exist_bits = int(str(ams_root.get("tray_exist_bits") or "0"), 16)
+    except ValueError:
+        return []
+    out: List[Dict[str, str]] = []
+    for unit in ams_root.get("ams") if isinstance(ams_root.get("ams"), list) else []:
+        unit_id = _safe_int(unit.get("id")) if isinstance(unit, dict) else None
+        if unit_id is None or not 0 <= unit_id <= 3:
+            continue
+        for tray in unit.get("tray") if isinstance(unit.get("tray"), list) else []:
+            tray_id = _safe_int(tray.get("id")) if isinstance(tray, dict) else None
+            if tray_id is None or not 0 <= tray_id <= 3 or str(tray.get("tray_type") or "").strip():
+                continue
+            if exist_bits >> (unit_id * 4 + tray_id) & 1:
+                out.append({"slot_key": f"ams:{unit_id}:{tray_id}", "slot_label": f"{'ABCD'[unit_id]}{tray_id + 1}"})
+    return out
+
+
+def parse_bambu_nozzles_from_print_report(print_obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parse installed nozzle telemetry from multi-nozzle (H2C/H2D) and legacy single-nozzle Bambu MQTT reports."""
+    if not isinstance(print_obj, dict):
+        return []
+    nozzles: List[Dict[str, Any]] = []
+    seen_keys: set[Tuple[str, Optional[int], float]] = set()
+
+    def _add(entry: Optional[Dict[str, Any]]) -> None:
+        if entry is None:
+            return
+        key = (entry["id"], entry["extruder_id"], entry["diameter_mm"])
+        if key in seen_keys or len(nozzles) >= 16:
+            return
+        seen_keys.add(key)
+        nozzles.append(entry)
+
+    dev = print_obj.get("device") if isinstance(print_obj.get("device"), dict) else {}
+    dev_nozzle = dev.get("nozzle") if isinstance(dev.get("nozzle"), dict) else {}
+    noz_info = dev_nozzle.get("info")
+    exist_mask = _safe_int(dev_nozzle.get("exist"))
+    if isinstance(noz_info, list):
+        for idx, item in enumerate(noz_info):
+            if not isinstance(item, dict):
+                continue
+            dia_raw = item.get("diameter") if item.get("diameter") is not None else item.get("nozzle_diameter")
+            noz_id = _safe_int(item.get("id"))
+            ext_id = _safe_int(item.get("extruder_id"))
+            # H2C lists the two toolhead nozzles as ids 0-1 and its hotend rack as ids 16+.
+            if ext_id is None and noz_id is not None and noz_id < 16:
+                ext_id = noz_id
+            installed = item.get("installed", True)
+            if exist_mask is not None and noz_id is not None and 0 <= noz_id < 64:
+                installed = bool(exist_mask >> noz_id & 1)
+            ntype = str(item.get("type") or "")
+            raw_id = str(item.get("id") if item.get("id") is not None else idx)
+            _add(_sanitize_nozzle_dict({
+                "id": raw_id,
+                "extruder_id": ext_id,
+                "diameter_mm": dia_raw,
+                "nozzle_type": ntype,
+                "installed": installed,
+            }))
+
+    dev_ext = dev.get("extruder") if isinstance(dev.get("extruder"), dict) else {}
+    ext_info = dev_ext.get("info")
+    if isinstance(ext_info, list) and not nozzles:
+        for idx, item in enumerate(ext_info):
+            if not isinstance(item, dict):
+                continue
+            _add(_sanitize_nozzle_dict({
+                "id": str(item.get("id") if item.get("id") is not None else idx),
+                "extruder_id": _safe_int(item.get("id") if item.get("id") is not None else idx),
+                "diameter_mm": item.get("nozzle_diameter") if item.get("nozzle_diameter") is not None else item.get("diameter"),
+                "nozzle_type": str(item.get("nozzle_type") or item.get("type") or ""),
+                "installed": item.get("installed", True),
+            }))
+
+    raw_dias = dev_nozzle.get("nozzle_diameters") or print_obj.get("nozzle_diameters")
+    if isinstance(raw_dias, list) and not nozzles:
+        for idx, dval in enumerate(raw_dias):
+            _add(_sanitize_nozzle_dict({
+                "id": str(idx),
+                "extruder_id": idx,
+                "diameter_mm": dval,
+                "nozzle_type": "",
+                "installed": True,
+            }))
+
+    if not nozzles and print_obj.get("nozzle_diameter") is not None:
+        raw_nd = print_obj.get("nozzle_diameter")
+        if isinstance(raw_nd, list):
+            for idx, dval in enumerate(raw_nd):
+                _add(_sanitize_nozzle_dict({
+                    "id": str(idx),
+                    "extruder_id": idx,
+                    "diameter_mm": dval,
+                    "nozzle_type": str(print_obj.get("nozzle_type") or ""),
+                    "installed": True,
+                }))
+        else:
+            _add(_sanitize_nozzle_dict({
+                "id": "0",
+                "extruder_id": 0,
+                "diameter_mm": raw_nd,
+                "nozzle_type": str(print_obj.get("nozzle_type") or ""),
+                "installed": True,
+            }))
+
+    return nozzles
+
+
 def format_filament_label(tray: Dict[str, Any]) -> str:
     """Format a synced tray into a concise human-readable label for UI dropdowns and notes."""
     unit_label = str(tray.get("unit_label") or "").strip()
@@ -602,6 +752,8 @@ def sanitize_connection_public(conn: Dict[str, Any]) -> Dict[str, Any]:
     """Return a public representation with zero raw credentials or unmasked serials."""
     synced_raw = conn.get("synced_filaments") if isinstance(conn.get("synced_filaments"), list) else []
     synced_filaments = [t for t in (_sanitize_tray_dict(item) for item in synced_raw[:_MAX_SYNCED_FILAMENTS]) if t is not None]
+    nozzles_raw = conn.get("synced_nozzles") if isinstance(conn.get("synced_nozzles"), list) else []
+    synced_nozzles = [n for n in (_sanitize_nozzle_dict(item) for item in nozzles_raw[:16]) if n is not None]
     return {
         "id": str(conn.get("id") or ""),
         "name": str(conn.get("name") or ""),
@@ -621,6 +773,8 @@ def sanitize_connection_public(conn: Dict[str, Any]) -> Dict[str, Any]:
         "ams_slot": _normalize_ams_slot(conn.get("ams_slot", 0), 0),
         "selected_filament_slot": _normalize_selected_filament_slot(conn.get("selected_filament_slot")),
         "synced_filaments": synced_filaments,
+        "synced_nozzles": synced_nozzles,
+        "unidentified_slots": _sanitize_unidentified_slots(conn.get("unidentified_slots")),
         "filaments_synced_at": str(conn.get("filaments_synced_at") or ""),
         "bed_leveling": bool(conn.get("bed_leveling", True)),
         "timelapse": bool(conn.get("timelapse", False)),
@@ -743,10 +897,15 @@ async def upsert_connection(payload: Dict[str, Any]) -> Dict[str, Any]:
     host_changed = bool(existing and str(existing.get("host") or "").strip().lower() != clean_host)
 
     synced_filaments: List[Dict[str, Any]] = []
+    synced_nozzles: List[Dict[str, Any]] = []
+    unidentified_slots: List[Dict[str, str]] = []
     filaments_synced_at = ""
     if existing and not host_changed:
         raw_synced = existing.get("synced_filaments") if isinstance(existing.get("synced_filaments"), list) else []
         synced_filaments = [t for t in (_sanitize_tray_dict(x) for x in raw_synced[:_MAX_SYNCED_FILAMENTS]) if t is not None]
+        raw_nozzles = existing.get("synced_nozzles") if isinstance(existing.get("synced_nozzles"), list) else []
+        synced_nozzles = [n for n in (_sanitize_nozzle_dict(x) for x in raw_nozzles[:16]) if n is not None]
+        unidentified_slots = _sanitize_unidentified_slots(existing.get("unidentified_slots"))
         filaments_synced_at = str(existing.get("filaments_synced_at") or "")
 
     if "selected_filament_slot" in payload:
@@ -799,6 +958,8 @@ async def upsert_connection(payload: Dict[str, Any]) -> Dict[str, Any]:
         "ams_slot": ams_slot,
         "selected_filament_slot": selected_filament_slot,
         "synced_filaments": synced_filaments,
+        "synced_nozzles": synced_nozzles,
+        "unidentified_slots": unidentified_slots,
         "filaments_synced_at": filaments_synced_at,
         "bed_leveling": bool(payload.get("bed_leveling", (existing or {}).get("bed_leveling", True))),
         "timelapse": bool(payload.get("timelapse", (existing or {}).get("timelapse", False))),
@@ -844,7 +1005,13 @@ def delete_connection(conn_id: str) -> Dict[str, Any]:
     return {"ok": True, "deleted": clean, **list_connections_payload()}
 
 
-def _persist_synced_filaments(conn_id: str, filaments: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _persist_synced_filaments(
+    conn_id: str,
+    filaments: Optional[List[Dict[str, Any]]],
+    nozzles: Optional[List[Dict[str, Any]]] = None,
+    unidentified_slots: Optional[List[Dict[str, str]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Cache printer telemetry; `None` keeps the value already stored."""
     clean = str(conn_id or "").strip()
     if not clean:
         return None
@@ -852,18 +1019,25 @@ def _persist_synced_filaments(conn_id: str, filaments: List[Dict[str, Any]]) -> 
     idx = next((i for i, c in enumerate(store["connections"]) if str(c.get("id") or "") == clean), None)
     if idx is None:
         return None
-    sanitized = [t for t in (_sanitize_tray_dict(x) for x in filaments[:_MAX_SYNCED_FILAMENTS]) if t is not None]
-    synced_at = _now_iso()
     rec = dict(store["connections"][idx])
-    rec["synced_filaments"] = sanitized
-    rec["filaments_synced_at"] = synced_at
+    if filaments is not None:
+        rec["synced_filaments"] = [
+            t for t in (_sanitize_tray_dict(x) for x in filaments[:_MAX_SYNCED_FILAMENTS]) if t is not None
+        ]
+        rec["filaments_synced_at"] = _now_iso()
+    if unidentified_slots is not None:
+        rec["unidentified_slots"] = _sanitize_unidentified_slots(unidentified_slots)
+    if nozzles:
+        sanitized_noz = [n for n in (_sanitize_nozzle_dict(x) for x in nozzles[:16]) if n is not None]
+        if sanitized_noz:
+            rec["synced_nozzles"] = sanitized_noz
     store["connections"][idx] = rec
     _save_store(store)
     return rec
 
 
 def list_synced_filaments_payload(conn_id: Optional[str] = None) -> Dict[str, Any]:
-    """Read cached synced filaments from `_printer_connections.json` without network I/O."""
+    """Read cached synced filaments and nozzles from `_printer_connections.json` without network I/O."""
     req_id = None if conn_id in (None, "", "active") else str(conn_id).strip()
     conn = get_active_connection_raw(req_id)
     if conn is None:
@@ -878,6 +1052,8 @@ def list_synced_filaments_payload(conn_id: Optional[str] = None) -> Dict[str, An
             "use_ams": False,
             "ams_slot": 0,
             "filaments": [],
+            "synced_nozzles": [],
+            "unidentified_slots": [],
             "count": 0,
         }
     pub = sanitize_connection_public(conn)
@@ -893,6 +1069,8 @@ def list_synced_filaments_payload(conn_id: Optional[str] = None) -> Dict[str, An
         "use_ams": pub["use_ams"],
         "ams_slot": pub["ams_slot"],
         "filaments": fils,
+        "synced_nozzles": pub["synced_nozzles"],
+        "unidentified_slots": pub["unidentified_slots"],
         "count": len(fils),
     }
 
@@ -1103,31 +1281,50 @@ def _index_bbl_filament_bases(fil_dir_str: str) -> Tuple[Dict[str, Tuple[str, ..
     )
 
 
-def _find_bbl_filament_for_bases(fil_dir: Path, base_names: Tuple[str, ...], tags: Tuple[str, ...]) -> Optional[Path]:
+def _filament_compatible_with_nozzle(filename: str, nozzle_s: str) -> bool:
+    """Reject filament profiles pinned to a DIFFERENT nozzle diameter than `nozzle_s`."""
+    m = re.search(r"\b(\d\.\d)\s+nozzle\b", filename.lower())
+    if m is None:
+        return True
+    return m.group(1) == nozzle_s
+
+
+def _find_bbl_filament_for_bases(
+    fil_dir: Path,
+    base_names: Tuple[str, ...],
+    tags: Tuple[str, ...],
+    *,
+    nozzle_s: str = "0.4",
+) -> Optional[Path]:
     if not base_names or not tags:
         return None
     base_set = {b.lower() for b in base_names}
     base_prefixes = tuple(re.sub(r"\s*@base$", "", b, flags=re.IGNORECASE).strip().lower() for b in base_names)
     for tag in tags:
-        tag_candidates: List[Path] = []
-        for p in sorted(fil_dir.rglob(f"*@BBL {tag}.json")):
-            if "0.2 nozzle" in p.name:
+        exact_noz: List[Path] = []
+        generic_tag: List[Path] = []
+        for p in sorted(fil_dir.rglob(f"*@BBL {tag}*.json")):
+            if not _filament_compatible_with_nozzle(p.name, nozzle_s):
                 continue
-            tag_candidates.append(p)
-        # First pass: exact JSON "inherits" match
-        for p in tag_candidates:
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            inherits = str(data.get("inherits") or "").strip().lower()
-            if inherits and inherits in base_set:
-                return p
-        # Second pass: filename stem prefix match
-        for p in tag_candidates:
-            low_name = p.name.lower()
-            if any(pref and low_name.startswith(pref) for pref in base_prefixes):
-                return p
+            if f" {nozzle_s} nozzle" in p.name.lower():
+                exact_noz.append(p)
+            else:
+                generic_tag.append(p)
+        for group in (exact_noz, generic_tag):
+            # First pass: exact JSON "inherits" match
+            for p in group:
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                inherits = str(data.get("inherits") or "").strip().lower()
+                if inherits and inherits in base_set:
+                    return p
+            # Second pass: filename stem prefix match
+            for p in group:
+                low_name = p.name.lower()
+                if any(pref and low_name.startswith(pref) for pref in base_prefixes):
+                    return p
     return None
 
 
@@ -1313,24 +1510,41 @@ def resolve_slicer_profiles(
     proc_dir = bbl_root / "process"
     if proc_dir.is_dir() and tags:
         lh = str(layer_height_mm or "0.20")
+        try:
+            target_lh = float(lh)
+        except ValueError:
+            target_lh = 0.20
         for tag in tags:
-            pats: List[str] = []
             if nozzle_s != "0.4":
-                pats.extend([
-                    f"{lh}mm Standard @BBL {tag} {nozzle_s} nozzle.json",
-                    f"{lh}mm Strength @BBL {tag} {nozzle_s} nozzle.json",
-                    f"*{lh}mm*{tag}*{nozzle_s} nozzle*.json",
-                ])
-            pats.extend([
-                f"{lh}mm Standard @BBL {tag}.json",
-                f"{lh}mm Strength @BBL {tag}.json",
-                f"*{lh}mm*{tag}*.json",
-            ])
-            for pat in pats:
-                matches = sorted(proc_dir.glob(pat))
-                if matches:
-                    process_file = matches[0]
+                cands = [
+                    p for p in sorted(proc_dir.glob(f"*@BBL {tag} {nozzle_s} nozzle.json"))
+                    if "template" not in p.name.lower()
+                ]
+            else:
+                cands = [
+                    p for p in sorted(proc_dir.glob(f"*@BBL {tag}.json"))
+                    if "template" not in p.name.lower() and " nozzle" not in p.name.lower()
+                ]
+            if not cands:
+                continue
+            for pat in (
+                f"{lh}mm Standard",
+                f"{lh}mm Balanced Quality",
+                f"{lh}mm Balanced Strength",
+                f"{lh}mm High Quality",
+                f"{lh}mm Strength",
+                f"{lh}mm Optimal",
+                f"{lh}mm",
+            ):
+                hit = next((p for p in cands if p.name.startswith(pat)), None)
+                if hit is not None:
+                    process_file = hit
                     break
+            if process_file is None:
+                def _lh_dist(p: Path) -> float:
+                    m = re.match(r"^(\d+\.\d+)mm", p.name)
+                    return abs(float(m.group(1)) - target_lh) if m else 9.9
+                process_file = min(cands, key=_lh_dist)
             if process_file is not None:
                 break
 
@@ -1343,7 +1557,7 @@ def resolve_slicer_profiles(
         by_id, by_name = _index_bbl_filament_bases(str(fil_dir))
         clean_fid = str(filament_id or "").strip().upper()
         if clean_fid and clean_fid in by_id:
-            hit = _find_bbl_filament_for_bases(fil_dir, by_id[clean_fid], tags)
+            hit = _find_bbl_filament_for_bases(fil_dir, by_id[clean_fid], tags, nozzle_s=nozzle_s)
             if hit is not None:
                 filament_file = hit
                 filament_match_source = "filament_id"
@@ -1356,17 +1570,18 @@ def resolve_slicer_profiles(
                     if clean_fname in b_disp or b_disp.endswith(clean_fname):
                         base_hits.extend(b_list)
             if base_hits:
-                hit = _find_bbl_filament_for_bases(fil_dir, tuple(dict.fromkeys(base_hits)), tags)
+                hit = _find_bbl_filament_for_bases(fil_dir, tuple(dict.fromkeys(base_hits)), tags, nozzle_s=nozzle_s)
                 if hit is not None:
                     filament_file = hit
                     filament_match_source = "filament_name"
             if filament_file is None:
                 for tag in tags:
                     matches = [
-                        p for p in sorted(fil_dir.rglob(f"*@BBL {tag}.json"))
-                        if "0.2 nozzle" not in p.name and clean_fname in p.name.lower()
+                        p for p in sorted(fil_dir.rglob(f"*@BBL {tag}*.json"))
+                        if _filament_compatible_with_nozzle(p.name, nozzle_s) and clean_fname in p.name.lower()
                     ]
                     if matches:
+                        matches.sort(key=lambda p: (0 if f" {nozzle_s} nozzle" in p.name.lower() else 1, p.name))
                         filament_file = matches[0]
                         filament_match_source = "filament_name"
                         break
@@ -1374,11 +1589,16 @@ def resolve_slicer_profiles(
         if filament_file is None:
             for tag in tags:
                 for pat in (
+                    f"Generic {mat_label} @BBL {tag} {nozzle_s} nozzle.json",
                     f"Generic {mat_label} @BBL {tag}.json",
+                    f"Bambu {mat_label} Basic @BBL {tag} {nozzle_s} nozzle.json",
                     f"Bambu {mat_label} Basic @BBL {tag}.json",
                     f"*{mat_label}*{tag}*.json",
                 ):
-                    matches = [p for p in sorted(fil_dir.glob(pat)) if "0.2 nozzle" not in p.name]
+                    matches = [
+                        p for p in sorted(fil_dir.glob(pat))
+                        if _filament_compatible_with_nozzle(p.name, nozzle_s)
+                    ]
                     if matches:
                         filament_file = matches[0]
                         filament_match_source = "generic_material"
@@ -1518,6 +1738,110 @@ def _extract_3mf_mesh_to_stl(src_3mf: Path, dst_stl: Path) -> Path:
     return src_3mf
 
 
+def _norm_cfg_val(v: Any) -> str:
+    if isinstance(v, list):
+        return str(v[0]) if v else ""
+    return str(v)
+
+
+def _stamp_different_settings_3mf(
+    path_3mf: Path,
+    bbl_root: Optional[Path],
+    proc_overrides: Dict[str, Any],
+    *,
+    extra_filament_keys: Sequence[str] = (),
+    extra_machine_keys: Sequence[str] = (),
+) -> None:
+    """Stamp `different_settings_to_system` so Bambu Studio GUI shows Print Prep overrides on open."""
+    if not path_3mf.is_file() or path_3mf.is_symlink():
+        return
+    try:
+        with zipfile.ZipFile(path_3mf, "r") as zin:
+            if "Metadata/project_settings.config" not in zin.namelist():
+                return
+            cfg = json.loads(zin.read("Metadata/project_settings.config").decode("utf-8"))
+            if not isinstance(cfg, dict):
+                return
+            sys_cfg: Dict[str, Any] = {}
+            preset = str(cfg.get("print_settings_id") or "").strip()
+            if bbl_root is not None and preset:
+                proc_dir = bbl_root / "process"
+                cand = proc_dir / f"{preset}.json"
+                if cand.is_file():
+                    try:
+                        sys_cfg = _flatten_bbl_profile(cand, proc_dir)
+                    except Exception:
+                        sys_cfg = {}
+            skip = {
+                "name", "from", "inherits", "include", "version", "setting_id",
+                "print_settings_id", "different_settings_to_system", "compatible_printers",
+            }
+            proc_diff = sorted(
+                k for k in proc_overrides
+                if k not in skip and k in cfg and (not sys_cfg or k not in sys_cfg or _norm_cfg_val(cfg[k]) != _norm_cfg_val(sys_cfg[k]))
+            )
+            ds = list(cfg.get("different_settings_to_system") or ["", "", ""])
+            while len(ds) < 3:
+                ds.append("")
+
+            def _merge(idx: int, keys: Sequence[str]) -> None:
+                if not keys:
+                    return
+                existing = [x for x in str(ds[idx] or "").split(";") if x]
+                ds[idx] = ";".join(sorted(set(existing) | set(keys)))
+
+            _merge(0, proc_diff)
+            _merge(1, extra_filament_keys)
+            _merge(2, extra_machine_keys)
+            cfg["different_settings_to_system"] = ds
+            new_bytes = json.dumps(cfg, indent=4).encode("utf-8")
+            tmp_path = path_3mf.with_name(f".{path_3mf.name}.diff.tmp")
+            with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    if item.filename == "Metadata/project_settings.config":
+                        zout.writestr(item, new_bytes)
+                    else:
+                        zout.writestr(item, zin.read(item.filename))
+        os.replace(tmp_path, path_3mf)
+    except Exception:
+        pass
+
+
+def _extract_slice_summary(path_3mf: Path) -> Dict[str, Any]:
+    """Read compact `support_used` / time / weight / nozzle telemetry from a sliced `.gcode.3mf`."""
+    if path_3mf.suffix.lower() != ".3mf" or not path_3mf.is_file() or path_3mf.is_symlink():
+        return {}
+    try:
+        with zipfile.ZipFile(path_3mf, "r") as zf:
+            if "Metadata/slice_info.config" not in zf.namelist():
+                return {}
+            root = ET.fromstring(zf.read("Metadata/slice_info.config"))
+    except Exception:
+        return {}
+    meta: Dict[str, str] = {}
+    for elem in root.findall(".//plate/metadata"):
+        k = elem.attrib.get("key")
+        v = elem.attrib.get("value")
+        if k and v is not None:
+            meta[k] = v
+    summary: Dict[str, Any] = {}
+    if "support_used" in meta:
+        summary["support_used"] = meta["support_used"].strip().lower() == "true"
+    if "prediction" in meta:
+        try:
+            summary["prediction_s"] = int(float(meta["prediction"]))
+        except ValueError:
+            pass
+    if "weight" in meta:
+        try:
+            summary["weight_g"] = round(float(meta["weight"]), 2)
+        except ValueError:
+            pass
+    if "nozzle_diameters" in meta:
+        summary["nozzle_diameters"] = meta["nozzle_diameters"].strip()
+    return summary
+
+
 def validate_sliced_artifact(path: Path) -> Tuple[bool, str]:
     """Validate that a sliced `.gcode.3mf` or `.gcode` file is non-empty and actually contains G-code."""
     if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
@@ -1554,7 +1878,7 @@ def _ensure_bambu_headless_prefs_macos() -> None:
         return
     _BAMBU_PREFS_CONFIGURED = True
     try:
-        subprocess.run(
+        process_launcher.run_cmd(
             ["defaults", "write", "com.bambulab.bambu-studio", "ApplePersistenceIgnoreState", "-bool", "YES"],
             capture_output=True,
             timeout=5,
@@ -1586,11 +1910,17 @@ async def slice_model_for_printer(
         if str(conn.get("material_override") or "match_project") == "match_project"
         else str(conn.get("material_override"))
     )
+    # The slicer runs from a scratch directory, so its path arguments must be absolute.
+    model_path, out_dir = Path(os.path.abspath(model_path)), Path(os.path.abspath(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = _SAFE_FILENAME_RE.sub("_", model_path.stem).strip("._") or "orbitscan_part"
 
     filament_preset_name: Optional[str] = None
     filament_match_source: Optional[str] = None
+    stamp_bbl_root: Optional[Path] = None
+    stamp_proc_overrides: Dict[str, Any] = {}
+    stamp_fil_keys: List[str] = []
+    stamp_mach_keys: List[str] = []
     with tempfile.TemporaryDirectory(prefix="orbitscan_slice_cfg_", dir=str(out_dir)) as cfg_td:
         cfg_dir = Path(cfg_td)
         if slicer_info["family"] == "bambu":
@@ -1635,6 +1965,8 @@ async def slice_model_for_printer(
                         nozzle_hint = pp_ps["nozzle_diameter"][0]
                     elif pp_ps.get("nozzle_diameter"):
                         nozzle_hint = pp_ps["nozzle_diameter"]
+                if nozzle_hint is None and conn.get("nozzle_mm") not in (None, ""):
+                    nozzle_hint = conn.get("nozzle_mm")
                 layer_h_hint = str(
                     (rec.get("layer_height_mm") or pp_ps.get("layer_height") or conn.get("layer_height_mm") or "0.20")
                     if is_print_prep
@@ -1668,18 +2000,23 @@ async def slice_model_for_printer(
                 fil_path = Path(profiles["filament"])
                 if mach_path.is_file() and proc_path.is_file() and fil_path.is_file():
                     bbl_root = mach_path.parent.parent
+                    stamp_bbl_root = bbl_root
                     mach_flat = _flatten_bbl_profile(mach_path, bbl_root / "machine")
                     _seed_multi_extruder_nozzles(mach_flat)
                     if prof_material.upper() not in ("PLA", "PVA"):
+                        if mach_flat.get("curr_bed_type") != "Textured PEI Plate":
+                            stamp_mach_keys.append("curr_bed_type")
                         mach_flat["curr_bed_type"] = "Textured PEI Plate"
                     proc_flat = _flatten_bbl_profile(proc_path, bbl_root / "process")
                     fil_flat = _flatten_bbl_profile(fil_path, bbl_root / "filament")
                     if is_print_prep:
-                        proc_flat.update(_extract_print_prep_process_overrides(proc_flat, pp_ps, pp_meta))
+                        stamp_proc_overrides = _extract_print_prep_process_overrides(proc_flat, pp_ps, pp_meta)
+                        proc_flat.update(stamp_proc_overrides)
                         raw_col = pp_ps.get("filament_colour")
                         col_val = str(raw_col[0] if isinstance(raw_col, list) and raw_col else (raw_col or "")).strip().upper()
                         if _HEX_RGB_RE.match(col_val):
                             fil_flat["default_filament_colour"] = [col_val]
+                            stamp_fil_keys.append("filament_colour")
                     mach_out = cfg_dir / "machine.json"
                     proc_out = cfg_dir / "process.json"
                     fil_out = cfg_dir / "filament.json"
@@ -1729,6 +2066,7 @@ async def slice_model_for_printer(
                 await asyncio.to_thread(_ensure_bambu_headless_prefs_macos)
             proc = await process_launcher.create_async_proc(
                 argv,
+                cwd=str(cfg_dir),  # Bambu Studio drops a result.json into its working directory
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -1780,6 +2118,16 @@ async def slice_model_for_printer(
             "output_path": None,
             "fallback_reason": detail,
         }
+    if slicer_info["family"] == "bambu" and (stamp_proc_overrides or stamp_fil_keys or stamp_mach_keys):
+        await asyncio.to_thread(
+            _stamp_different_settings_3mf,
+            out_path,
+            stamp_bbl_root,
+            stamp_proc_overrides,
+            extra_filament_keys=stamp_fil_keys,
+            extra_machine_keys=stamp_mach_keys,
+        )
+    slice_summary = await asyncio.to_thread(_extract_slice_summary, out_path) if out_path.suffix.lower() == ".3mf" else {}
     return {
         "sliced": True,
         "slicer_used": slicer_info["name"],
@@ -1788,6 +2136,7 @@ async def slice_model_for_printer(
         "size_bytes": int(out_path.stat().st_size),
         "filament_preset": filament_preset_name,
         "filament_match_source": filament_match_source,
+        "slice_summary": slice_summary,
     }
 
 
@@ -2049,9 +2398,15 @@ async def probe_printer_status(conn: Dict[str, Any], *, timeout_s: float = 8.0) 
             p = msg.get("print") if isinstance(msg.get("print"), dict) else {}
             gstate = str(p.get("gcode_state") or "UNKNOWN").upper()
             filaments = parse_bambu_filaments_from_print_report(p)
-            if filaments and conn.get("id"):
+            nozzles = parse_bambu_nozzles_from_print_report(p)
+            if (filaments or nozzles) and conn.get("id"):
                 try:
-                    _persist_synced_filaments(str(conn["id"]), filaments)
+                    _persist_synced_filaments(
+                        str(conn["id"]),
+                        filaments or None,
+                        nozzles=nozzles or None,
+                        unidentified_slots=parse_bambu_unidentified_slots(p) if filaments else None,
+                    )
                 except Exception:
                     pass
             return {
@@ -2064,6 +2419,7 @@ async def probe_printer_status(conn: Dict[str, Any], *, timeout_s: float = 8.0) 
                 "subtask_name": p.get("subtask_name"),
                 "filaments_count": len(filaments),
                 "synced_filaments": filaments,
+                "synced_nozzles": nozzles,
                 "error": None if p else "Connected to Bambu MQTT, awaiting status report.",
             }
 
@@ -2182,7 +2538,13 @@ async def sync_printer_filaments(conn_id: Optional[str] = None, *, timeout_s: fl
     )
     p = msg.get("print") if isinstance(msg.get("print"), dict) else {}
     filaments = parse_bambu_filaments_from_print_report(p)
-    updated_conn = _persist_synced_filaments(str(conn["id"]), filaments) or conn
+    nozzles = parse_bambu_nozzles_from_print_report(p)
+    updated_conn = _persist_synced_filaments(
+        str(conn["id"]),
+        filaments,
+        nozzles=nozzles or None,
+        unidentified_slots=parse_bambu_unidentified_slots(p),
+    ) or conn
     pub = sanitize_connection_public(updated_conn)
     gstate = str(p.get("gcode_state") or "UNKNOWN").upper()
     return {
@@ -2193,6 +2555,7 @@ async def sync_printer_filaments(conn_id: Optional[str] = None, *, timeout_s: fl
         "synced_at": pub["filaments_synced_at"],
         "selected_filament_slot": pub["selected_filament_slot"],
         "filaments": pub["synced_filaments"],
+        "synced_nozzles": pub["synced_nozzles"],
         "count": len(pub["synced_filaments"]),
         "status": {
             "connected": bool(p),

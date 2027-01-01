@@ -21,6 +21,7 @@ import asyncio
 import base64
 from datetime import datetime
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,8 @@ from backend import extensions_advisor
 from backend.http_client import build_hardened_async_client, read_bounded_json, validate_outbound_url
 from backend.part_models import model_dimensions, pick_part_model
 from backend.security import ensure_within_dir
+
+logger = logging.getLogger(__name__)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SCANS_DIR = ROOT_DIR / "scans"
@@ -1038,6 +1041,43 @@ async def _resolve_live_extension(ext_id: str) -> Dict[str, Any]:
     return match
 
 
+_PRINTER_AWARE_EXTENSIONS = frozenset({"print-prep"})
+_PRINTER_REFRESH_TIMEOUT_S = 8.0
+
+
+def _build_printer_context() -> Dict[str, Any]:
+    """Describe the active printer's cached spools and nozzles without any connection secrets."""
+    try:
+        from backend import printer_bridge
+
+        cached = printer_bridge.list_synced_filaments_payload()
+    except Exception:
+        cached = {}
+    return {
+        "has_connection": bool(cached.get("has_connection")),
+        "printer_name": str(cached.get("connection_name") or ""),
+        "protocol": str(cached.get("protocol") or ""),
+        "selected_filament_slot": str(cached.get("selected_filament_slot") or ""),
+        "filaments_synced_at": str(cached.get("synced_at") or ""),
+        "synced_filaments": list(cached.get("filaments") or []),
+        "synced_nozzles": list(cached.get("synced_nozzles") or []),
+        "unidentified_slots": list(cached.get("unidentified_slots") or []),
+    }
+
+
+async def _refresh_printer_cache() -> None:
+    """Best-effort live read, so spool and nozzle questions reflect the printer as it is now."""
+    try:
+        from backend import printer_bridge
+
+        await asyncio.wait_for(
+            printer_bridge.sync_printer_filaments(timeout_s=_PRINTER_REFRESH_TIMEOUT_S - 2.0),
+            timeout=_PRINTER_REFRESH_TIMEOUT_S,
+        )
+    except Exception as exc:
+        logger.info("Printer refresh skipped; using cached spool data (%s).", type(exc).__name__)
+
+
 def _collect_session_payload(
     session_id: str,
     *,
@@ -1133,13 +1173,16 @@ def _collect_session_payload(
         "material": part_material,
         "filament_slot": part_slot,
     }
+    printer_context = _build_printer_context()
     if part_slot:
         try:
             from backend import printer_bridge
 
-            cached = printer_bridge.list_synced_filaments_payload()
             matched_tray = next(
-                (t for t in (cached.get("filaments") or []) if isinstance(t, dict) and str(t.get("slot_key") or "") == part_slot),
+                (
+                    t for t in printer_context["synced_filaments"]
+                    if isinstance(t, dict) and str(t.get("slot_key") or "") == part_slot
+                ),
                 None,
             )
             if matched_tray is not None:
@@ -1165,6 +1208,7 @@ def _collect_session_payload(
         "material": part_material,
         "filament_slot": part_slot,
         "part_filament": part_filament,
+        "printer_context": printer_context,
         "reference_photos": photos,
     }
 
@@ -1259,6 +1303,8 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
     session_id = str(payload.get("session_id") or "").strip()
     mesh_source = str(payload.get("mesh_source") or "auto").strip().lower()
     if session_id:
+        if ext["id"] in _PRINTER_AWARE_EXTENSIONS:
+            await _refresh_printer_cache()
         session_bundle = await asyncio.to_thread(
             _collect_session_payload,
             session_id,
@@ -1460,7 +1506,9 @@ async def reply_extension_job(
     if extensions_advisor.is_loopback_url(str(ext["url"])):
         if ext["id"] == "bambu-studio":
             body["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(ext["id"])
-        elif clean_msg:
+        elif clean_msg and ext["id"] in _PRINTER_AWARE_EXTENSIONS:
+            await _refresh_printer_cache()
+            body["printer_context"] = await asyncio.to_thread(_build_printer_context)
             try:
                 adv_grant = extensions_advisor.mint_advisor_token(
                     ext_id=ext["id"],
@@ -1641,6 +1689,8 @@ async def api_extension_internal_printer_dispatch(
     eff_conn["_resolved_filament"] = fil_sel
     if profile.get("layer_height_mm"):
         eff_conn["layer_height_mm"] = str(profile["layer_height_mm"])
+    if profile.get("nozzle_mm") not in (None, ""):
+        eff_conn["nozzle_mm"] = str(profile["nozzle_mm"])
     eff_material = planned_material
     if fil_sel.get("matched") and fil_sel.get("material"):
         eff_conn["material_override"] = "match_project"
@@ -1675,6 +1725,7 @@ async def api_extension_internal_printer_dispatch(
         model_path = work_dir / safe_name
         model_path.write_bytes(raw_bytes)
         file_to_send = model_path
+        slice_summary: Dict[str, Any] = {}
         if not safe_name.lower().endswith(".gcode.3mf"):
             slice_res = await pb.slice_model_for_printer(
                 model_path,
@@ -1682,6 +1733,8 @@ async def api_extension_internal_printer_dispatch(
                 eff_conn,
                 session_material=eff_material,
             )
+            if isinstance(slice_res.get("slice_summary"), dict):
+                slice_summary = dict(slice_res["slice_summary"])
             if slice_res.get("sliced") and slice_res.get("output_path"):
                 file_to_send = Path(str(slice_res["output_path"]))
             elif start_print:
@@ -1702,7 +1755,7 @@ async def api_extension_internal_printer_dispatch(
                     ),
                 }
         upload_res = await pb.upload_to_printer(eff_conn, file_to_send, start_print=start_print)
-        return {
+        out_resp: Dict[str, Any] = {
             "ok": True,
             "waiting_input": False,
             "uploaded": True,
@@ -1715,6 +1768,9 @@ async def api_extension_internal_printer_dispatch(
             "filament_id": fil_sel.get("filament_id") or "",
             "message": str(upload_res.get("message") or f"Dispatched to {printer_name}."),
         }
+        if slice_summary:
+            out_resp["slice_summary"] = slice_summary
+        return out_resp
 
 
 @router.delete("/store/{ext_id}")

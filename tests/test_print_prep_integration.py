@@ -672,6 +672,20 @@ def test_bambu_extension_synced_filaments_manifest_dispatch_and_mismatch_guard(
     assert r_ext.json()["outputs"]["ams_slot"] == 254
     assert seen_uploads[-1] == (False, 254, False)
 
+    # A slot chosen while answering Print Prep overrides the part's saved slot
+    r_op = tc.post(
+        "/run",
+        json={
+            "stl_filename": "part.stl",
+            "stl_base64": b64,
+            "filament_slot": "ams:0:3",
+            "upstream": {"extension_id": "print-prep", "outputs": {"operator_filament_slot": "ams:0:1"}},
+            "fields": {"action": "upload_only", "material": "PETG", "filament_slot": "ams:0:3"},
+        },
+    )
+    assert r_op.status_code == 200 and r_op.json()["outputs"]["filament_slot"] == "ams:0:1"
+    assert seen_uploads[-1] == (True, 1, False)
+
     # Material mismatch (PLA slot vs PETG planned) pauses upload_and_print until user replies approve
     r_mis = tc.post(
         "/run",
@@ -683,7 +697,7 @@ def test_bambu_extension_synced_filaments_manifest_dispatch_and_mismatch_guard(
     )
     assert r_mis.status_code == 200 and r_mis.json()["status"] == "waiting_input"
     assert "does not match" in r_mis.json()["message"]
-    assert len(seen_uploads) == 2
+    assert len(seen_uploads) == 3
 
     r_ok = tc.post(f"/jobs/{r_mis.json()['job_id']}/reply", json={"message": "approve"})
     assert r_ok.status_code == 200 and r_ok.json()["status"] == "completed"

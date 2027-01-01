@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -110,3 +111,14 @@ def test_dispatch_extension_run_includes_exception_type_on_empty_read_timeout(
 def test_pipeline_default_and_max_step_timeouts() -> None:
     assert pipelines.DEFAULT_STEP_TIMEOUT_S >= 180.0
     assert pipelines.MAX_STEP_TIMEOUT_S >= 600.0
+
+
+def test_extract_harness_stdout_text_handles_t3_json_envelopes() -> None:
+    # Shape printed by `t3 thread start --wait --json` (v0.1.18)
+    done = {"threadId": "t1", "runId": "r1", "status": "completed", "reply": '{"walls": 5}', "error": None}
+    assert extensions_advisor._extract_harness_stdout_text(json.dumps(done)) == '{"walls": 5}'
+    # No reply must read as empty, never as the envelope itself
+    assert extensions_advisor._extract_harness_stdout_text(json.dumps({**done, "reply": None})) == ""
+    # `output` dict (`--output-schema`)
+    out_dict = extensions_advisor._extract_harness_stdout_text('{"output": {"walls": 4, "brim_mm": 6}}')
+    assert '"walls": 4' in out_dict and '"brim_mm": 6' in out_dict

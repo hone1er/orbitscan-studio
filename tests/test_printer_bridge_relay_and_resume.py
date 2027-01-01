@@ -259,3 +259,85 @@ def test_http_exception_not_swallowed_in_relay_token_check() -> None:
     with pytest.raises(HTTPException) as exc:
         extensions_advisor.consume_printer_dispatch_token("nope")
     assert exc.value.status_code == 401
+
+
+def test_collect_session_payload_attaches_secret_free_printer_context_and_relay_forwards_nozzle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    scans_dir = tmp_path / "scans"
+    sid = "scan_ctx_demo"
+    sdir = scans_dir / sid
+    (sdir / "output").mkdir(parents=True)
+    (sdir / "output" / "rebuilt_cad_mm.stl").write_bytes(b"solid x\nendsolid x\n")
+    (sdir / "session.json").write_text(
+        json.dumps({"id": sid, "name": "Cover", "metrology": {"calibrated": True}, "auto_pipeline": {"material": "PETG", "filament_slot": "ams:0:0"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(extensions, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(
+        printer_bridge,
+        "list_synced_filaments_payload",
+        lambda: {
+            "ok": True,
+            "has_connection": True,
+            "connection_name": "H2C",
+            "protocol": "bambu_lan",
+            "synced_at": "2026-12-31T18:00:00",
+            "selected_filament_slot": "ams:0:0",
+            "filaments": [{"slot_key": "ams:0:0", "slot_label": "A1", "material": "PETG", "remain_pct": 80}],
+            "synced_nozzles": [{"id": "0", "extruder_id": 0, "diameter_mm": 0.4, "nozzle_type": "hardened_steel", "installed": True}],
+        },
+    )
+    bundle = extensions._collect_session_payload(sid, include_photos=False, require_stl=False)
+    pctx = bundle["printer_context"]
+    assert pctx["printer_name"] == "H2C"
+    assert len(pctx["synced_filaments"]) == 1
+    assert pctx["synced_nozzles"][0]["diameter_mm"] == 0.4
+    for secret_key in ("host", "serial", "access_code", "api_key", "password"):
+        assert secret_key not in pctx
+
+    # Relay forwards nozzle_mm and returns slice_summary
+    monkeypatch.setenv("ORBITSCAN_STUDIO_URL", "http://127.0.0.1:8443")
+    grant = extensions_advisor.mint_printer_dispatch_token("bambu-studio")
+    seen_conn: Dict[str, Any] = {}
+    monkeypatch.setattr(printer_bridge, "get_active_connection_raw", lambda: {"id": "p1", "name": "H2C", "protocol": "bambu_lan"})
+    monkeypatch.setattr(
+        printer_bridge,
+        "resolve_filament_selection",
+        lambda *_a, **_kw: {"slot_key": "ams:0:0", "label": "A1", "use_ams": True, "ams_slot": 0, "matched": True, "material": "PETG", "filament_id": "GFG00"},
+    )
+
+    async def _fake_probe(*_a, **_kw):
+        return {"connected": True, "printer_idle": True, "state": "idle"}
+
+    async def _fake_slice(_mp, out_dir: Path, conn_obj: Dict[str, Any], **_kw):
+        seen_conn.update(conn_obj)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        p = out_dir / "part.gcode.3mf"
+        p.write_bytes(b"ok")
+        return {"sliced": True, "output_path": str(p), "slice_summary": {"support_used": True, "weight_g": 45.2}}
+
+    async def _fake_upload(_conn, path: Path, *, start_print: bool):
+        return {"ok": True, "remote_filename": path.name, "print_started": start_print, "message": "ok"}
+
+    monkeypatch.setattr(printer_bridge, "probe_printer_status", _fake_probe)
+    monkeypatch.setattr(printer_bridge, "slice_model_for_printer", _fake_slice)
+    monkeypatch.setattr(printer_bridge, "upload_to_printer", _fake_upload)
+
+    client = TestClient(app, client=("127.0.0.1", 50000))
+    resp = client.post(
+        "/api/extensions/internal/printer-dispatch",
+        headers={extensions_advisor.PRINTER_TOKEN_HEADER: grant["token"]},
+        json={
+            "model_filename": "part.3mf",
+            "model_base64": base64.b64encode(b"fake").decode("ascii"),
+            "profile": {"material": "PETG", "nozzle_mm": "0.6"},
+            "start_print": True,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert seen_conn.get("nozzle_mm") == "0.6"
+    assert resp.json()["slice_summary"] == {"support_used": True, "weight_g": 45.2}

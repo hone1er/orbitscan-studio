@@ -672,7 +672,7 @@ def test_resolve_slicer_profiles_prefers_h2c_for_h2c_printer_name(tmp_path: Path
     (bbl / "filament").mkdir(parents=True)
     for name in ("Bambu Lab H2D 0.4 nozzle.json", "Bambu Lab H2C 0.4 nozzle.json", "Bambu Lab H2C 0.6 nozzle.json"):
         (bbl / "machine" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
-    for name in ("0.20mm Standard @BBL H2D.json", "0.20mm Standard @BBL H2C.json"):
+    for name in ("0.20mm Standard @BBL H2D.json", "0.20mm Standard @BBL H2C.json", "0.24mm Balanced Quality @BBL H2C 0.6 nozzle.json"):
         (bbl / "process" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
     for name in ("Generic PETG @BBL H2D.json", "Generic PETG @BBL H2C.json"):
         (bbl / "filament" / name).write_text(json.dumps({"name": name[:-5]}), encoding="utf-8")
@@ -763,7 +763,8 @@ def test_slice_model_repairs_broken_and_trimesh_fallback_print_prep_3mfs(
         async def communicate(self):
             return b"", b"2026-12-31 ApplePersistenceIgnoreState: noise\n"
 
-    async def _fake_create_proc(argv, stdout=None, stderr=None):
+    async def _fake_create_proc(argv, cwd=None, stdout=None, stderr=None):
+        assert cwd and Path(cwd).name.startswith("orbitscan_slice_cfg_")  # keeps result.json out of the repo
         del stdout, stderr
         return _FakeProc(list(argv))
 
@@ -820,3 +821,201 @@ def test_slice_model_repairs_broken_and_trimesh_fallback_print_prep_3mfs(
             assert cap["fil"]["default_filament_colour"] == ["#161616"]
         else:
             assert cap["proc"]["outer_wall_speed"] == ["80", "80"]
+
+
+def test_parse_bambu_nozzles_and_persistence_wipe_on_host_change(
+    isolated_printers: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    # Multi-nozzle H2C device.nozzle.info report
+    multi_report = {
+        "gcode_state": "IDLE",
+        "device": {
+            "nozzle": {
+                "info": [
+                    {"id": "0", "extruder_id": 0, "diameter": 0.4, "type": "hardened_steel", "installed": True},
+                    {"id": "1", "extruder_id": 1, "diameter": "0.6", "type": "stainless", "installed": True},
+                ]
+            }
+        },
+    }
+    parsed_multi = printer_bridge.parse_bambu_nozzles_from_print_report(multi_report)
+    assert len(parsed_multi) == 2
+    assert parsed_multi[0]["diameter_mm"] == 0.4 and parsed_multi[0]["extruder_id"] == 0
+    assert parsed_multi[1]["diameter_mm"] == 0.6 and parsed_multi[1]["extruder_id"] == 1
+
+    # Legacy single-nozzle keys
+    legacy_report = {"gcode_state": "IDLE", "nozzle_diameter": "0.4", "nozzle_type": "hardened_steel"}
+    parsed_legacy = printer_bridge.parse_bambu_nozzles_from_print_report(legacy_report)
+    assert len(parsed_legacy) == 1 and parsed_legacy[0]["diameter_mm"] == 0.4
+
+    # Persist synced_nozzles via sync_printer_filaments, expose publicly, wipe on host change
+    res = asyncio.run(printer_bridge.upsert_connection({
+        "name": "H2C",
+        "protocol": "bambu_lan",
+        "host": "192.168.1.50",
+        "serial": "01P00A111222333",
+        "access_code": "12345678",
+    }))
+    cid = res["connection"]["id"]
+
+    async def _fake_mqtt(*_a, **_kw):
+        return {"print": multi_report}
+
+    monkeypatch.setattr(printer_bridge, "_bambu_mqtt_exchange", _fake_mqtt)
+    synced = asyncio.run(printer_bridge.sync_printer_filaments(cid))
+    assert len(synced["synced_nozzles"]) == 2
+    payload = printer_bridge.list_synced_filaments_payload(cid)
+    assert len(payload["synced_nozzles"]) == 2
+
+    moved = asyncio.run(printer_bridge.upsert_connection({"id": cid, "host": "192.168.1.99"}))
+    assert moved["connection"]["synced_nozzles"] == []
+
+
+def test_resolve_slicer_profiles_06_nozzle_no_fallback_and_diff_stamp_and_summary(tmp_path: Path) -> None:
+    app_bin = tmp_path / "BambuStudio.app" / "Contents" / "MacOS" / "BambuStudio"
+    bbl = tmp_path / "BambuStudio.app" / "Contents" / "Resources" / "profiles" / "BBL"
+    (bbl / "machine").mkdir(parents=True)
+    (bbl / "process").mkdir(parents=True)
+    (bbl / "filament").mkdir(parents=True)
+
+    (bbl / "machine" / "Bambu Lab H2C 0.6 nozzle.json").write_text(json.dumps({"name": "Bambu Lab H2C 0.6 nozzle"}), encoding="utf-8")
+    (bbl / "process" / "0.20mm Standard @BBL H2C.json").write_text(json.dumps({"name": "0.20mm Standard @BBL H2C", "wall_loops": "2"}), encoding="utf-8")
+    (bbl / "process" / "0.24mm Balanced Quality @BBL H2C 0.6 nozzle.json").write_text(
+        json.dumps({"name": "0.24mm Balanced Quality @BBL H2C 0.6 nozzle", "wall_loops": "2", "enable_support": "0", "brim_width": "5"}),
+        encoding="utf-8",
+    )
+    (bbl / "process" / "0.30mm Standard @BBL H2C 0.6 nozzle.json").write_text(
+        json.dumps({"name": "0.30mm Standard @BBL H2C 0.6 nozzle", "wall_loops": "2"}),
+        encoding="utf-8",
+    )
+    (bbl / "filament" / "Bambu PETG HF @base.json").write_text(json.dumps({"name": "Bambu PETG HF @base", "filament_id": "GFG02"}), encoding="utf-8")
+    (bbl / "filament" / "Bambu PETG HF @BBL H2C 0.4 nozzle.json").write_text(json.dumps({"name": "Bambu PETG HF @BBL H2C 0.4 nozzle", "inherits": "Bambu PETG HF @base"}), encoding="utf-8")
+    (bbl / "filament" / "Bambu PETG HF @BBL H2C 0.6 nozzle.json").write_text(json.dumps({"name": "Bambu PETG HF @BBL H2C 0.6 nozzle", "inherits": "Bambu PETG HF @base"}), encoding="utf-8")
+
+    printer_bridge._index_bbl_filament_bases.cache_clear()
+    printer_bridge._index_bbl_dir_profiles.cache_clear()
+
+    slicer_info = {"path": str(app_bin)}
+    prof = printer_bridge.resolve_slicer_profiles(
+        slicer_info,
+        profile_id="bambu_h2d_h2c",
+        material="PETG",
+        layer_height_mm="0.24",
+        filament_id="GFG02",
+        printer_name="H2C",
+        nozzle_mm="0.6",
+    )
+    assert prof is not None
+    assert prof["process"].endswith("0.24mm Balanced Quality @BBL H2C 0.6 nozzle.json")
+    assert prof["filament"].endswith("Bambu PETG HF @BBL H2C 0.6 nozzle.json")
+
+    # Requesting 0.20mm with 0.6 nozzle picks nearest 0.6 nozzle process (0.24mm), never 0.4mm!
+    prof_near = printer_bridge.resolve_slicer_profiles(
+        slicer_info,
+        profile_id="bambu_h2d_h2c",
+        material="PETG",
+        layer_height_mm="0.20",
+        filament_id="GFG02",
+        printer_name="H2C",
+        nozzle_mm="0.6",
+    )
+    assert prof_near is not None
+    assert prof_near["process"].endswith("0.24mm Balanced Quality @BBL H2C 0.6 nozzle.json")
+
+    # Stamp different_settings_to_system + extract slice_summary
+    out_3mf = tmp_path / "out.gcode.3mf"
+    with zipfile.ZipFile(out_3mf, "w") as zf:
+        zf.writestr(
+            "Metadata/project_settings.config",
+            json.dumps({
+                "print_settings_id": "0.24mm Balanced Quality @BBL H2C 0.6 nozzle",
+                "wall_loops": "4",
+                "enable_support": "1",
+                "brim_width": "5",
+                "different_settings_to_system": ["", "", ""],
+            }),
+        )
+        zf.writestr(
+            "Metadata/slice_info.config",
+            '<config><plate>'
+            '<metadata key="support_used" value="true"/>'
+            '<metadata key="prediction" value="1234"/>'
+            '<metadata key="weight" value="42.5"/>'
+            '<metadata key="nozzle_diameters" value="0.6,0.6"/>'
+            '</plate></config>',
+        )
+    printer_bridge._stamp_different_settings_3mf(
+        out_3mf,
+        bbl,
+        {"wall_loops": "4", "enable_support": "1", "brim_width": "5"},
+        extra_filament_keys=["filament_colour"],
+        extra_machine_keys=["curr_bed_type"],
+    )
+    with zipfile.ZipFile(out_3mf, "r") as zf:
+        ps_after = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+    ds = ps_after["different_settings_to_system"]
+    assert "enable_support" in ds[0].split(";")
+    assert "wall_loops" in ds[0].split(";")
+    assert "brim_width" not in ds[0].split(";")  # matches base preset
+    assert ds[1] == "filament_colour"
+    assert ds[2] == "curr_bed_type"
+
+    summary = printer_bridge._extract_slice_summary(out_3mf)
+    assert summary == {"support_used": True, "prediction_s": 1234, "weight_g": 42.5, "nozzle_diameters": "0.6,0.6"}
+
+
+def test_real_h2c_report_separates_rack_nozzles_and_unidentified_spools(isolated_printers: Path) -> None:
+    """Field values from a live H2C report (2026-12-31), identifiers removed."""
+    import asyncio
+
+    def _noz(nid: int, dia: float, ntype: str) -> dict:
+        return {"id": nid, "diameter": dia, "type": ntype, "tm": 350, "stat": 0, "fila_id": "", "wear": 0.0}
+
+    report = {
+        "nozzle_diameter": "0.4",
+        "nozzle_type": "HS01-0.4",
+        "device": {"nozzle": {
+            "exist": 2031619,
+            "info": [
+                _noz(20, 0.4, "HS01"), _noz(1, 0.6, "HS05"), _noz(16, 0.2, "HS00"), _noz(19, 0.4, "HS01"),
+                _noz(0, 0.6, "HS01"), _noz(18, 0.4, "HS01"), _noz(17, 0.4, "HS01"), _noz(21, 0.8, "HS01"),
+            ],
+        }},
+        "ams": {
+            "tray_exist_bits": "f",
+            "tray_now": "3",
+            "ams": [
+                {"id": "0", "tray": [
+                    {"id": "0", "tray_type": "PETG", "remain": 100},
+                    {"id": "1", "tray_type": "PETG", "remain": 9},
+                    {"id": "2", "tray_type": "PETG", "remain": 100},
+                    {"id": "3", "state": 9},
+                ]},
+                {"id": "128", "tray": [{"id": "0", "state": 10}]},
+            ],
+        },
+    }
+    nozzles = {n["id"]: n for n in printer_bridge.parse_bambu_nozzles_from_print_report(report)}
+    assert nozzles["0"]["extruder_id"] == 0 and nozzles["1"]["extruder_id"] == 1
+    assert nozzles["20"]["extruder_id"] is None
+    assert nozzles["20"]["installed"] is True
+    assert nozzles["21"]["installed"] is False  # not in the `exist` bitmask
+
+    slots = printer_bridge.parse_bambu_unidentified_slots(report)
+    assert slots == [{"slot_key": "ams:0:3", "slot_label": "A4"}]
+
+    res = asyncio.run(printer_bridge.upsert_connection({
+        "name": "H2C", "protocol": "bambu_lan", "host": "192.168.1.50", "serial": "01P00A111222333", "access_code": "12345678",
+    }))
+    cid = res["connection"]["id"]
+    trays = printer_bridge.parse_bambu_filaments_from_print_report(report)
+    printer_bridge._persist_synced_filaments(cid, trays, unidentified_slots=slots)
+    # A report without spool data must not erase the cached spools.
+    printer_bridge._persist_synced_filaments(cid, None, nozzles=list(nozzles.values()))
+    payload = printer_bridge.list_synced_filaments_payload(cid)
+    assert payload["count"] == 3
+    assert payload["unidentified_slots"] == slots
+    assert len(payload["synced_nozzles"]) == 8

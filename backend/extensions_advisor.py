@@ -407,13 +407,15 @@ def _extract_harness_stdout_text(raw_stdout: str) -> str:
     try:
         parsed = json.loads(txt)
         if isinstance(parsed, dict):
-            for key in ("text", "response", "result", "message", "output"):
+            # `t3 thread start --wait --json` prints {threadId, runId, status, reply, error, output?}.
+            if isinstance(parsed.get("output"), dict):
+                return json.dumps(parsed["output"])
+            for key in ("reply", "text", "response", "result", "message", "output", "assistant"):
                 val = parsed.get(key)
                 if isinstance(val, str) and val.strip():
                     return val.strip()
-            part = parsed.get("assistant")
-            if isinstance(part, str) and part.strip():
-                return part.strip()
+            if "threadId" in parsed:
+                return ""
     except json.JSONDecodeError:
         pass
     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]

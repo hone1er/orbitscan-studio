@@ -603,6 +603,8 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         requested_filament_slot = inherited_slot or "printer_default"
     else:
         requested_filament_slot = raw_req_slot
+    # A slot the operator picked while answering Print Prep is newer than the part's saved slot.
+    requested_filament_slot = str(upstream_outputs.get("operator_filament_slot") or "").strip() or requested_filament_slot
 
     cached_fil_meta: Dict[str, Any] = {}
     if requested_filament_slot not in ("", "printer_default"):
@@ -628,6 +630,7 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "ams_slot": cached_fil_meta.get("ams_slot"),
         "filament_id": str(cached_fil_meta.get("filament_id") or ""),
         "material": eff_material,
+        "nozzle_mm": str(fields.get("nozzle_mm") or upstream_outputs.get("nozzle_mm") or "").strip(),
         "layer_height_mm": str(fields.get("layer_height_mm") or "0.20"),
         "walls": str(fields.get("walls") or "4"),
         "infill_pct": str(fields.get("infill_pct") or "20"),
@@ -718,12 +721,13 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         open_questions.append("No 3D mesh was provided to upload/print.")
         launch_info = {"launched": False, "message": open_questions[0]}
 
+    nozzle_txt = f"{profile['nozzle_mm']} mm nozzle · " if profile.get("nozzle_mm") else ""
     notes_lines = [
         f"OrbitScan -> Bambu Studio / Slicer Job ({job_id})",
         f"Model: {staged_model.name if staged_model else 'None'}",
         f"Printer: {profile['printer_preset']}",
         (
-            f"Recommended Settings: {profile['material']} · {profile['layer_height_mm']} mm layer · "
+            f"Recommended Settings: {profile['material']} · {nozzle_txt}{profile['layer_height_mm']} mm layer · "
             f"{profile['walls']} walls · {profile['infill_pct']}% {profile['infill_pattern']} infill · "
             f"supports={profile['support_type']} · brim={profile['brim_mm']} mm"
         ),
@@ -787,7 +791,10 @@ async def run_job(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
         "filament_slot": str(dispatch_info.get("filament_slot") or profile.get("filament_slot") or "printer_default"),
         "ams_slot": dispatch_info.get("ams_slot") if dispatch_info.get("ams_slot") is not None else profile.get("ams_slot"),
         "filament_id": str(dispatch_info.get("filament_id") or profile.get("filament_id") or ""),
+        "nozzle_mm": str(profile.get("nozzle_mm") or ""),
     }
+    if isinstance(dispatch_info.get("slice_summary"), dict) and dispatch_info["slice_summary"]:
+        outputs["slice_summary"] = dispatch_info["slice_summary"]
 
     if dispatch_info.get("print_started"):
         stage_label = f"Printing on {dispatch_info.get('printer_name')}"
@@ -891,6 +898,8 @@ async def reply_job(job_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[st
                 job["outputs"]["ams_slot"] = dispatch_info["ams_slot"]
             if dispatch_info.get("filament_id") is not None:
                 job["outputs"]["filament_id"] = str(dispatch_info.get("filament_id") or "")
+            if isinstance(dispatch_info.get("slice_summary"), dict) and dispatch_info["slice_summary"]:
+                job["outputs"]["slice_summary"] = dispatch_info["slice_summary"]
             job["message"] = dispatch_info["message"]
             if dispatch_info.get("waiting_input"):
                 job["status"] = "waiting_input"

@@ -8270,6 +8270,7 @@ import {
               fields: { slicer: "auto", filament_slot: "auto_match", action: "upload_and_print", printer_preset: "Bambu Lab H2D / H2C (325x320)", bed_clear_confirmed: false },
               input_mappings: [
                 { source: "prev.outputs.material", target_field: "material", mode: "field" },
+                { source: "prev.outputs.nozzle_mm", target_field: "nozzle_mm", mode: "field" },
                 { source: "prev.outputs.layer_height_mm", target_field: "layer_height_mm", mode: "field" },
                 { source: "prev.outputs.walls", target_field: "walls", mode: "field" },
                 { source: "prev.outputs.infill_pct", target_field: "infill_pct", mode: "field" },
