@@ -1782,6 +1782,71 @@ async def _kill_process_group(proc: asyncio.subprocess.Process, grace_s: float =
     await process_launcher.aterminate_process_group(proc, grace_s=grace_s)
 
 
+DEFAULT_CAD_JOB_TIMEOUT_S = 7200
+DEFAULT_CAD_JOB_ACTIVE_MAX_TIMEOUT_S = 14400
+CAD_JOB_PROGRESS_EXTENSION_STEP_S = 600
+DEFAULT_CLI_IDLE_TIMEOUT_S = 1200.0
+DEFAULT_CLI_POST_STL_IDLE_S = 600.0
+
+
+def _parse_env_int(name: str, default: int, *, minimum: int) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return max(minimum, default)
+    try:
+        val = int(raw)
+    except ValueError:
+        return max(minimum, default)
+    return max(minimum, val)
+
+
+def _parse_env_float(name: str, default: float, *, minimum: float) -> float:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return max(minimum, default)
+    try:
+        val = float(raw)
+    except ValueError:
+        return max(minimum, default)
+    if not math.isfinite(val):
+        return max(minimum, default)
+    return max(minimum, val)
+
+
+def _resolve_cad_job_timeouts() -> Tuple[int, int]:
+    """Return `(base_timeout_s, max_active_timeout_s)` with safe env overrides.
+
+    Defaults to 7200s (2h) base and 14400s (4h) max when extending for active progress.
+    An explicit integer `ORBITSCAN_CAD_JOB_TIMEOUT_S` without `ORBITSCAN_CAD_JOB_MAX_TIMEOUT_S`
+    caps both values at that explicit override.
+    """
+    raw_base = (os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S") or "").strip()
+    base_explicit = False
+    if raw_base:
+        try:
+            int(raw_base)
+            base_explicit = True
+        except ValueError:
+            base_explicit = False
+    timeout_s = _parse_env_int("ORBITSCAN_CAD_JOB_TIMEOUT_S", DEFAULT_CAD_JOB_TIMEOUT_S, minimum=120)
+
+    raw_max = (os.environ.get("ORBITSCAN_CAD_JOB_MAX_TIMEOUT_S") or "").strip()
+    parsed_max: Optional[int] = None
+    if raw_max:
+        try:
+            parsed_max = int(raw_max)
+        except ValueError:
+            parsed_max = None
+
+    if parsed_max is not None:
+        max_timeout_s = max(timeout_s, parsed_max)
+    elif base_explicit:
+        max_timeout_s = timeout_s
+    else:
+        max_timeout_s = max(timeout_s, DEFAULT_CAD_JOB_ACTIVE_MAX_TIMEOUT_S)
+    return timeout_s, max_timeout_s
+
+
 async def _stream_cli_subprocess(
     *,
     cmd: list[str],
@@ -1867,12 +1932,14 @@ async def _stream_cli_subprocess(
     trace_min_ts = float(job.get("started_epoch") or time.time()) - 5.0
     cli_tool_start_mono: Dict[str, float] = {}
     cli_tool_id_order: list[str] = []
-    timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
+    timeout_s, max_timeout_s = _resolve_cad_job_timeouts()
     # With live stream-json/opencode-json, real tool calls emit events continuously; generous idle
     # allowances prevent cutting off long single tool calls (SolidCraft booleans, Blender renders, reviews).
-    post_stl_idle_s = max(2.0, float(os.environ.get("ORBITSCAN_CLI_POST_STL_IDLE_S", "360") or "360"))
-    no_output_idle_s = max(5.0, float(os.environ.get("ORBITSCAN_CLI_IDLE_TIMEOUT_S", "600") or "600"))
-    deadline = time.monotonic() + timeout_s
+    post_stl_idle_s = _parse_env_float("ORBITSCAN_CLI_POST_STL_IDLE_S", DEFAULT_CLI_POST_STL_IDLE_S, minimum=2.0)
+    no_output_idle_s = _parse_env_float("ORBITSCAN_CLI_IDLE_TIMEOUT_S", DEFAULT_CLI_IDLE_TIMEOUT_S, minimum=5.0)
+    start_mono = time.monotonic()
+    deadline = start_mono + timeout_s
+    hard_deadline = start_mono + max_timeout_s
     out_lines: list[str] = []
     line_buf = bytearray()
     max_single_line = 262_144  # 256 KB cap per buffered line
@@ -2149,10 +2216,26 @@ async def _stream_cli_subprocess(
             if job.get("cancel_requested"):
                 await _kill_process_group(proc)
                 raise _JobCancelledError("CAD Agent job cancelled by user.")
-            remaining = deadline - time.monotonic()
+            now_m = time.monotonic()
+            remaining = deadline - now_m
             if remaining <= 0:
-                await _kill_process_group(proc)
-                raise RuntimeError(f"{provider_label} timed out after {timeout_s}s.")
+                if now_m < hard_deadline and (now_m - last_io_mono) <= CAD_JOB_PROGRESS_EXTENSION_STEP_S:
+                    deadline = min(now_m + CAD_JOB_PROGRESS_EXTENSION_STEP_S, hard_deadline)
+                    active_budget_s = int(round(max(timeout_s, deadline - start_mono)))
+                    ext_msg = (
+                        f"[{provider_label}] Still actively producing output — extending timeout window "
+                        f"to {active_budget_s}s (max {max_timeout_s}s)."
+                    )
+                    job["latest_activity"] = ext_msg
+                    job.setdefault("log", []).append(ext_msg)
+                    if len(job["log"]) > 150:
+                        job["log"] = job["log"][-150:]
+                    _maybe_persist_state(force=True)
+                    remaining = deadline - now_m
+                else:
+                    await _kill_process_group(proc)
+                    timed_out_s = int(round(max(timeout_s, deadline - start_mono)))
+                    raise RuntimeError(f"{provider_label} timed out after {timed_out_s}s.")
             try:
                 chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=min(3.0, remaining))
             except asyncio.TimeoutError:
@@ -2610,12 +2693,17 @@ async def _poll_t3_thread_live(
 ) -> str:
     """Poll `t3 thread show` live while watching `job_dir/` and `_mcp_trace.jsonl`."""
     job["log"].append(f"T3 thread {thread_id} running live — streaming progress updates...")
-    timeout_s = max(120, int(os.environ.get("ORBITSCAN_CAD_JOB_TIMEOUT_S", "2400") or "2400"))
-    max_wait_s = max(60.0, float(os.environ.get("ORBITSCAN_CAD_WAIT_INPUT_MAX_S", "14400") or "14400"))
+    timeout_s, max_timeout_s = _resolve_cad_job_timeouts()
+    max_wait_s = _parse_env_float("ORBITSCAN_CAD_WAIT_INPUT_MAX_S", 14400.0, minimum=60.0)
     wait_paused_s = 0.0
-    deadline = time.monotonic() + timeout_s
+    start_mono = time.monotonic()
+    deadline = start_mono + timeout_s
+    hard_deadline = start_mono + max_timeout_s
+    last_progress_mono = start_mono
+    last_item_count = int(job.get("agent_step_count") or 0)
     seen_msg_keys: set[str] = set()
     seen_files: set[str] = set()
+    seen_file_sigs: Dict[str, Tuple[int, int]] = {}
     sdir_for_trace = job_dir.parent.parent if job_dir.parent.name == "cad_job" else job_dir
     trace_cursor = _init_mcp_trace_cursor(sdir_for_trace)
     trace_min_ts = float(job.get("started_epoch") or time.time()) - 5.0
@@ -2624,12 +2712,35 @@ async def _poll_t3_thread_live(
             if sub.is_dir():
                 for p in sub.iterdir():
                     if p.is_file() and not p.is_symlink() and not p.name.startswith("."):
-                        seen_files.add(p.relative_to(job_dir).as_posix())
+                        rel_seed = p.relative_to(job_dir).as_posix()
+                        seen_files.add(rel_seed)
+                        try:
+                            st_seed = p.stat()
+                            seen_file_sigs[rel_seed] = (st_seed.st_mtime_ns, st_seed.st_size)
+                        except OSError:
+                            pass
     poll_errors = 0
 
-    while time.monotonic() < deadline:
+    while True:
         if job.get("cancel_requested"):
             raise _JobCancelledError("CAD Agent job cancelled by user.")
+        now_m = time.monotonic()
+        if now_m >= deadline:
+            if now_m < hard_deadline and (now_m - last_progress_mono) <= CAD_JOB_PROGRESS_EXTENSION_STEP_S:
+                deadline = min(now_m + CAD_JOB_PROGRESS_EXTENSION_STEP_S, hard_deadline)
+                active_budget_s = int(round(max(timeout_s, deadline - start_mono - wait_paused_s)))
+                ext_msg = (
+                    f"T3 thread {thread_id} still actively progressing — extending timeout window "
+                    f"to {active_budget_s}s (max {max_timeout_s}s)."
+                )
+                job["latest_activity"] = ext_msg
+                job["log"].append(ext_msg)
+                if len(job["log"]) > 150:
+                    job["log"] = job["log"][-150:]
+                _save_job_state(job_dir, job)
+                emit_cad_job_updated(job)
+            else:
+                break
         await asyncio.sleep(4.0)
         now_ts = time.time()
         dirty = False
@@ -2637,6 +2748,7 @@ async def _poll_t3_thread_live(
 
         trace_cursor, traced_n = _consume_mcp_trace_for_job(job, sdir_for_trace, trace_cursor, min_ts=trace_min_ts)
         if traced_n > 0:
+            last_progress_mono = time.monotonic()
             dirty = True
 
         try:
@@ -2650,17 +2762,26 @@ async def _poll_t3_thread_live(
             job["workspace_file_count"] = len(cur_files)
             for fp in sorted(cur_files, key=lambda p: p.stat().st_mtime):
                 rel_f = fp.relative_to(job_dir).as_posix()
+                st_f = fp.stat()
+                sig = (st_f.st_mtime_ns, st_f.st_size)
                 if rel_f not in seen_files:
                     seen_files.add(rel_f)
+                    seen_file_sigs[rel_f] = sig
+                    last_progress_mono = time.monotonic()
                     job["last_activity_at"] = _now_iso()
                     job["last_activity_epoch"] = now_ts
                     if fp.suffix.lower() in (".stl", ".step", ".3mf", ".png", ".py", ".sc", ".json"):
-                        msg_ws = f"[Workspace] Generated {rel_f} ({fp.stat().st_size // 1024} KB)"
+                        msg_ws = f"[Workspace] Generated {rel_f} ({st_f.st_size // 1024} KB)"
                         job["latest_activity"] = msg_ws
                         job["log"].append(msg_ws)
                         if len(job["log"]) > 150:
                             job["log"] = job["log"][-150:]
                         dirty = True
+                elif sig != seen_file_sigs.get(rel_f):
+                    seen_file_sigs[rel_f] = sig
+                    last_progress_mono = time.monotonic()
+                    job["last_activity_at"] = _now_iso()
+                    job["last_activity_epoch"] = now_ts
         except Exception:
             pass
 
@@ -2685,7 +2806,11 @@ async def _poll_t3_thread_live(
         if t_link and not job.get("thread_link"):
             job["thread_link"] = str(t_link)
         if t_info.get("itemCount") is not None:
-            job["agent_step_count"] = int(t_info.get("itemCount") or 0)
+            cur_item_count = int(t_info.get("itemCount") or 0)
+            job["agent_step_count"] = cur_item_count
+            if cur_item_count > last_item_count:
+                last_item_count = cur_item_count
+                last_progress_mono = time.monotonic()
 
         msgs = show_data.get("messages") if isinstance(show_data.get("messages"), list) else []
         assistant_texts: list[str] = []
@@ -2705,6 +2830,7 @@ async def _poll_t3_thread_live(
                 key = f"{len(txt)}:{txt[:200]}:{txt[-80:]}"
                 if key not in seen_msg_keys:
                     seen_msg_keys.add(key)
+                    last_progress_mono = time.monotonic()
                     first_line = txt.splitlines()[0].strip()[:220]
                     full_msg = txt[:6000] + ("…" if len(txt) > 6000 else "")
                     job["last_activity_at"] = _now_iso()
@@ -2730,6 +2856,7 @@ async def _poll_t3_thread_live(
                     if ev_u_id not in seen_msg_keys:
                         seen_msg_keys.add(ev_u_id)
                         existing_user_texts.add(short_key)
+                        last_progress_mono = time.monotonic()
                         append_job_chat_event(job, {
                             "id": ev_u_id,
                             "type": "user",
@@ -2797,6 +2924,8 @@ async def _poll_t3_thread_live(
                 )
             if wait_paused_s < max_wait_s:
                 deadline += 4.0
+                hard_deadline += 4.0
+                last_progress_mono += 4.0
                 wait_paused_s += 4.0
             if not was_waiting or (waiting_for_flip and not was_flip_wait):
                 _save_job_state(job_dir, job)
@@ -2806,6 +2935,7 @@ async def _poll_t3_thread_live(
             if job.get("status") == "waiting_input":
                 job["status"] = "running"
                 job["pending_question"] = None
+                last_progress_mono = time.monotonic()
             job["waiting_for_part_flip"] = False
 
         if t_status in ("completed", "idle", "settled") and not active_run:
@@ -2830,7 +2960,8 @@ async def _poll_t3_thread_live(
             err_snip = assistant_texts[-1][:300] if assistant_texts else f"T3 thread ended with status '{t_status}'"
             raise RuntimeError(f"T3 Code thread {thread_id} {t_status}: {err_snip}")
 
-    raise RuntimeError(f"T3 Code thread {thread_id} timed out after {timeout_s}s.")
+    timed_out_s = int(round(max(timeout_s, deadline - start_mono - wait_paused_s)))
+    raise RuntimeError(f"T3 Code thread {thread_id} timed out after {timed_out_s}s.")
 
 
 async def _notify_cad_job_outcome(
