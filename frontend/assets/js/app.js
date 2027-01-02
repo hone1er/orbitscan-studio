@@ -213,6 +213,9 @@ import {
         },
         studioDefaults,
         rigCalBadge: lastRigCalBadgeState || { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
+        wsConnected: studioWsConnected,
+        hardwareLease: activeHardwareLease,
+        meshEditOpen,
       });
       refreshInheritedFilamentBadges();
     }
@@ -248,6 +251,14 @@ import {
     let studioWs = null;
     let studioWsReconnectTimer = null;
     let studioWsAttempt = 0;
+    let studioWsConnected = false;
+    let studioWsHadConnected = false;
+    let lastProjectChatSeq = 0;
+    let loadedProjectChatSid = null;
+    let activeHardwareLease = null;
+    let meshEditOpen = false;
+    let meshEditState = null;
+    let meshEditShowingPreview = false;
     let autoTimer = null;
     let autoCountdownTimer = null;
     let nextAutoFireAt = 0;
@@ -2503,6 +2514,7 @@ import {
       btnLivePlatter.disabled = remoteFocusBusy;
       const btnLiveAuto = document.getElementById("btnLiveFocusAuto");
       btnLiveAuto.disabled = remoteFocusBusy || !remoteFocusLocked;
+      syncStudioShellState();
     }
 
     document.getElementById("btnRemoteTorch").addEventListener("click", () => {
@@ -2775,9 +2787,21 @@ import {
       if (switchedSession) {
         lastAutoOpenedPrescanKey = null;
         remoteZoomSource = "manual";
+        lastProjectChatSeq = 0;
+        loadedProjectChatSid = null;
+        activeHardwareLease = null;
+        meshEditOpen = false;
+        meshEditState = null;
+        meshEditShowingPreview = false;
+        studioWsHadConnected = false;
+        hideMeshEditPreviewNotice();
       }
       pinManagerRef?.setSession(s.id);
       agentChatRef?.setSession(s.id);
+      if (s.id && (switchedSession || loadedProjectChatSid !== s.id)) {
+        loadedProjectChatSid = s.id;
+        void fetchProjectChatEvents(s.id, { afterSeq: 0, limit: 300 });
+      }
       if (switchedSession) {
         void printerConnectRef?.refreshDispatchStatus?.();
       }
@@ -4156,7 +4180,7 @@ import {
             stErr.textContent = errTxt;
             stErr.hidden = !errTxt;
           }
-          if (btnAuto) btnAuto.disabled = busy;
+          if (btnAuto) btnAuto.disabled = busy || autoScanRunning || lastAutoScanStatus === "waiting_for_arm";
           if (btnBuild) {
             btnBuild.disabled = !passState.canBuildPass2;
             btnBuild.textContent = (chkAuto?.checked ?? s.flip_pass?.auto_stitch ?? true)
@@ -4953,12 +4977,21 @@ import {
       const isWaiting = Boolean(st && st.status === "waiting_for_arm" && st.manual_arm);
       const isManualScan = Boolean(st && st.manual_arm);
       autoScanRunning = isRunning;
+      const flipAutoBtn = document.getElementById("btnFlipPassAutoScan");
+      if (flipAutoBtn) {
+        const fpSt = String(currentSession?.flip_pass?.status || "").toLowerCase();
+        const flipBusy = fpSt === "reconstructing" || fpSt === "stitching";
+        flipAutoBtn.disabled = flipBusy || autoScanRunning || lastAutoScanStatus === "waiting_for_arm";
+      }
       syncClearAllFrames();
       renderCleanupScanControls(currentSession, effRig, effScan);
 
       const titleEl = document.getElementById("autoScanTitle");
       const msgEl = document.getElementById("autoScanMsg");
       const barEl = document.getElementById("autoScanBar");
+      const s1ProgWrap = document.getElementById("s1AutoScanProgressWrap");
+      const s1ProgBar = document.getElementById("s1AutoScanBar");
+      const s1ProgMsg = document.getElementById("s1AutoScanMsg");
       const recBtn = document.getElementById("btnAutoScanRecord");
       const sidePaused = document.getElementById("manualArmSidePanel");
       const heroBtn = document.getElementById("btnHeroMotorizedScan");
@@ -5064,11 +5097,18 @@ import {
         if (heroCluster) {
           heroCluster.classList.toggle("show", showRigHero);
           const heroStatus = document.getElementById("heroManualArmStatus");
+          const heroGuidance = document.getElementById("heroManualArmGuidance");
+          const heroTip = document.getElementById("heroManualArmTip");
           const heroNext = document.getElementById("btnHeroManualNextRing");
           const heroFin = document.getElementById("btnHeroManualFinish");
           const heroNoBuild = document.getElementById("btnHeroManualFinishNoBuild");
           const heroMinNote = document.getElementById("heroManualMinNote");
           if (heroStatus) heroStatus.textContent = `${headerTxt} · ${summaryTxt}`;
+          if (heroGuidance) heroGuidance.textContent = guidanceTxt;
+          if (heroTip) {
+            heroTip.style.display = btnReady ? "inline" : "none";
+            heroTip.textContent = `Tip: Short-press the rig button to start Ring ${ringIdx + 1} · Hold 1.5 s to stop.`;
+          }
           if (heroNext) heroNext.textContent = `▶ Start Ring ${ringIdx + 1} (360°) [R]`;
           if (heroFin) {
             heroFin.textContent = autoReconOn ? `✓ Finish & Build (${photos})` : `✓ Finish Scan (${photos})`;
@@ -5080,6 +5120,9 @@ import {
           }
           if (heroMinNote) heroMinNote.style.display = needMoreForBuild ? "inline" : "none";
         }
+        if (s1ProgWrap) s1ProgWrap.hidden = false;
+        if (s1ProgBar) s1ProgBar.style.width = "100%";
+        if (s1ProgMsg) s1ProgMsg.textContent = `${headerTxt} · ${summaryTxt} — ${guidanceTxt}`;
         if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
         return;
       }
@@ -5104,6 +5147,9 @@ import {
             msgEl.textContent = "Hands off — turntable spinning and capturing photos…";
             msgEl.style.color = "";
           }
+          if (s1ProgWrap) s1ProgWrap.hidden = false;
+          if (s1ProgBar) s1ProgBar.style.width = `${pct}%`;
+          if (s1ProgMsg) s1ProgMsg.textContent = `Ring ${ringIdx} (${ringDone}/${shotsPerRing}) · ${msgEl ? msgEl.textContent : "Capturing photos…"}`;
           if (recBtn) {
             recBtn.textContent = "■ Stop Auto-Scan";
             recBtn.className = "danger";
@@ -5121,6 +5167,9 @@ import {
             msgEl.textContent = st.message || "";
             msgEl.style.color = "";
           }
+          if (s1ProgWrap) s1ProgWrap.hidden = false;
+          if (s1ProgBar) s1ProgBar.style.width = `${pct}%`;
+          if (s1ProgMsg) s1ProgMsg.textContent = (msgEl?.textContent || "").trim() || `Scanning (${st.completed_shots || 0}/${st.total_shots || 0})…`;
           if (recBtn) {
             recBtn.textContent = `■ Stop Auto-Scan (${st.completed_shots}/${st.total_shots})`;
             recBtn.className = "danger";
@@ -5136,6 +5185,9 @@ import {
       }
 
       // Idle / completed / stopped / failed
+      if (s1ProgWrap) s1ProgWrap.hidden = true;
+      if (s1ProgBar) s1ProgBar.style.width = "0%";
+      if (s1ProgMsg) s1ProgMsg.textContent = "";
       if (titleEl) titleEl.style.display = "none";
       if (barEl && st) {
         const pct = st.status === "completed"
@@ -5166,8 +5218,124 @@ import {
       if (heroTestBtn) heroTestBtn.style.display = showRigHero ? "inline-flex" : "none";
     }
 
+    async function fetchProjectChatEvents(sid, { afterSeq = 0, limit = 300 } = {}) {
+      if (!sid) return null;
+      try {
+        const qs = new URLSearchParams({
+          after_seq: String(Math.max(0, Number(afterSeq) || 0)),
+          limit: String(Math.max(1, Number(limit) || 300)),
+        });
+        const res = await projectFetch(`/api/sessions/${encodeURIComponent(sid)}/chat-events?${qs.toString()}`);
+        if (res.status === 404 || !res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (!data || currentSession?.id !== sid) return null;
+        if (Number.isFinite(Number(data.latest_seq))) {
+          lastProjectChatSeq = Math.max(lastProjectChatSeq, Number(data.latest_seq));
+        }
+        if (Array.isArray(data.events)) {
+          for (const ev of data.events) {
+            const seq = Number(ev?.seq || 0);
+            if (Number.isFinite(seq) && seq > lastProjectChatSeq) {
+              lastProjectChatSeq = seq;
+            }
+          }
+        }
+        if (data.hardware_lease !== undefined) {
+          activeHardwareLease = data.hardware_lease || null;
+          syncStudioShellState();
+        }
+        agentChatRef?.syncFromProjectChat?.({
+          events: Array.isArray(data.events) ? data.events : [],
+          latest_seq: Number(data.latest_seq ?? lastProjectChatSeq) || 0,
+          pending_gates: Array.isArray(data.pending_gates) ? data.pending_gates : [],
+          active_targets: Array.isArray(data.active_targets) ? data.active_targets : [],
+          active_busy_sources: Array.isArray(data.active_busy_sources) ? data.active_busy_sources : [],
+          hardware_lease: data.hardware_lease ?? null,
+        });
+        return data;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function hideMeshEditPreviewNotice() {
+      const el = document.getElementById("meshEditPreviewNotice");
+      if (el) el.hidden = true;
+    }
+
+    function renderMeshEditPreviewNotice(edit) {
+      const slot = document.getElementById("studioStageViewportSlot");
+      if (!slot || !edit?.preview_url) {
+        hideMeshEditPreviewNotice();
+        return;
+      }
+      let notice = document.getElementById("meshEditPreviewNotice");
+      if (!notice) {
+        notice = document.createElement("div");
+        notice.id = "meshEditPreviewNotice";
+        notice.className = "mesh-edit-preview-notice";
+        notice.setAttribute("data-testid", "mesh-edit-preview-notice");
+        notice.setAttribute("role", "status");
+        notice.setAttribute("aria-live", "polite");
+        slot.appendChild(notice);
+      }
+      const label = document.createElement("span");
+      label.textContent = meshEditShowingPreview
+        ? "✂️ Previewing AI Mesh Edit (After)"
+        : "✂️ Viewing Original Scan (Before)";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "sm ghost";
+      toggleBtn.setAttribute("data-testid", "mesh-edit-toggle-preview-btn");
+      toggleBtn.textContent = meshEditShowingPreview ? "Show Before (Original)" : "Show After (Preview)";
+      toggleBtn.addEventListener("click", () => {
+        if (!meshEditState?.preview_url) return;
+        meshEditShowingPreview = !meshEditShowingPreview;
+        studioShellRef?.setStageLayer?.("raw");
+        if (meshEditShowingPreview) {
+          scanViewport.load(meshEditState.preview_url, { force: true, keepView: true });
+        } else {
+          const orig = scanModel(currentSession);
+          if (orig) showScanModel(orig, { force: true, keepView: true });
+        }
+        renderMeshEditPreviewNotice(meshEditState);
+      });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "studio-icon-x";
+      dismissBtn.setAttribute("aria-label", "Hide preview notice");
+      dismissBtn.textContent = "×";
+      dismissBtn.addEventListener("click", () => hideMeshEditPreviewNotice());
+      notice.replaceChildren(label, toggleBtn, dismissBtn);
+      notice.hidden = false;
+    }
+
+    async function handleMeshEditUpdated(edit) {
+      meshEditState = edit && typeof edit === "object" ? edit : null;
+      if (currentSession) currentSession.mesh_edit = meshEditState;
+      const status = String(meshEditState?.status || "").toLowerCase();
+      if (
+        meshEditState?.preview_url
+        && !["accepted", "applied", "undone", "reverted", "rejected", "cancelled", "failed"].includes(status)
+      ) {
+        meshEditShowingPreview = true;
+        studioShellRef?.setStageLayer?.("raw");
+        scanViewport.load(meshEditState.preview_url, { force: true, keepView: true });
+        renderMeshEditPreviewNotice(meshEditState);
+        return;
+      }
+      if (["accepted", "applied", "undone", "reverted", "rejected", "cancelled"].includes(status)) {
+        meshEditShowingPreview = false;
+        hideMeshEditPreviewNotice();
+        await refreshProject();
+        const scan = scanModel(currentSession);
+        if (scan) showScanModel(scan, { force: true, keepView: true });
+      }
+    }
+
     function disconnectStudioWS() {
       if (studioWsReconnectTimer) { clearTimeout(studioWsReconnectTimer); studioWsReconnectTimer = null; }
+      studioWsConnected = false;
       if (studioWs) {
         studioWs.onopen = null; studioWs.onmessage = null; studioWs.onerror = null; studioWs.onclose = null;
         try { studioWs.close(); } catch (_) {}
@@ -5186,16 +5354,28 @@ import {
       sock.onopen = () => {
         if (studioWs !== sock) return;
         studioWsAttempt = 0;
+        studioWsConnected = true;
+        const wasReconnect = studioWsHadConnected;
+        studioWsHadConnected = true;
         wsBadge.textContent = "● Live";
         wsBadge.className = "status-line online";
+        syncStudioShellState();
+        if (wasReconnect) {
+          void fetchProjectChatEvents(sid, { afterSeq: lastProjectChatSeq });
+          void refreshProject();
+          void fetchActiveVisionStatus(sid);
+          void fetchRigStatusOnce();
+        }
       };
 
       sock.onclose = () => {
         if (studioWs !== sock) return;
+        studioWsConnected = false;
         studioWsAttempt += 1;
         const delay = Math.min(8000, 1200 * Math.pow(1.5, Math.min(studioWsAttempt - 1, 5)));
         wsBadge.textContent = "Reconnecting…";
         wsBadge.className = "status-line";
+        syncStudioShellState();
         if (activeCadJobId && lastDisplayedCadJob && !shouldSkipPoll({ wsConnected: false, status: lastDisplayedCadJob.status, nowMs: Date.now(), lastPollMs: 0 })) {
           pollCadAgentJob(activeCadJobId, CAD_DISCONNECTED_FALLBACK_POLL_MS);
         }
@@ -5589,6 +5769,37 @@ import {
             currentSession.part_flip_request = msg.flip_request;
             renderAiFlipRequestBanner(msg.flip_request);
           }
+        } else if (msg.type === "project_chat_event" && msg.event) {
+          const evSid = msg.session_id || sid;
+          if (currentSession?.id === evSid) {
+            const evSeq = Number(msg.event?.seq || msg.latest_seq || 0);
+            if (Number.isFinite(evSeq) && evSeq > lastProjectChatSeq) {
+              lastProjectChatSeq = evSeq;
+            }
+            agentChatRef?.upsertProjectEvent?.(msg.event);
+          }
+        } else if (msg.type === "project_activity_state") {
+          const actSid = msg.session_id || sid;
+          if (currentSession?.id === actSid) {
+            agentChatRef?.setActivityState?.({
+              active_targets: Array.isArray(msg.active_targets) ? msg.active_targets : [],
+              active_busy_sources: Array.isArray(msg.active_busy_sources) ? msg.active_busy_sources : [],
+              pending_gates: Array.isArray(msg.pending_gates) ? msg.pending_gates : [],
+              hardware_lease: msg.hardware_lease !== undefined ? (msg.hardware_lease || null) : activeHardwareLease,
+            });
+          }
+        } else if (msg.type === "hardware_lease_updated") {
+          const leaseSid = msg.session_id || sid;
+          if (currentSession?.id === leaseSid) {
+            activeHardwareLease = msg.lease || null;
+            agentChatRef?.setActivityState?.({ hardware_lease: activeHardwareLease });
+            syncStudioShellState();
+          }
+        } else if (msg.type === "mesh_edit_updated" && msg.mesh_edit) {
+          const editSid = msg.session_id || sid;
+          if (currentSession?.id === editSid) {
+            await handleMeshEditUpdated(msg.mesh_edit);
+          }
         } else if (msg.type === "cad_job_updated") {
           handleCadJobUpdatedEvent(msg, {
             currentSessionId: currentSession?.id || sid,
@@ -5660,6 +5871,14 @@ import {
       autoScanRunning = false;
       clearFramesAsking = false;
       lastLiveMeshSeq = 0;
+      lastProjectChatSeq = 0;
+      loadedProjectChatSid = null;
+      activeHardwareLease = null;
+      meshEditOpen = false;
+      meshEditState = null;
+      meshEditShowingPreview = false;
+      studioWsHadConnected = false;
+      hideMeshEditPreviewNotice();
       clearStudioMesh();
       clearCadMesh();
       if (typeof studioShellRef !== "undefined") {
@@ -5669,6 +5888,12 @@ import {
       }
       document.getElementById("autoScanBar").style.width = "0%";
       document.getElementById("autoScanMsg").textContent = "";
+      const s1ProgWrap = document.getElementById("s1AutoScanProgressWrap");
+      const s1ProgBar = document.getElementById("s1AutoScanBar");
+      const s1ProgMsg = document.getElementById("s1AutoScanMsg");
+      if (s1ProgWrap) s1ProgWrap.hidden = true;
+      if (s1ProgBar) s1ProgBar.style.width = "0%";
+      if (s1ProgMsg) s1ProgMsg.textContent = "";
       renderRigState(lastRigSnapshot, null);
       document.getElementById("rescaleKnownMm").value = "";
       document.getElementById("proStatusBadge").textContent = proStatusDefault;
@@ -6098,6 +6323,8 @@ import {
     window.addEventListener("keydown", (e) => {
       if (anyModalOpen()) { handleModalKeydown(e); return; }
       if (e.code === "Escape") { return; }
+      if (studioShellRef?.isAnyDrawerOpen?.()) return;
+      if (document.activeElement?.closest?.("#agentChatPanel, #studioProjectsDrawer, #studioRigDrawer")) return;
       if (activeTab !== "scan") return;
       const el = document.activeElement;
       const tag = el?.tagName || "";
@@ -6820,16 +7047,35 @@ import {
     document.getElementById("btnManualStopSide")?.addEventListener("click", () => stopMotorizedAutoScan());
     document.getElementById("btnHeroManualStop")?.addEventListener("click", () => stopMotorizedAutoScan());
 
-    async function requestStartMotorizedAutoScan() {
+    async function requestStartMotorizedAutoScan(triggerElOrOpts = null) {
       if (!currentSession) return;
       if (autoScanRunning || autoScanStartInFlight || lastAutoScanStatus === "waiting_for_arm") return;
+      const isOptsObj = Boolean(triggerElOrOpts && typeof triggerElOrOpts === "object" && !(triggerElOrOpts instanceof Element));
+      const fromPhysicalButton = isOptsObj ? Boolean(triggerElOrOpts.fromPhysicalButton) : false;
+      const triggerEl = isOptsObj ? (triggerElOrOpts.triggerEl || null) : (triggerElOrOpts || null);
       const apEnabled = Boolean(
         document.getElementById("chkAutopilotEnabled")?.checked ?? currentSession.auto_pipeline?.enabled
       );
       if (apEnabled || (typeof projectNotesValue === "function" && projectNotesValue().trim())) {
         await persistAutopilotSettings(); // the scan can go straight into a CAD run, which reads the saved notes
       }
-      startMotorizedAutoScan(false);
+      if (!fromPhysicalButton) {
+        const readiness = computeAutopilotReadiness(buildAutopilotReadinessContext(currentSession));
+        const autoPipeline = {
+          ...(currentSession.auto_pipeline || {}),
+          enabled: apEnabled,
+        };
+        if (shouldOpenPreflightModal({
+          autoPipeline,
+          studioDefaults,
+          readiness,
+          fromPhysicalButton: false,
+        })) {
+          preflightModalRef?.open?.({ mode: "launch", triggerEl });
+          return;
+        }
+      }
+      startMotorizedAutoScan(fromPhysicalButton);
     }
 
     document.getElementById("btnAutoScanRecord").addEventListener("click", (e) => {
@@ -7463,7 +7709,7 @@ import {
     );
     document.getElementById("btnFlipPassAutoScan")?.addEventListener("click", async () => {
       if (!currentSession?.id) return;
-      await startAutoScan(false);
+      await requestStartMotorizedAutoScan();
     });
     document.getElementById("btnFlipPassBuildStitch")?.addEventListener("click", (e) =>
       withButtonBusy(e.currentTarget, "Starting Side 2…", async () => {
@@ -13253,6 +13499,11 @@ import {
           }
           if (btnEstop) btnEstop.hidden = !vm.canStop;
           if (btnDisarm) btnDisarm.hidden = !vm.canDisarm;
+          const btnDismiss = document.getElementById("btnAiRigDismiss");
+          if (btnDismiss) {
+            const ph = String(activeVisionActivity?.phase || "").toLowerCase();
+            btnDismiss.hidden = !(activeVisionActivity && !activeVisionActivity.active && (ph === "error" || ph === "aborted"));
+          }
         }
       }
 
@@ -13292,8 +13543,10 @@ import {
         aiRigBannerClearTimer = null;
       }
       activeVisionActivity = (act && typeof act === "object" && act.phase) ? act : null;
-      if (activeVisionActivity && !activeVisionActivity.active) {
-        const delayMs = activeVisionActivity.phase === "completed" ? 4500 : 6500;
+      const phase = String(activeVisionActivity?.phase || "").toLowerCase();
+      const persistUntilDismiss = phase === "error" || phase === "aborted";
+      if (activeVisionActivity && !activeVisionActivity.active && !persistUntilDismiss) {
+        const delayMs = phase === "completed" ? 4500 : 6500;
         aiRigBannerClearTimer = setTimeout(() => {
           aiRigBannerClearTimer = null;
           if (activeVisionActivity && !activeVisionActivity.active) {
@@ -14768,11 +15021,26 @@ import {
 
     function openCadConnectSettings() {
       const drawer = document.getElementById("cadConnectorsDrawer");
-      if (drawer) drawer.open = true;
-      const prov = document.getElementById("cadAiProvider");
-      if (prov) {
-        if (typeof prov.scrollIntoView === "function") prov.scrollIntoView({ behavior: "smooth", block: "center" });
-        if (typeof prov.focus === "function") prov.focus();
+      if (drawer) {
+        drawer.dataset.userToggled = "1";
+        drawer.open = true;
+        if (typeof drawer.scrollIntoView === "function") {
+          drawer.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+      const keyEl = document.getElementById("cadAiApiKey");
+      const keyRow = document.getElementById("cadAiApiKeyRow");
+      const keyVisible = Boolean(
+        keyEl
+        && !keyEl.disabled
+        && (!keyRow || keyRow.style.display !== "none")
+        && keyEl.offsetParent !== null
+      );
+      const focusTarget = keyVisible
+        ? keyEl
+        : (document.getElementById("s3AiProviderSelect") || keyEl);
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
       }
     }
 
@@ -15495,6 +15763,9 @@ import {
     document.getElementById("btnRigAiStop")?.addEventListener("click", (e) => triggerAiRigEmergencyStop(e.currentTarget));
     document.getElementById("btnAiRigQuickDisarm")?.addEventListener("click", (e) => {
       if (activeVisionStatus?.session_armed) toggleActiveVisionArm(e.currentTarget);
+    });
+    document.getElementById("btnAiRigDismiss")?.addEventListener("click", () => {
+      applyActiveVisionActivity(null);
     });
     document.getElementById("navAiRigChip")?.addEventListener("click", () => {
       switchTab("cad-agent");
@@ -18312,6 +18583,8 @@ import {
         }
         return;
       }
+      if (studioShellRef?.isAnyDrawerOpen?.()) return;
+      if (document.activeElement?.closest?.("#agentChatPanel, #studioProjectsDrawer, #studioRigDrawer")) return;
       const k = e.key.toLowerCase();
       if (k === "m" || k === "s") {
         if (activeTab === "scan") {
@@ -18469,7 +18742,7 @@ import {
         pipelineRun: lastPipelineRunObj,
         activeStage: studioShellRef?.getStage?.() || 1,
         hasScanMesh: Boolean(currentSession?.metrology || scanViewport?.hasMesh?.()),
-        meshEditOpen: false,
+        meshEditOpen,
         projectName: currentSession?.name || "",
         modelLabel: formatModelLabel(document.getElementById("cadAiModel")?.value || cadAgentStatus?.config?.model || ""),
       }),
@@ -18477,8 +18750,74 @@ import {
         if (!art?.url) return;
         openFilePreviewModal({ url: art.url, name: art.name || art.label || "artifact" });
       },
+      onTargetChange: (nextTarget) => {
+        const nextKind = String(nextTarget?.kind || "");
+        const hasScan = Boolean(currentSession?.metrology || scanViewport?.hasMesh?.());
+        if (nextKind === "mesh_edit" && hasScan && !meshEditOpen) {
+          meshEditOpen = true;
+          syncStudioShellState();
+        } else if (nextKind && nextKind !== "mesh_edit" && meshEditOpen) {
+          meshEditOpen = false;
+          syncStudioShellState();
+        }
+      },
+      onActGate: async ({ gateId, actionId, note, gate } = {}) => {
+        if (!currentSession?.id || !gateId || !actionId) {
+          return { ok: false, error: "Missing session, gate, or action" };
+        }
+        try {
+          const res = await projectFetch(
+            `/api/sessions/${encodeURIComponent(currentSession.id)}/chat/gates/${encodeURIComponent(gateId)}/act`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action_id: String(actionId),
+                note: note ? String(note) : "",
+              }),
+            }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            return {
+              ok: false,
+              error: data?.detail || data?.error || res.statusText || `HTTP ${res.status}`,
+            };
+          }
+          if (Number.isFinite(Number(data.latest_seq))) {
+            lastProjectChatSeq = Math.max(lastProjectChatSeq, Number(data.latest_seq));
+          }
+          if (data.event) {
+            agentChatRef?.upsertProjectEvent?.(data.event);
+          }
+          if (data.result?.mesh_edit) {
+            await handleMeshEditUpdated(data.result.mesh_edit);
+          }
+          if (data.result?.prescan_setup && currentSession) {
+            currentSession.prescan_setup = data.result.prescan_setup;
+            renderPrescanSetupUI(currentSession);
+          }
+          return {
+            ok: true,
+            already_resolved: Boolean(data.already_resolved),
+            event: data.event || null,
+          };
+        } catch (err) {
+          return { ok: false, error: err?.message || "Network error" };
+        }
+      },
       onQuickAction: (act) => {
-        if (act?.id === "pipe_approve") {
+        if (act?.id === "inspect_gate") {
+          const target = act.inspect_target || act.inspectTarget || act;
+          const stageNum = Number(target?.stage);
+          if (Number.isFinite(stageNum) && stageNum >= 1 && stageNum <= 4) {
+            studioShellRef?.setStage?.(stageNum);
+          }
+          const layerName = String(target?.layer || "").toLowerCase();
+          if (layerName && ["raw", "heatmap", "cad"].includes(layerName)) {
+            studioShellRef?.setStageLayer?.(layerName);
+          }
+        } else if (act?.id === "pipe_approve") {
           if (act.runId) activePipelineRunId = act.runId;
           resumePipelineWithPayload({ decision: "approve", reply_message: "approve" }, null, "Approving…");
         } else if (act?.id === "pipe_reject") {
@@ -18497,72 +18836,152 @@ import {
           document.getElementById("btnRunCadAgent")?.click();
         }
       },
-      onSendMessage: async ({ text, instructions, pins, route, messageId, updateMessage }) => {
+      onSendMessage: async ({ text, instructions, pins, target, route, messageId, updateMessage }) => {
+        const resolvedTarget = target && typeof target === "object"
+          ? { kind: String(target.kind || route?.kind || "cad_brief"), id: target.id ?? route?.jobId ?? route?.runId ?? null }
+          : { kind: String(route?.kind || "cad_brief"), id: route?.jobId || route?.runId || null };
+        const msgText = instructions || text;
+
+        if (currentSession?.id) {
+          let unifiedRes = null;
+          try {
+            unifiedRes = await projectFetch(
+              `/api/sessions/${encodeURIComponent(currentSession.id)}/chat/send`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  client_message_id: messageId,
+                  target: resolvedTarget,
+                  text: msgText,
+                  pins: Array.isArray(pins) ? pins : [],
+                }),
+              }
+            );
+          } catch (netErr) {
+            updateMessage?.({
+              delivery_state: "failed",
+              delivery_tag: "Failed — tap Retry",
+              tone: "warn",
+            });
+            return { ok: false, error: netErr?.message || "Network error" };
+          }
+          if (unifiedRes && unifiedRes.status !== 404) {
+            if (unifiedRes.ok) {
+              const out = await unifiedRes.json().catch(() => ({}));
+              if (Number.isFinite(Number(out.latest_seq))) {
+                lastProjectChatSeq = Math.max(lastProjectChatSeq, Number(out.latest_seq));
+              }
+              updateMessage?.({
+                delivery_state: "delivered",
+                delivery_tag: out.delivery_tag || "Delivered",
+              });
+              if (out.event) {
+                agentChatRef?.upsertProjectEvent?.(out.event);
+              }
+              if (pins?.length && resolvedTarget.kind !== "cad_brief") {
+                pinManagerRef?.clearAllPins?.({ silent: true });
+              }
+              const tr = out.target_result || null;
+              if (tr?.job) renderCadJobDetail(tr.job);
+              if (tr?.prescan_setup && currentSession) {
+                currentSession.prescan_setup = tr.prescan_setup;
+                renderPrescanSetupUI(currentSession);
+              }
+              if (tr?.mesh_edit) {
+                await handleMeshEditUpdated(tr.mesh_edit);
+              }
+              if (resolvedTarget.kind === "cad_brief" && typeof tr?.notes === "string") {
+                setProjectNotes(tr.notes);
+              }
+              return { ok: true, ...out };
+            }
+            const err = await unifiedRes.json().catch(() => ({ detail: unifiedRes.statusText }));
+            updateMessage?.({
+              delivery_state: "failed",
+              delivery_tag: "Failed — tap Retry",
+              tone: "warn",
+            });
+            return { ok: false, error: err?.detail || unifiedRes.statusText || `HTTP ${unifiedRes.status}` };
+          }
+        }
+
+        // Pre-merge 404 fallback to per-feature endpoints (never silently falls back to notes for non-brief targets)
+        const routeKind = String(resolvedTarget.kind || route?.kind || "cad_brief");
+        const targetId = resolvedTarget.id || route?.jobId || route?.runId || null;
         if (
-          (route.kind === "prescan_live_steer" || route.kind === "prescan_queue_steer" || route.kind === "prescan_steer")
+          (routeKind === "prescan_live_steer" || routeKind === "prescan_queue_steer" || routeKind === "prescan_steer" || routeKind === "prescan")
           && currentSession?.id
         ) {
-          const res = await projectFetch(
-            `/api/sessions/${encodeURIComponent(currentSession.id)}/prescan-setup/reply`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ message: instructions || text, client_message_id: messageId }),
+          try {
+            const res = await projectFetch(
+              `/api/sessions/${encodeURIComponent(currentSession.id)}/prescan-setup/reply`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ message: msgText, client_message_id: messageId }),
+              }
+            );
+            if (res.ok) {
+              const out = await res.json().catch(() => ({}));
+              const fallbackTag = routeKind === "prescan_live_steer"
+                ? "Sent to live thread (next turn)"
+                : "Queued for agent (next turn)";
+              updateMessage?.({ delivery_state: "delivered", delivery_tag: out.delivery_tag || fallbackTag });
+              if (currentSession && out.prescan_setup) {
+                currentSession.prescan_setup = out.prescan_setup;
+                renderPrescanSetupUI(currentSession);
+              }
+            } else {
+              const err = await res.json().catch(() => ({ detail: res.statusText }));
+              updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
+              agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Pre-scan message failed: ${err.detail || res.statusText}` });
             }
-          );
-          if (res.ok) {
-            const out = await res.json().catch(() => ({}));
-            const fallbackTag = route.kind === "prescan_live_steer"
-              ? "Sent to live thread (next turn)"
-              : "Queued for agent (next turn)";
-            updateMessage?.({ delivery_tag: out.delivery_tag || fallbackTag });
-            if (currentSession && out.prescan_setup) {
-              currentSession.prescan_setup = out.prescan_setup;
-              renderPrescanSetupUI(currentSession);
-            }
-          } else {
-            const err = await res.json().catch(() => ({ detail: res.statusText }));
-            updateMessage?.({ tone: "warn", delivery_tag: "Delivery failed" });
-            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Pre-scan message failed: ${err.detail || res.statusText}` });
+          } catch (_) {
+            updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
           }
           return;
         }
         if (
-          (route.kind === "cad_reply" || route.kind === "cad_live_steer" || route.kind === "cad_queue_steer")
-          && route.jobId
+          (routeKind === "cad_reply" || routeKind === "cad_live_steer" || routeKind === "cad_queue_steer" || routeKind === "cad_job")
+          && targetId
         ) {
-          const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(route.jobId)}/reply`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: instructions || text, pins, client_message_id: messageId }),
-          });
-          if (res.ok) {
-            const out = await res.json().catch(() => ({}));
-            const fallbackTag = route.kind === "cad_reply"
-              ? "Reply sent · Resuming"
-              : (route.kind === "cad_live_steer" ? "Sent to live thread (next turn)" : "Queued for agent (checked between steps)");
-            updateMessage?.({ delivery_tag: out.delivery_tag || fallbackTag });
-            if (pins?.length) pinManagerRef?.clearAllPins?.({ silent: true });
-            if (out.job) renderCadJobDetail(out.job);
-          } else {
-            const err = await res.json().catch(() => ({ detail: res.statusText }));
-            updateMessage?.({ tone: "warn", delivery_tag: "Delivery failed" });
-            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Message failed: ${err.detail || res.statusText}` });
+          try {
+            const res = await projectFetch(`/api/cad-agent/jobs/${encodeURIComponent(targetId)}/reply`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message: msgText, pins, client_message_id: messageId }),
+            });
+            if (res.ok) {
+              const out = await res.json().catch(() => ({}));
+              const fallbackTag = routeKind === "cad_reply"
+                ? "Reply sent · Resuming"
+                : (routeKind === "cad_live_steer" ? "Sent to live thread (next turn)" : "Queued for agent (checked between steps)");
+              updateMessage?.({ delivery_state: "delivered", delivery_tag: out.delivery_tag || fallbackTag });
+              if (pins?.length) pinManagerRef?.clearAllPins?.({ silent: true });
+              if (out.job) renderCadJobDetail(out.job);
+            } else {
+              const err = await res.json().catch(() => ({ detail: res.statusText }));
+              updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
+              agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Message failed: ${err.detail || res.statusText}` });
+            }
+          } catch (_) {
+            updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
           }
           return;
         }
-        if (route.kind === "pipeline_gate" && route.runId) {
+        if (routeKind === "pipeline_gate" && targetId) {
           const inp = document.getElementById("pipeResumeReplyInput");
           if (inp) inp.value = text;
           document.getElementById("btnPipeResumeRun")?.click();
-          updateMessage?.({ delivery_tag: "Sent to pipeline gate" });
+          updateMessage?.({ delivery_state: "delivered", delivery_tag: "Sent to pipeline gate" });
           agentChatRef?.addMessage({ role: "assistant", sender: "Extensions Pipeline", tone: "ok", text: "Sent gate response to paused extension step." });
           return;
         }
-        if (route.kind === "cad_revision" && route.jobId) {
+        if (routeKind === "cad_revision" && targetId) {
           const ok = await submitSurfacePinsRevision(text);
           if (ok) {
-            updateMessage?.({ delivery_tag: pins?.length ? `Started revision (${pins.length} pin${pins.length === 1 ? "" : "s"})` : "Started revision" });
+            updateMessage?.({ delivery_state: "delivered", delivery_tag: pins?.length ? `Started revision (${pins.length} pin${pins.length === 1 ? "" : "s"})` : "Started revision" });
             agentChatRef?.addMessage({
               role: "assistant",
               sender: "CAD Agent",
@@ -18572,22 +18991,30 @@ import {
                 : "Revision queued — updating CAD solid & renders.",
             });
           } else {
-            updateMessage?.({ tone: "warn", delivery_tag: "Revision failed" });
+            updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
           }
           return;
         }
-        // Default: attach cleanly to CAD brief notes (never auto-launch CAD builds)
-        setProjectNotes([projectNotesValue().trim(), instructions || text].filter(Boolean).join("\n"));
-        persistAutopilotSettings();
-        updateMessage?.({ delivery_tag: "Saved to Run Brief" });
+        if (routeKind !== "cad_brief" && routeKind !== "extensions_note") {
+          updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
+          return;
+        }
+        // Only save to Run Brief when target is explicitly cad_brief / extensions_note
+        setProjectNotes([projectNotesValue().trim(), msgText].filter(Boolean).join("\n"));
+        const saved = await persistAutopilotSettings();
+        if (saved === false) {
+          updateMessage?.({ delivery_state: "failed", delivery_tag: "Failed — tap Retry", tone: "warn" });
+          return;
+        }
+        updateMessage?.({ delivery_state: "delivered", delivery_tag: "Saved to Run Brief" });
         const hasScanMesh = Boolean(currentSession?.metrology || scanViewport?.hasMesh?.());
         agentChatRef?.addMessage({
           role: "assistant",
           sender: "CAD Agent",
-          text: route.kind === "extensions_note"
+          text: routeKind === "extensions_note"
             ? "Context noted. Select an extension or pipeline in Stage 4 to run, or open a paused gate to approve/reject."
             : "Added to your run brief. Open AI → CAD and click ✨ AI Mesh → CAD when ready.",
-          actions: (route.kind !== "extensions_note" && hasScanMesh)
+          actions: (routeKind !== "extensions_note" && hasScanMesh)
             ? [{ id: "start_cad_build", label: "✨ Start CAD Build", cls: "primary" }]
             : [],
         });
@@ -18655,9 +19082,47 @@ import {
         emergencyStopRig: () => {
           if (isAiRigHardwareActive()) {
             document.getElementById("btnAiRigEstop")?.click();
-          } else {
+          } else if (autoScanRunning || lastAutoScanStatus === "waiting_for_arm") {
             stopMotorizedAutoScan();
+          } else {
+            void (async () => {
+              try {
+                const res = await fetch("/api/rig/jog", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ stop: true }),
+                });
+                if (!res.ok) {
+                  const err = await res.json().catch(() => ({ detail: res.statusText }));
+                  showRigStopFailedAlert(err.detail || res.statusText);
+                  return;
+                }
+                const data = await res.json().catch(() => null);
+                if (data) renderRigState(data, null);
+                showToast("Stop Rig Sent", "Motorized rig motion halted.", "warn", 4000);
+              } catch (err) {
+                showRigStopFailedAlert(err?.message || "Network error sending stop command");
+              }
+            })();
           }
+        },
+        toggleMeshEdit: () => {
+          const hasScan = Boolean(currentSession?.metrology || scanViewport?.hasMesh?.());
+          if (!hasScan) {
+            meshEditOpen = false;
+            syncStudioShellState();
+            return false;
+          }
+          meshEditOpen = !meshEditOpen;
+          syncStudioShellState();
+          if (meshEditOpen) {
+            agentChatRef?.setTarget?.({ kind: "mesh_edit", id: null });
+            agentChatRef?.setOpen?.(true, { focusInput: true });
+            agentChatRef?.syncRouteUi?.();
+          } else {
+            agentChatRef?.syncRouteUi?.();
+          }
+          return meshEditOpen;
         },
         updateShotBudget: async (maxShots, btnEl) => {
           await updateActiveVisionBudget({ maxShots }, btnEl);
@@ -18794,7 +19259,28 @@ import {
       cadViewport,
       rigCalWizard: rigCalWizardRef,
       printerConnect: printerConnectRef,
-      syncState: (patch) => studioShellRef.updateState(patch),
+      syncState: (patch) => {
+        if (patch && typeof patch === "object") {
+          if (Object.prototype.hasOwnProperty.call(patch, "autoScan")) {
+            lastAutoScanState = patch.autoScan || null;
+            lastAutoScanStatus = patch.autoScan?.status || null;
+            autoScanRunning = patch.autoScan?.status === "running";
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, "rig")) {
+            lastRigSnapshot = patch.rig || null;
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, "wsConnected")) {
+            studioWsConnected = Boolean(patch.wsConnected);
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, "hardwareLease")) {
+            activeHardwareLease = patch.hardwareLease || null;
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, "meshEditOpen")) {
+            meshEditOpen = Boolean(patch.meshEditOpen);
+          }
+        }
+        return studioShellRef.updateState(patch);
+      },
     };
 
     boot();

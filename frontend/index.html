@@ -939,6 +939,11 @@
       .modal-card, .alerts-card { width: 100%; max-width: 100%; max-height: 92dvh; border-radius: 16px; }
       .modal-head { padding: 12px 14px; }
       .toast-stack { left: 12px; right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); max-width: none; }
+      body:has(#agentChatPanel.open) .toast-stack { top: 60px; bottom: auto; right: 12px; left: 12px; }
+      .studio-phone-pip-controls button,
+      .studio-phone-pip-controls .seg-group button,
+      .studio-stage-toolbar .studio-stage-tool-btn,
+      .studio-stage-toolbar .seg-group button { min-height: 40px; }
       .oss-footer { flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; }
     }
 
@@ -994,6 +999,39 @@
       font-size: 11.5px; font-weight: 800; color: #fcd34d; white-space: nowrap;
       font-variant-numeric: tabular-nums;
     }
+    .hero-manual-guidance {
+      font-size: 11.5px; color: var(--text); line-height: 1.35;
+    }
+    .hero-manual-tip {
+      font-size: 11px; color: var(--muted); line-height: 1.35;
+    }
+    .s1-autoscan-progress {
+      display: flex; flex-direction: column; gap: 6px;
+      padding: 9px 12px; border-radius: 10px;
+      background: rgba(14, 29, 43, 0.72); border: 1px solid rgba(34, 211, 238, 0.35);
+    }
+    .s1-autoscan-progress[hidden] { display: none; }
+    .s1-autoscan-progress-msg {
+      font-size: 12px; color: #cbd5e1; font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .studio-top-ws-offline {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px;
+      border-radius: 999px; flex-shrink: 0; white-space: nowrap;
+      background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.55);
+      color: #fde68a; font-size: 11px; font-weight: 800;
+    }
+    .studio-top-ws-offline[hidden] { display: none; }
+    .mesh-edit-preview-notice {
+      position: absolute; left: 12px; top: 12px; z-index: 16;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      max-width: calc(100% - 24px);
+      padding: 7px 11px; border-radius: 10px;
+      background: rgba(11, 18, 30, 0.94); border: 1px solid rgba(34, 211, 238, 0.52);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+      font-size: 12px; color: var(--text);
+    }
+    .mesh-edit-preview-notice[hidden] { display: none; }
     .conn-card { width: min(720px, 95vw); max-height: 92vh; }
     .discovered-list { display: flex; flex-direction: column; gap: 7px; }
     .discovered-item {
@@ -2945,13 +2983,42 @@
     }
     .agent-chat-jump-btn[hidden] { display: none; }
     .agent-chat-composer {
-      flex: 0 0 auto; padding: 10px 12px 12px; border-top: 1px solid var(--border);
+      position: relative; flex: 0 0 auto; padding: 10px 12px 12px; border-top: 1px solid var(--border);
       background: var(--card); display: flex; flex-direction: column; gap: 7px;
     }
-    .agent-chat-route-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .agent-chat-route-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .agent-chat-route-chip {
       font-size: 11px; font-weight: 700; color: var(--cyan);
       padding: 2px 8px; border-radius: 999px; background: rgba(34, 211, 238, 0.12);
+    }
+    .agent-chat-target-btn {
+      display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+      min-height: 26px; padding: 2px 9px; border-radius: 999px;
+      font-size: 11px; font-weight: 700; color: var(--cyan);
+      background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.42);
+      cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .agent-chat-target-btn:hover { background: rgba(34, 211, 238, 0.22); border-color: var(--cyan); color: #ecfeff; }
+    .agent-chat-composer.is-waiting .agent-chat-target-btn {
+      color: #fde68a; background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.55);
+    }
+    .agent-chat-target-popover {
+      position: absolute; left: 10px; right: 10px; bottom: calc(100% + 6px); z-index: 24;
+      display: flex; flex-direction: column; gap: 4px; padding: 6px;
+      border-radius: 11px; background: var(--card2); border: 1px solid var(--border-hi);
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.62); max-height: 240px; overflow-y: auto;
+    }
+    .agent-chat-target-popover[hidden] { display: none; }
+    .agent-chat-target-option {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; min-height: 32px; padding: 6px 9px; border-radius: 8px;
+      border: 1px solid transparent; background: transparent; color: var(--text);
+      font-size: 12px; font-weight: 600; text-align: left; cursor: pointer;
+    }
+    .agent-chat-target-option:hover { background: rgba(148, 163, 184, 0.14); border-color: var(--border-hi); }
+    .agent-chat-target-option.active,
+    .agent-chat-target-option[aria-selected="true"] {
+      background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.58); color: #cffafe;
     }
     .agent-chat-input-box { display: flex; align-items: flex-end; gap: 7px; }
     .agent-chat-input {
@@ -2960,7 +3027,7 @@
     }
     .agent-chat-send-btn { flex: 0 0 auto; height: 38px; padding: 0 13px; }
     .agent-chat-filters {
-      display: flex; align-items: center; gap: 5px;
+      display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
       padding: 7px 12px; border-bottom: 1px solid var(--border);
       background: rgba(11, 17, 29, 0.85); flex: 0 0 auto;
     }
@@ -2973,6 +3040,63 @@
     .agent-chat-filter-btn.active {
       background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.65); color: #cffafe;
     }
+    .agent-chat-verbosity-btn {
+      margin-left: auto; padding: 4px 9px; min-height: 26px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(15, 23, 42, 0.72); color: var(--muted);
+      font-size: 10.5px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    }
+    .agent-chat-verbosity-btn:hover { color: var(--text); border-color: var(--border-hi); }
+    .agent-chat-verbosity-btn.active,
+    .agent-chat-verbosity-btn[aria-pressed="true"] {
+      background: rgba(34, 211, 238, 0.14); border-color: rgba(34, 211, 238, 0.55); color: #cffafe;
+    }
+    .agent-chat-pinned-gates {
+      display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto;
+      padding: 8px 12px; border-bottom: 1px solid rgba(245, 158, 11, 0.45);
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(45, 29, 6, 0.58));
+      max-height: 180px; overflow-y: auto;
+    }
+    .agent-chat-pinned-gates[hidden] { display: none; }
+    .agent-chat-pinned-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 6px 9px; border-radius: 9px;
+      background: rgba(11, 18, 30, 0.84); border: 1px solid rgba(245, 158, 11, 0.42);
+      font-size: 11.5px; color: #fef3c7; line-height: 1.35;
+    }
+    .agent-chat-gate-card {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 10px 12px; border-radius: 12px; max-width: 100%;
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.13), rgba(15, 23, 42, 0.94));
+      border: 1.5px solid rgba(245, 158, 11, 0.58);
+      font-size: 12px; line-height: 1.45; color: var(--text);
+    }
+    .agent-chat-gate-actions {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    }
+    .agent-chat-gate-resolved {
+      background: rgba(6, 78, 59, 0.2); border-color: rgba(16, 185, 129, 0.45);
+      color: #a7f3d0; font-size: 11.5px; font-weight: 700;
+      padding: 6px 10px; border-radius: 9px;
+    }
+    .agent-chat-gate-card.agent-chat-gate-resolved {
+      opacity: 0.9; font-weight: 500; color: var(--text);
+      padding: 9px 11px; border-radius: 11px;
+    }
+    .agent-chat-show-earlier {
+      align-self: center; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 5px 12px; min-height: 28px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border-hi);
+      color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .agent-chat-show-earlier:hover { color: var(--text); border-color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
+    .agent-chat-show-earlier[hidden] { display: none; }
+    .agent-chat-retry-btn {
+      align-self: flex-end; display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; min-height: 24px; border-radius: 999px;
+      background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.55);
+      color: #fecaca; font-size: 10.5px; font-weight: 700; cursor: pointer; margin-top: 2px;
+    }
+    .agent-chat-retry-btn:hover { background: rgba(239, 68, 68, 0.28); border-color: #f87171; color: #fff; }
     .agent-chat-mcp-card {
       display: flex; flex-direction: column; gap: 5px;
       padding: 8px 10px; border-radius: 10px;
@@ -3124,6 +3248,20 @@
       .stage1-grid, .stage4-grid { grid-template-columns: minmax(0, 1fr); }
       .s3-connector-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .agent-chat-panel { position: fixed; right: 0; top: 96px; bottom: 0; width: min(390px, 94vw); }
+      #aiRigLiveBanner,
+      #aiFlipRequestBanner,
+      #workflowCheckpointBanner,
+      #prescanSetupBanner {
+        margin: 8px 10px 0; padding: 9px 12px; gap: 8px;
+      }
+    }
+    @media (min-width: 741px) and (max-width: 1120px) {
+      body:has(#agentChatPanel.open) #aiRigLiveBanner,
+      body:has(#agentChatPanel.open) #aiFlipRequestBanner,
+      body:has(#agentChatPanel.open) #workflowCheckpointBanner,
+      body:has(#agentChatPanel.open) #prescanSetupBanner {
+        margin-right: min(404px, calc(94vw + 10px));
+      }
     }
 
     /* ---- Top bar chips ---- */
@@ -3683,6 +3821,7 @@
     <button type="button" id="btnTopRigChip" class="studio-top-btn studio-top-chip" data-testid="top-rig-chip" title="Motorized rig connection and controls">
       <span id="studioTopRigDot" class="studio-dot off"></span><span class="studio-top-ico" aria-hidden="true">🦾</span><span id="studioTopRigLabel">Rig</span>
     </button>
+    <span id="studioTopWsOfflineBadge" class="studio-top-ws-offline" data-testid="topbar-ws-offline" role="status" aria-live="polite" title="Live connection interrupted — reconnecting automatically" hidden>⚠ Offline</span>
     <button type="button" id="btnOpenRigDefaultsDrawer" class="studio-top-btn" data-testid="open-rig-defaults-btn" aria-haspopup="dialog" aria-expanded="false" title="Rig &amp; Defaults">
       <span aria-hidden="true">⚙</span><span class="studio-top-lbl">Rig &amp; Defaults</span>
     </button>
@@ -3780,6 +3919,7 @@
       <button type="button" id="btnAiRigAddShots" class="sm ghost" hidden>+6 Photos</button>
       <button type="button" id="btnAiRigQuickDisarm" class="sm ghost" hidden>Disarm</button>
       <button type="button" id="btnAiRigEstop" class="sm danger" hidden>⛔ Emergency Stop</button>
+      <button type="button" id="btnAiRigDismiss" class="sm ghost" data-testid="ai-rig-dismiss-btn" hidden>Dismiss</button>
     </div>
   </div>
 
@@ -3876,6 +4016,7 @@
             <button type="button" id="btnStageCaliper" class="studio-stage-tool-btn" data-testid="stage-caliper-btn" aria-pressed="false">📏 Caliper</button>
             <button type="button" id="btnStagePin" class="studio-stage-tool-btn pin-btn" data-testid="stage-pin-btn" aria-pressed="false">📌 Pin</button>
             <button type="button" id="btnStageClearPins" class="studio-stage-tool-btn" data-testid="stage-clear-pins-btn" hidden>Clear All</button>
+            <button type="button" id="btnStageMeshEdit" class="studio-stage-tool-btn" data-testid="stage-mesh-edit-btn" aria-pressed="false" title="AI Mesh Edit in Agent Chat" disabled>✂️ Mesh Edit</button>
             <button type="button" id="btnStageFlip" class="studio-stage-tool-btn" data-testid="stage-flip-btn">🔄 Flip</button>
             <button type="button" id="btnStageGrid" class="studio-stage-tool-btn active" aria-pressed="true">Grid</button>
             <button type="button" id="btnStageRig" class="studio-stage-tool-btn" data-testid="stage-rig-btn" aria-pressed="false" title="Show 3D turntable &amp; camera position">Rig</button>
@@ -4486,11 +4627,13 @@
               <button class="motor-hero-btn" id="btnHeroMotorizedScan" style="display:none;" aria-label="Start or stop motorized 360 degree scan">● Start Motorized 360° Scan [R]</button>
               <div id="heroManualArmCluster" class="hero-manual-cluster" role="region" aria-label="Manual Arm Scan Controls">
                 <span id="heroManualArmStatus" class="hero-manual-status">Ring 1 Complete — Move Arm</span>
+                <span id="heroManualArmGuidance" class="hero-manual-guidance"></span>
                 <button type="button" id="btnHeroManualNextRing" class="emerald sm">▶ Start Ring 2 (360°) [R]</button>
                 <button type="button" id="btnHeroManualFinish" class="primary sm">✓ Finish &amp; Build (0)</button>
                 <button type="button" id="btnHeroManualFinishNoBuild" class="ghost sm" style="display:none;">Finish Scan (0)</button>
                 <button type="button" id="btnHeroManualStop" class="danger sm">■ Stop</button>
                 <span id="heroManualMinNote" class="manual-arm-min-note" style="display:none;">Capture at least 6 photos to build</span>
+                <span id="heroManualArmTip" class="hero-manual-tip" style="display:none;"></span>
               </div>
               <button class="capture-btn" id="btnSyncCapture" aria-label="Capture photo">Capture Photo [Space]</button>
               <button type="button" id="btnLiveView" aria-pressed="false" aria-controls="liveViewPanel" title="See what your iPhone camera sees" hidden>Live View: Off</button>
@@ -4511,6 +4654,10 @@
               <input type="file" id="fileInputA" multiple accept="image/*,.heic,.heif" style="display:none;" />
               <input type="file" id="fileInputMesh" accept=".obj,.stl,.ply,.3mf" style="display:none;" />
             </div>
+          </div>
+          <div id="s1AutoScanProgressWrap" class="s1-autoscan-progress" data-testid="s1-autoscan-progress" role="status" aria-live="polite" hidden>
+            <div class="progress-bar"><div id="s1AutoScanBar" class="progress-fill" style="width:0%;"></div></div>
+            <div id="s1AutoScanMsg" class="s1-autoscan-progress-msg"></div>
           </div>
           <div id="heroScanPresetRow" class="hero-scan-preset-row s1-owned" data-testid="scan-preset-bar">
             <div id="heroScanPresetGroup" class="seg-group" role="radiogroup" aria-label="Scan Preset">
@@ -6096,7 +6243,7 @@
   <!-- SLIDE-OVER DRAWER SCRIM + PROJECTS LIBRARY (LEFT) + RIG & DEFAULTS (RIGHT) -->
   <div id="studioDrawerScrim" class="studio-drawer-scrim"></div>
 
-  <aside id="studioProjectsDrawer" class="studio-slide-drawer left" data-testid="projects-drawer" role="dialog" aria-label="Projects Library" hidden>
+  <aside id="studioProjectsDrawer" class="studio-slide-drawer left" data-testid="projects-drawer" role="dialog" aria-modal="true" aria-label="Projects Library" hidden>
     <div class="studio-drawer-head">
       <h3>Projects Library</h3>
       <div class="row-auto" style="gap:6px;">
@@ -6116,7 +6263,7 @@
     <div id="studioProjectsList" class="studio-drawer-scroll"></div>
   </aside>
 
-  <aside id="studioRigDrawer" class="studio-slide-drawer right" data-testid="rig-defaults-drawer" role="dialog" aria-label="Rig and Defaults" hidden>
+  <aside id="studioRigDrawer" class="studio-slide-drawer right" data-testid="rig-defaults-drawer" role="dialog" aria-modal="true" aria-label="Rig and Defaults" hidden>
     <div class="studio-drawer-head">
       <h3>Rig &amp; Defaults</h3>
       <button type="button" id="btnCloseStudioRigDrawer" class="studio-icon-x" aria-label="Close Rig and Defaults">×</button>
