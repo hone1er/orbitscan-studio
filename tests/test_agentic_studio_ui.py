@@ -30,6 +30,7 @@ STUDIO_SHELL_JS = JS_DIR / "studio_shell.js"
 STAGE_VIEW_JS = JS_DIR / "stage_view.js"
 SETUP_PANEL_JS = JS_DIR / "setup_panel.js"
 PRINTER_CONNECT_JS = JS_DIR / "printer_connect.js"
+CHECKPOINTS_JS = JS_DIR / "checkpoints.js"
 VIEWPORT3D_JS = JS_DIR / "viewport3d.js"
 
 
@@ -48,7 +49,15 @@ def _run_node_esm(js: str) -> None:
 
 
 def test_new_frontend_modules_spdx_and_zero_innerhtml() -> None:
-    for mod in (PIN_MANAGER_JS, AGENT_CHAT_JS, STUDIO_SHELL_JS, STAGE_VIEW_JS, SETUP_PANEL_JS, PRINTER_CONNECT_JS):
+    for mod in (
+        PIN_MANAGER_JS,
+        AGENT_CHAT_JS,
+        STUDIO_SHELL_JS,
+        STAGE_VIEW_JS,
+        SETUP_PANEL_JS,
+        PRINTER_CONNECT_JS,
+        CHECKPOINTS_JS,
+    ):
         src = mod.read_text(encoding="utf-8")
         assert src.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later"), mod.name
         assert "innerHTML" not in src, f"Forbidden innerHTML in {mod.name}"
@@ -1933,6 +1942,89 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
         )
         assert page.locator('[data-testid="chat-msg-user"]').count() == 1
         assert (job_dir / "work" / "user_messages.md").is_file()
+
+
+def test_workflow_checkpoints_preflight_tooltip_and_approval_banner(live_studio_url: str) -> None:
+    """Pre-Flight displays Workflow Checkpoints with tooltips, persists CAD gate, and approves banner green."""
+    sid = _seed_scanned_project(live_studio_url, "Checkpoint Gate Part")
+    with _open_studio(live_studio_url) as page:
+        _wait_for_meshes(page)
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+
+        sec = page.locator('[data-testid="s1-checkpoints-section"]')
+        assert sec.is_visible()
+        cad_chk = page.locator('[data-testid="s1Chk-cad_approval"]')
+        assert cad_chk.is_visible()
+        assert not cad_chk.is_checked()
+
+        # Info icon opens tooltip without toggling checkbox
+        cad_row = sec.locator('.checkpoint-item[data-checkpoint="cad_approval"]')
+        cad_row.locator(".os-info-btn").click()
+        tip = cad_row.locator('[role="tooltip"]')
+        tip.wait_for(state="visible", timeout=3000)
+        assert "finalized CAD output before any extensions run" in tip.inner_text()
+        assert not cad_chk.is_checked()
+
+        # Check CAD checkpoint and wait for the real /settings response
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/settings") and r.status == 200, timeout=5000):
+            cad_chk.check()
+
+        # Check Don't auto-run extensions or pipelines override + verify tooltip
+        ov_row = sec.locator('.checkpoint-override-row[data-override="skip_auto_pipelines"]')
+        ov_chk = page.locator('[data-testid="s1Chk-skip_auto_pipelines"]')
+        assert ov_chk.is_visible()
+        ov_row.locator(".os-info-btn").click()
+        ov_tip = ov_row.locator('[role="tooltip"]')
+        ov_tip.wait_for(state="visible", timeout=3000)
+        assert "skips all automatic and event-triggered extensions" in ov_tip.inner_text()
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/settings") and r.status == 200, timeout=5000):
+            ov_chk.check()
+
+        # Reload verifies persistence and compact checkpoint strip visibility
+        page.reload(wait_until="domcontentloaded")
+        _wait_for_meshes(page)
+        if not page.locator("#s1SetupBody").is_visible():
+            page.click('[data-testid="s1-setup-toggle"]')
+        assert page.locator('[data-testid="s1Chk-cad_approval"]').is_checked()
+        assert page.locator('[data-testid="s1Chk-skip_auto_pipelines"]').is_checked()
+        assert page.locator('[data-testid="workflow-checkpoint-banner"]').is_visible()
+
+        # Pause on scan_approval via manual /reconstruct -> 409, reload shows waiting banner with Approve button
+        page.evaluate(
+            """async (id) => {
+                await fetch(`/api/sessions/${id}/settings`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ auto_pipeline: { checkpoints: { scan_approval: true } } }),
+                });
+                const r = await fetch(`/api/sessions/${id}/reconstruct`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ detail: "fast" }),
+                });
+                if (r.status !== 409) throw new Error(`Expected 409, got ${r.status}`);
+            }""",
+            sid,
+        )
+        page.reload(wait_until="domcontentloaded")
+        _wait_for_meshes(page)
+        banner = page.locator('[data-testid="workflow-checkpoint-banner"]')
+        banner.wait_for(state="visible", timeout=5000)
+        assert banner.locator('[data-testid="checkpoint-approve-btn"]').is_visible()
+        assert "Scan" in banner.inner_text()
+
+        # Approve via UI click turns gate green and clears the waiting banner back to compact strip
+        banner.locator('[data-testid="checkpoint-approve-btn"]').click()
+        page.wait_for_function(
+            """() => {
+                const pill = document.querySelector('[data-testid="checkpoint-pill-scan_approval"]');
+                return pill && pill.classList.contains('b-pass');
+            }""",
+            timeout=5000,
+        )
+        assert "✓" in page.locator('[data-testid="checkpoint-pill-scan_approval"]').inner_text()
+
 
 
 

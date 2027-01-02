@@ -122,10 +122,16 @@ function createStrictFakeDom() {
 }
 
 describe("normalizeStudioDefaults", () => {
-  it("returns exact 16-key canonical defaults when raw is empty or null", () => {
+  it("returns exact 17-key canonical defaults when raw is empty or null", () => {
     const norm = normalizeStudioDefaults(null);
     assert.deepEqual(Object.keys(norm).sort(), Object.keys(DEFAULT_STUDIO_PREFS).sort());
-    assert.equal(Object.keys(norm).length, 16);
+    assert.equal(Object.keys(norm).length, 17);
+    assert.deepEqual(norm.default_checkpoints, {
+      scan_approval: false,
+      mesh_approval: false,
+      cad_approval: false,
+      print_approval: false,
+    });
     assert.equal(norm.default_mat_preset, "standard");
     assert.equal(norm.default_material, "PETG");
     assert.equal(norm.default_cad_goal, "exact_replica");
@@ -212,6 +218,8 @@ describe("differsFromStudioDefaults", () => {
     assert.equal(differsFromStudioDefaults({ ...matching, surfaceMode: "smooth_plastic" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, captureProfile: "front_truedepth_ir" }, defs), true);
     assert.equal(differsFromStudioDefaults({ ...matching, featureFlags: ["flat_base_for_printing"] }, defs), true);
+    assert.equal(differsFromStudioDefaults({ ...matching, checkpoints: { cad_approval: true } }, defs), true);
+    assert.equal(differsFromStudioDefaults({ ...matching, checkpoints: { cad_approval: false } }, defs), false);
   });
 });
 

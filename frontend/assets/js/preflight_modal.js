@@ -9,6 +9,13 @@
 
 import { CAD_GOAL_HINTS, CAD_FEATURE_FLAG_LABELS } from "./cad_context.js";
 import { formatModelLabel } from "./model_picker.js";
+import {
+  DEFAULT_CHECKPOINTS,
+  checkpointsEqual,
+  countEnabledCheckpoints,
+  normalizeCheckpoints,
+  renderCheckpointsFieldset,
+} from "./checkpoints.js";
 
 export const STUDIO_MATERIALS = ["PETG", "PETG-CF", "ASA", "PLA", "TPU"];
 
@@ -40,6 +47,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_mat_preset: "standard",
   default_material: "PETG",
   default_support_material: "off",
+  default_checkpoints: Object.freeze({ ...DEFAULT_CHECKPOINTS }),
   default_cad_goal: "exact_replica",
   default_cad_feature_flags: Object.freeze([]),
   default_cad_include_scan_photos: true,
@@ -137,7 +145,7 @@ function normalizeNextStep(raw) {
 }
 
 /**
- * Normalize a raw preferences payload into the canonical 16-key Studio Defaults object.
+ * Normalize a raw preferences payload into the canonical 17-key Studio Defaults object.
  */
 export function normalizeStudioDefaults(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -161,6 +169,7 @@ export function normalizeStudioDefaults(raw) {
       ? material
       : DEFAULT_STUDIO_PREFS.default_material,
     default_support_material: normalizeSupportMaterial(src.default_support_material),
+    default_checkpoints: normalizeCheckpoints(src.default_checkpoints),
     default_cad_goal: VALID_GOAL_SET.has(goal)
       ? goal
       : DEFAULT_STUDIO_PREFS.default_cad_goal,
@@ -209,6 +218,10 @@ export function differsFromStudioDefaults(current = {}, defaults = DEFAULT_STUDI
 
   if (cur.supportMaterial !== undefined) {
     if (normalizeSupportMaterial(cur.supportMaterial) !== d.default_support_material) return true;
+  }
+
+  if (cur.checkpoints !== undefined) {
+    if (!checkpointsEqual(cur.checkpoints, d.default_checkpoints)) return true;
   }
 
   const rawGoal = cur.goal !== undefined ? cur.goal : cur.cadGoal;
@@ -357,6 +370,24 @@ export function computeAutopilotReadiness(ctx = {}) {
       focusField: "purpose",
     }
   );
+
+  const chkCount = countEnabledCheckpoints(c.checkpoints ?? c.autoPipeline?.checkpoints);
+  if (chkCount > 0) {
+    pills.push({
+      key: "checkpoints",
+      label: chkCount === 1 ? "1 Checkpoint" : `${chkCount} Checkpoints`,
+      cls: "b-a",
+      focusField: "checkpoints",
+    });
+  }
+  if (c.skipAutoPipelines || c.autoPipeline?.skip_auto_pipelines) {
+    pills.push({
+      key: "skip_auto_pipelines",
+      label: "Auto-pipelines off",
+      cls: "b-warn",
+      focusField: "checkpoints",
+    });
+  }
 
   const warnings = [];
 
@@ -663,6 +694,12 @@ export function createPreflightModalController({
     const autopilotNbvInfill = useDefsDirectly
       ? defs.default_autopilot_nbv_infill
       : Boolean(live.autoPipeline?.ai_nbv_infill);
+    const checkpoints = useDefsDirectly
+      ? normalizeCheckpoints(defs.default_checkpoints)
+      : normalizeCheckpoints(live.checkpoints ?? live.autoPipeline?.checkpoints);
+    const skipAutoPipelines = useDefsDirectly
+      ? false
+      : Boolean(live.skipAutoPipelines ?? live.autoPipeline?.skip_auto_pipelines);
 
     initialSkipPreflight = defs.skip_preflight_when_defaults_ready;
     const aiProvider = String(live.provider || "").trim();
@@ -691,6 +728,8 @@ export function createPreflightModalController({
       autopilotEnabled,
       autopilotAutoCad,
       autopilotNbvInfill,
+      checkpoints,
+      skipAutoPipelines,
       aiProvider,
       model,
       saveAsDefaults: mode === "studio_defaults",
@@ -716,6 +755,8 @@ export function createPreflightModalController({
       captureProfile: draft.captureProfile,
       autoCad: draft.autopilotAutoCad,
       aiNbvInfill: draft.autopilotNbvInfill,
+      checkpoints: draft.checkpoints,
+      skipAutoPipelines: Boolean(draft.skipAutoPipelines),
       provider: effProvider,
       model: draft.model.trim(),
       needsLocalExec: LOCAL_CLI_PROVIDERS.has(effProvider),
@@ -730,6 +771,7 @@ export function createPreflightModalController({
         : DEFAULT_STUDIO_PREFS.default_mat_preset,
       default_material: draft.material,
       default_support_material: normalizeSupportMaterial(draft.supportMaterial),
+      default_checkpoints: normalizeCheckpoints(draft.checkpoints),
       default_cad_goal: draft.goal,
       default_cad_feature_flags: normalizeFlagList(draft.featureFlags),
       default_cad_include_scan_photos: Boolean(draft.includeScanPhotos),
@@ -753,6 +795,8 @@ export function createPreflightModalController({
       activePrinterId: draft.activePrinterId,
       material: draft.material,
       supportMaterial: normalizeSupportMaterial(draft.supportMaterial),
+      checkpoints: normalizeCheckpoints(draft.checkpoints),
+      skipAutoPipelines: Boolean(draft.skipAutoPipelines),
       goal: draft.goal,
       purpose: draft.purpose.trim().slice(0, 400),
       notes: draft.notes,
@@ -788,6 +832,7 @@ export function createPreflightModalController({
       purpose: refs.purpose,
       photos: refs.includePhotos,
       review: refs.requireReview,
+      checkpoints: refs.checkpointsGrid,
       provider: refs.aiProvider,
       model: refs.aiModel,
       settings: refs.btnConfigure,
@@ -857,6 +902,24 @@ export function createPreflightModalController({
         refs.autopilotRigNote.hidden = true;
         refs.autopilotRigNote.textContent = "";
       }
+    }
+
+    if (refs.checkpointsGrid && d) {
+      renderCheckpointsFieldset(d, refs.checkpointsGrid, {
+        idPrefix: "pfChk",
+        values: draft.checkpoints,
+        disabled: busy,
+        showSkipAutoPipelines: currentMode !== "studio_defaults",
+        skipAutoPipelines: Boolean(draft.skipAutoPipelines),
+        onChange: (next) => {
+          draft.checkpoints = next;
+          syncDynamicSections();
+        },
+        onSkipAutoPipelinesChange: (checked) => {
+          draft.skipAutoPipelines = Boolean(checked);
+          syncDynamicSections();
+        },
+      });
     }
 
     if (refs.presetSummary) {
@@ -1274,6 +1337,19 @@ export function createPreflightModalController({
       sec2Row.appendChild(rigActions);
       sec2.appendChild(sec2Row);
     }
+
+    const chkSub = makeNode(d, "div", "pf-checkpoints-section");
+    chkSub.setAttribute("data-testid", "pf-checkpoints-section");
+    const chkHead = makeNode(d, "div", "s1-checkpoints-head");
+    chkHead.appendChild(makeNode(d, "span", "s1-checkpoints-title", "Workflow Checkpoints"));
+    chkHead.appendChild(makeNode(d, "span", "s1-hint", "Gates that must be green before OrbitScan continues"));
+    chkSub.appendChild(chkHead);
+    const chkGrid = makeNode(d, "div", "s1-checkpoints-grid");
+    chkGrid.id = "pfCheckpointsGrid";
+    chkGrid.setAttribute("data-testid", "pf-checkpoints-grid");
+    refs.checkpointsGrid = chkGrid;
+    chkSub.appendChild(chkGrid);
+    sec2.appendChild(chkSub);
     body.appendChild(sec2);
 
     // Section 3 — Print & CAD Intent
@@ -1681,6 +1757,6 @@ export function createPreflightModalController({
     refresh,
     close,
     isOpen: () => openState,
-    getDraft: () => (draft ? { ...draft, featureFlags: [...draft.featureFlags] } : null),
+    getDraft: () => (draft ? { ...draft, featureFlags: [...draft.featureFlags], checkpoints: { ...draft.checkpoints }, skipAutoPipelines: Boolean(draft.skipAutoPipelines) } : null),
   };
 }

@@ -178,6 +178,7 @@ export function createPrinterConnectController({
   onChangePartFilament = () => {},
   onFilamentsSynced = () => {},
   onConnectionsChanged = () => {},
+  onCheckpointBlocked = null,
 } = {}) {
   let connections = [];
   let defaultConnectionId = "";
@@ -785,6 +786,11 @@ export function createPrinterConnectController({
       });
       const data = await res.json().catch(() => ({}));
       printConfirmOpen = false;
+      if (res.status === 409 && data && data.checkpoint_required && typeof onCheckpointBlocked === "function") {
+        onCheckpointBlocked(res, data);
+        await refreshDispatchStatus();
+        return;
+      }
       if (!res.ok) {
         showToastFn("Printer dispatch failed", data.detail || `HTTP ${res.status}`, "error");
       } else {

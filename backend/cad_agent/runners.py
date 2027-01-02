@@ -3480,34 +3480,85 @@ async def _finalize_rebuilt_cad_job(
             "artifacts": png_arts_final,
             "ts": round(time.time(), 3),
         })
+        cad_checkpoint_waiting = False
+        print_checkpoint_waiting = False
+        skip_auto_pipelines = False
         try:
-            from backend import pipelines as _pipelines
+            from backend.checkpoints import is_checkpoint_blocking as _is_chk_blocking
 
-            triggered = await _pipelines.trigger_pipelines_for_event("on_cad_complete", scan_id, wait=False)
-            if triggered:
-                job["triggered_pipeline_runs"] = [
-                    {"run_id": r.get("run_id"), "pipeline_id": r.get("pipeline_id"), "status": r.get("status")}
-                    for r in triggered
-                ]
-                job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
-        except Exception:
-            pass
-        try:
-            from backend import printer_bridge as _printer_bridge
-
-            dispatch_res = await _printer_bridge.maybe_auto_dispatch_to_printer(
-                scan_id=scan_id,
-                job=job,
-                sdir=sdir,
-                out_dir=out_dir,
+            meta_chk = ensure_within_dir(SCANS_DIR, sdir / "session.json")
+            fresh_sdata = (
+                json.loads(meta_chk.read_text(encoding="utf-8"))
+                if meta_chk.is_file() and not meta_chk.is_symlink()
+                else {}
             )
-            if isinstance(dispatch_res, dict):
-                job["printer_dispatch"] = dispatch_res
+            skip_auto_pipelines = bool(
+                (fresh_sdata.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True
+            )
+            if skip_auto_pipelines:
                 job["log"].append(
-                    f"Printer auto-dispatch ({dispatch_res.get('status')}): {dispatch_res.get('message', '')}"
+                    "Skipped automatic extensions, pipelines, and auto-print dispatch (Pre-Flight override)."
+                )
+            elif _is_chk_blocking(fresh_sdata, "cad_approval"):
+                cad_checkpoint_waiting = True
+                from backend import server as _server
+
+                wait_reason = (
+                    f"Finalized CAD output is ready (Grade {grade_upper} · P95 {deviation['p95_mm']} mm). "
+                    "Approve before extensions or printer dispatch run."
+                )
+                await _server._pause_at_checkpoint(
+                    scan_id,
+                    "cad_approval",
+                    reason=wait_reason,
+                    pending_action={
+                        "kind": "cad_post_finalize",
+                        "job_id": job_id,
+                        "label": "Run CAD Extensions & Downstream Steps",
+                    },
+                    set_autopilot_waiting=bool(job.get("triggered_by_autopilot")),
+                    cad_job_id=job_id,
+                    notify=True,
+                )
+                job["checkpoint_waiting"] = "cad_approval"
+                job["log"].append(
+                    "Paused at checkpoint 'cad_approval': awaiting human approval before running extensions."
                 )
         except Exception as exc:
-            job["log"].append(f"Printer auto-dispatch error: {str(exc)[:160]}")
+            job["log"].append(f"Checkpoint check error: {str(exc)[:160]}")
+
+        if not cad_checkpoint_waiting and not skip_auto_pipelines:
+            try:
+                from backend import pipelines as _pipelines
+
+                triggered = await _pipelines.trigger_pipelines_for_event("on_cad_complete", scan_id, wait=False)
+                if triggered:
+                    job["triggered_pipeline_runs"] = [
+                        {"run_id": r.get("run_id"), "pipeline_id": r.get("pipeline_id"), "status": r.get("status")}
+                        for r in triggered
+                    ]
+                    job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
+            except Exception:
+                pass
+            try:
+                from backend import printer_bridge as _printer_bridge
+
+                dispatch_res = await _printer_bridge.maybe_auto_dispatch_to_printer(
+                    scan_id=scan_id,
+                    job=job,
+                    sdir=sdir,
+                    out_dir=out_dir,
+                )
+                if isinstance(dispatch_res, dict):
+                    job["printer_dispatch"] = dispatch_res
+                    job["log"].append(
+                        f"Printer auto-dispatch ({dispatch_res.get('status')}): {dispatch_res.get('message', '')}"
+                    )
+                    if dispatch_res.get("status") == "waiting_approval":
+                        print_checkpoint_waiting = True
+                        job["checkpoint_waiting"] = str(dispatch_res.get("checkpoint") or "print_approval")
+            except Exception as exc:
+                job["log"].append(f"Printer auto-dispatch error: {str(exc)[:160]}")
     else:
         try:
             from backend import printer_bridge as _printer_bridge
@@ -3556,13 +3607,28 @@ async def _finalize_rebuilt_cad_job(
             f"Grade {grade_upper} · CAD→Scan med {deviation.get('cad_to_scan_median_mm', deviation['median_mm'])} mm · "
             f"Printable={cad_qa['printable']} · Review={review_verdict}"
         )
-        _sync_autopilot_cad_outcome(sdir, job, stage="ready_for_inspection", message=msg_ok)
-        await _notify_cad_job_outcome(
-            job,
-            "cad_ready",
-            f"OrbitScan CAD Ready for Inspection: {part_name}",
-            msg_ok,
-        )
+        if cad_checkpoint_waiting:
+            _sync_autopilot_cad_outcome(
+                sdir,
+                job,
+                stage="awaiting_checkpoint",
+                message=f"Finalized CAD ready (Grade {grade_upper}). Awaiting human approval before extensions run.",
+            )
+        elif print_checkpoint_waiting:
+            _sync_autopilot_cad_outcome(
+                sdir,
+                job,
+                stage="awaiting_checkpoint",
+                message=f"Finalized CAD ready (Grade {grade_upper}). Awaiting human approval before print dispatch.",
+            )
+        else:
+            _sync_autopilot_cad_outcome(sdir, job, stage="ready_for_inspection", message=msg_ok)
+            await _notify_cad_job_outcome(
+                job,
+                "cad_ready",
+                f"OrbitScan CAD Ready for Inspection: {part_name}",
+                msg_ok,
+            )
     else:
         _sync_autopilot_cad_outcome(sdir, job, stage="needs_attention", message=fail_reason)
         await _notify_cad_job_outcome(

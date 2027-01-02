@@ -1278,12 +1278,18 @@ def _project_job_ids(session_id: str, ext_id: str) -> List[str]:
     return [str(x) for x in ids] if isinstance(ids, list) else []
 
 
-def _project_name_for_job(ext_id: str, job_id: str) -> str:
-    """Name of the project that started this extension job."""
+def _session_id_for_job(ext_id: str, job_id: str) -> str:
+    """Return the session_id that started this extension job, or empty string."""
     for path in SCANS_DIR.glob("*/extension_jobs.json"):
         if job_id in _project_job_ids(path.parent.name, ext_id):
-            return project_name(path.parent)
+            return path.parent.name
     return ""
+
+
+def _project_name_for_job(ext_id: str, job_id: str) -> str:
+    """Name of the project that started this extension job."""
+    sid = _session_id_for_job(ext_id, job_id)
+    return project_name(SCANS_DIR / sid) if sid else ""
 
 
 def _remember_project_job(session_id: str, ext_id: str, job_id: str) -> None:
@@ -1317,6 +1323,45 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
     session_id = str(payload.get("session_id") or "").strip()
     mesh_source = str(payload.get("mesh_source") or "auto").strip().lower()
     if session_id:
+        from backend.checkpoints import (
+            CHECKPOINT_SPEC_BY_ID,
+            CheckpointRequiredError,
+            build_checkpoint_blocked_payload,
+            has_stage_output,
+            is_checkpoint_blocking,
+        )
+
+        sdir_chk = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_id(session_id, "session_id"))
+        meta_chk = ensure_within_dir(sdir_chk, sdir_chk / "session.json")
+        if meta_chk.is_file() and not meta_chk.is_symlink():
+            sdata_chk = json.loads(meta_chk.read_text(encoding="utf-8"))
+            gate_to_block: Optional[str] = None
+            if is_checkpoint_blocking(sdata_chk, "cad_approval"):
+                gate_to_block = "cad_approval"
+            elif not has_stage_output(sdata_chk, "cad_approval") and is_checkpoint_blocking(
+                sdata_chk, "mesh_approval"
+            ):
+                gate_to_block = "mesh_approval"
+            if gate_to_block is not None:
+                from backend import server as _server
+
+                reason = CHECKPOINT_SPEC_BY_ID[gate_to_block]["default_block_reason"]
+                await _server._pause_at_checkpoint(
+                    session_id,
+                    gate_to_block,
+                    reason=reason,
+                    pending_action={
+                        "kind": "extension_run",
+                        "extension_id": ext["id"],
+                        "payload": dict(payload),
+                        "label": f"Run extension: {ext.get('name') or ext['id']}",
+                    },
+                    notify=False,
+                )
+                raise CheckpointRequiredError(
+                    build_checkpoint_blocked_payload(sdata_chk, gate_to_block, reason=reason)
+                )
+
         if ext["id"] in _PRINTER_AWARE_EXTENSIONS:
             await _refresh_printer_cache()
         session_bundle = await asyncio.to_thread(
@@ -1394,7 +1439,9 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
 
     # Studio-hosted Printer Dispatch Relay: avoids macOS NECP blocking bare LaunchAgent Python on LAN sockets
     if ext["id"] == "bambu-studio" and extensions_advisor.is_loopback_url(str(ext["url"])):
-        outbound["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(ext["id"])
+        outbound["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(
+            ext["id"], session_id=session_id
+        )
 
     def _format_exc(exc: Exception) -> str:
         msg = str(exc).strip()
@@ -1525,7 +1572,10 @@ async def reply_extension_job(
         body["decision"] = clean_dec
     if extensions_advisor.is_loopback_url(str(ext["url"])):
         if ext["id"] == "bambu-studio":
-            body["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(ext["id"])
+            job_sid = await asyncio.to_thread(_session_id_for_job, ext["id"], clean_job)
+            body["studio_printer_bridge"] = extensions_advisor.mint_printer_dispatch_token(
+                ext["id"], session_id=job_sid
+            )
         elif clean_msg and ext["id"] in _PRINTER_AWARE_EXTENSIONS:
             await _refresh_printer_cache()
             body["printer_context"] = await asyncio.to_thread(_build_printer_context)
@@ -1627,7 +1677,8 @@ async def api_extension_internal_printer_dispatch(
             detail="Extension printer-dispatch relay accepts direct loopback requests only.",
         )
     tok = request.headers.get(extensions_advisor.PRINTER_TOKEN_HEADER) or ""
-    extensions_advisor.consume_printer_dispatch_token(tok)
+    grant = extensions_advisor.consume_printer_dispatch_token(tok)
+    grant_sid = str(grant.get("session_id") or "").strip()
 
     raw_b64 = str(payload.get("model_base64") or "").strip()
     if not raw_b64:
@@ -1663,6 +1714,38 @@ async def api_extension_internal_printer_dispatch(
         }
 
     printer_name = str(conn.get("name") or conn.get("id") or "LAN Printer")
+    if grant_sid:
+        from backend.checkpoints import is_checkpoint_blocking as _is_chk_blocking
+
+        try:
+            sdir_chk = ensure_within_dir(SCANS_DIR, SCANS_DIR / _safe_id(grant_sid, "session_id"))
+            meta_chk = ensure_within_dir(sdir_chk, sdir_chk / "session.json")
+            if meta_chk.is_file() and not meta_chk.is_symlink():
+                sdata_chk = json.loads(meta_chk.read_text(encoding="utf-8"))
+                if _is_chk_blocking(sdata_chk, "print_approval"):
+                    from backend import server as _server
+
+                    await _server._pause_at_checkpoint(
+                        grant_sid,
+                        "print_approval",
+                        reason="Human approval for Print Dispatch is required before sending to the 3D printer.",
+                        notify=True,
+                    )
+                    return {
+                        "ok": False,
+                        "waiting_input": True,
+                        "checkpoint_required": True,
+                        "checkpoint": "print_approval",
+                        "uploaded": False,
+                        "print_started": False,
+                        "printer_name": printer_name,
+                        "message": (
+                            "Human approval for Print Dispatch is required. "
+                            "Approve the Print Dispatch checkpoint in OrbitScan Studio, then reply 'approve'."
+                        ),
+                    }
+        except HTTPException:
+            pass
     planned_material = str(profile.get("material") or "PETG")
     req_slot = str(profile.get("filament_slot") or "printer_default").strip() or "printer_default"
     fil_sel = pb.resolve_filament_selection(conn, slot_key=req_slot, material=planned_material)

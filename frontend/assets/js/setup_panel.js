@@ -11,6 +11,13 @@
  */
 
 import { normalizeSupportMaterial, supportMaterialSummary } from "./preflight_modal.js";
+import {
+  DEFAULT_CHECKPOINTS,
+  normalizeCheckpoints,
+  renderCheckpointsFieldset,
+  resolveCheckpointSummary,
+  summarizeEnabledCheckpoints,
+} from "./checkpoints.js";
 
 const SAVE_DELAY_MS = 500;
 const UNTITLED_NAME = "Untitled Part";
@@ -143,7 +150,7 @@ export function isProjectEmpty(session) {
 }
 
 /** The one-line summary shown while the setup is collapsed. */
-export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false } = {}) {
+export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false, checkpointsSummary = "", skipAutoPipelines = false } = {}) {
   const chips = [
     { key: "name", text: name },
     { key: "quality", text: quality },
@@ -152,6 +159,8 @@ export function summarizeSetup({ name = "", quality = "", dualPass = false, surf
     { key: "filament", text: filament },
     { key: "goal", text: GOAL_LABELS[goal] || "" },
     { key: "autopilot", text: autopilot ? "Autopilot on" : "" },
+    checkpointsSummary && { key: "checkpoints", text: checkpointsSummary },
+    skipAutoPipelines && { key: "skip_auto_pipelines", text: "Auto-pipelines off", warn: true },
     needsArm && { key: "arm", text: "AI rig not armed", warn: true },
     { key: "notes", text: String(notes).trim() ? `Notes: ${String(notes).trim().replace(/\s+/g, " ")}` : "" },
   ];
@@ -217,6 +226,15 @@ export function createSetupPanel({
   function dropPendingSave() {
     clearTimeout(saveTimer?.handle);
     saveTimer = null;
+  }
+
+  /** Immediately persist discrete toggles while merging any pending debounced edits for this session. */
+  function saveNow(patch = {}) {
+    const id = session()?.id;
+    if (!id || draft) return;
+    const merged = { ...(saveTimer?.id === id ? saveTimer.patch : {}), ...patch };
+    dropPendingSave();
+    callbacks.saveProjectSetup?.(merged);
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -367,6 +385,16 @@ export function createSetupPanel({
     return { enabled: Boolean(ap.enabled), infill: Boolean(ap.ai_nbv_infill), clean: ap.clean_mesh !== false, cad: Boolean(ap.auto_cad) };
   }
 
+  function checkpointsState() {
+    if (draft) return normalizeCheckpoints(draft.checkpoints);
+    return normalizeCheckpoints(saveTimer?.patch?.checkpoints ?? session()?.auto_pipeline?.checkpoints);
+  }
+
+  function skipAutoPipelinesState() {
+    if (draft) return Boolean(draft.skipAutoPipelines);
+    return Boolean(saveTimer?.patch?.skip_auto_pipelines ?? session()?.auto_pipeline?.skip_auto_pipelines);
+  }
+
   function isOpen() {
     if (draft || creatingProject) return true;
     const s = session();
@@ -383,6 +411,8 @@ export function createSetupPanel({
     const state = getState();
     const s = session();
     const ap = autopilotState();
+    const chkValues = checkpointsState();
+    const skipAuto = skipAutoPipelinesState();
     const empty = isProjectEmpty(s);
     const open = isOpen();
 
@@ -401,6 +431,34 @@ export function createSetupPanel({
     }
     $("s1PartName").placeholder = !draft && empty ? (s?.name || UNTITLED_NAME) : "e.g. Clamp Bracket v2";
 
+    const chkGrid = $("s1CheckpointsGrid");
+    if (chkGrid) {
+      renderCheckpointsFieldset(doc, chkGrid, {
+        idPrefix: "s1Chk",
+        values: chkValues,
+        disabled: pendingSession,
+        statusByGate: draft ? null : resolveCheckpointSummary(s),
+        showSkipAutoPipelines: true,
+        skipAutoPipelines: skipAuto,
+        onChange: (next) => {
+          if (draft) {
+            draft.checkpoints = next;
+          } else {
+            saveNow({ checkpoints: next });
+          }
+          sync();
+        },
+        onSkipAutoPipelinesChange: (checked) => {
+          if (draft) {
+            draft.skipAutoPipelines = Boolean(checked);
+          } else {
+            saveNow({ skip_auto_pipelines: Boolean(checked) });
+          }
+          sync();
+        },
+      });
+    }
+
     const armed = Boolean(state.activeVision?.session_armed || s?.active_vision_armed);
     const filChoice = resolveStage1FilamentChoice($("s1FilamentSelect")?.value, getSyncedPrinterFilaments().filaments);
     const chips = open ? [] : summarizeSetup({
@@ -412,6 +470,8 @@ export function createSetupPanel({
       goal: pressedGoal(),
       notes: $("s1AgentNotes")?.value,
       autopilot: ap.enabled,
+      checkpointsSummary: summarizeEnabledCheckpoints(chkValues),
+      skipAutoPipelines: skipAuto,
       needsArm: ap.enabled && (ap.infill || ap.cad) && !armed,
     });
     $("s1SetupChips").replaceChildren(...chips.map((c) => {
@@ -487,6 +547,8 @@ export function createSetupPanel({
           clean: true,
           cad: defs.default_autopilot_auto_cad !== false,
         },
+        checkpoints: normalizeCheckpoints(defs.default_checkpoints || DEFAULT_CHECKPOINTS),
+        skipAutoPipelines: false,
       };
       $("s1PartName").value = values.fresh ? "" : displayNameForInput(session()?.name || values.name);
       $("s1AgentNotes").value = "";
@@ -536,6 +598,8 @@ export function createSetupPanel({
       filament: filChoice.material,
       filamentSlot: filChoice.filamentSlot,
       supportMaterial: normalizeSupportMaterial($("s1SupportMaterial").value),
+      checkpoints: checkpointsState(),
+      skipAutoPipelines: skipAutoPipelinesState(),
       goal: pressedGoal(),
       notes: $("s1AgentNotes").value.trim(),
       scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",

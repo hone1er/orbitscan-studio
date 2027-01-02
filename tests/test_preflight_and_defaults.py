@@ -25,6 +25,12 @@ EXPECTED_DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_mat_preset": "standard",
     "default_material": "PETG",
     "default_support_material": "off",
+    "default_checkpoints": {
+        "scan_approval": False,
+        "mesh_approval": False,
+        "cad_approval": False,
+        "print_approval": False,
+    },
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
     "default_cad_include_scan_photos": True,
@@ -48,7 +54,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
 
     assert set(server.DEFAULT_WORKFLOW_PREFS.keys()) == set(EXPECTED_DEFAULT_WORKFLOW_PREFS.keys())
-    assert len(server.DEFAULT_WORKFLOW_PREFS) == 16
+    assert len(server.DEFAULT_WORKFLOW_PREFS) == 17
 
     with TestClient(server.app) as client:
         r_get = client.get("/api/workflow/preferences")
@@ -63,6 +69,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             "default_mat_preset": "xl_450",
             "default_material": "petg-cf",
             "default_support_material": "pla",
+            "default_checkpoints": {"cad_approval": True, "scan_approval": True},
             "default_cad_goal": "functional_replacement",
             "default_cad_feature_flags": [
                 "keep_vents_louvers",
@@ -87,6 +94,12 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
         assert saved["default_mat_preset"] == "xl_450"
         assert saved["default_material"] == "PETG-CF"
         assert saved["default_support_material"] == "PLA"
+        assert saved["default_checkpoints"] == {
+            "scan_approval": True,
+            "mesh_approval": False,
+            "cad_approval": True,
+            "print_approval": False,
+        }
         assert saved["default_cad_goal"] == "functional_replacement"
         assert saved["default_cad_feature_flags"] == ["keep_vents_louvers", "flat_base_for_printing"]
         assert saved["default_cad_include_scan_photos"] is False
@@ -131,6 +144,9 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             {"default_material": 123},
             {"default_support_material": "NYLON"},
             {"default_support_material": None},
+            {"default_checkpoints": "yes"},
+            {"default_checkpoints": {"unknown_gate": True}},
+            {"default_checkpoints": {"cad_approval": "true"}},
             {"default_cad_goal": "sculpt_art"},
             {"default_surface_mode": "mirror_chrome"},
             {"default_capture_profile": "telephoto_5x"},

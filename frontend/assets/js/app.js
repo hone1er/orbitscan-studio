@@ -156,6 +156,11 @@ import {
   differsFromStudioDefaults,
   createPreflightModalController,
 } from "./preflight_modal.js";
+import {
+  normalizeCheckpoints,
+  renderCheckpointApprovalBanner,
+  resolveCheckpointSummary,
+} from "./checkpoints.js";
 import { createPinManager } from "./pin_manager.js";
 import { createAgentChatPanel } from "./agent_chat_panel.js";
 import { createStudioShell } from "./studio_shell.js";
@@ -3025,6 +3030,7 @@ import {
       renderFlipWorkflowUI(s);
       hydrateProjectBriefFromSession(s, { switchedSession });
       renderAutopilotUI(s);
+      renderWorkflowCheckpointsUI(s);
       syncSaveAsDefaultButton();
       if (s.active_vision_activity !== undefined) {
         applyActiveVisionActivity(s.active_vision_activity || null);
@@ -3048,6 +3054,123 @@ import {
       return normalizeSupportMaterial(multi ? multi.support : studioDefaults.default_support_material);
     }
 
+    function getProjectCheckpoints() {
+      const raw = currentSession?.auto_pipeline?.checkpoints;
+      return normalizeCheckpoints(raw !== undefined ? raw : studioDefaults.default_checkpoints);
+    }
+
+    let checkpointBusyGate = null;
+
+    function renderWorkflowCheckpointsUI(sessionArg = currentSession) {
+      const bannerEl = document.getElementById("workflowCheckpointBanner");
+      if (!bannerEl) return;
+      renderCheckpointApprovalBanner(document, bannerEl, {
+        session: sessionArg,
+        busyGate: checkpointBusyGate,
+        onApprove: (gateId) => { void approveWorkflowCheckpoint(gateId); },
+        onInspect: (gateInfo) => {
+          studioShellRef?.setStage?.(gateInfo.inspect_stage || 1);
+          if (gateInfo.inspect_layer) studioShellRef?.setStageLayer?.(gateInfo.inspect_layer, { userInitiated: true });
+        },
+        onRequestChanges: () => {
+          studioShellRef?.setStage?.(2);
+          document.getElementById("cadNotes")?.focus?.();
+        },
+        onReset: (gateId) => { void resetWorkflowCheckpoint(gateId); },
+      });
+    }
+
+    function handleCheckpointBlockedResponse(res, errBody) {
+      if (!res || res.status !== 409 || !errBody || !errBody.checkpoint_required) return false;
+      if (currentSession && errBody.workflow_checkpoints) {
+        currentSession.checkpoint_summary = errBody.workflow_checkpoints;
+      }
+      renderWorkflowCheckpointsUI(currentSession);
+      const bannerEl = document.getElementById("workflowCheckpointBanner");
+      bannerEl?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      showToast(
+        "Checkpoint approval required",
+        errBody.detail || `Approve the ${errBody.checkpoint_label || "workflow"} checkpoint before continuing.`,
+        "warn",
+        7000
+      );
+      return true;
+    }
+
+    async function approveWorkflowCheckpoint(gateId) {
+      if (!currentSession?.id || !gateId || checkpointBusyGate) return;
+      checkpointBusyGate = gateId;
+      renderWorkflowCheckpointsUI(currentSession);
+      try {
+        const res = await projectFetch(
+          `/api/sessions/${encodeURIComponent(currentSession.id)}/checkpoints/${encodeURIComponent(gateId)}/approve`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ resume: true }),
+          }
+        );
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Checkpoint approval failed", out.detail || res.statusText, "error");
+          return;
+        }
+        if (currentSession && out.checkpoint_summary) {
+          currentSession.checkpoint_summary = out.checkpoint_summary;
+        }
+        const resumedList = Array.isArray(out.resumed) ? out.resumed : [];
+        const resumedBlocked = resumedList.find((r) => r && r.checkpoint_required);
+        if (resumedBlocked) {
+          showToast(
+            "Approved — next checkpoint waiting",
+            resumedBlocked.error || `Approve '${resumedBlocked.checkpoint}' to continue.`,
+            "warn",
+            6000
+          );
+        } else {
+          showToast(
+            "Checkpoint approved ✓",
+            resumedList.length > 0 ? "Gate is green — continuing queued workflow step(s)." : "Gate is now green.",
+            "ok",
+            4500
+          );
+        }
+        await refreshProject();
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) {
+          showToast("Checkpoint approval failed", String(err?.message || err), "error");
+        }
+      } finally {
+        checkpointBusyGate = null;
+        renderWorkflowCheckpointsUI(currentSession);
+      }
+    }
+
+    async function resetWorkflowCheckpoint(gateId) {
+      if (!currentSession?.id || !gateId) return;
+      try {
+        const res = await projectFetch(
+          `/api/sessions/${encodeURIComponent(currentSession.id)}/checkpoints/${encodeURIComponent(gateId)}/reset`,
+          { method: "POST" }
+        );
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Could not reset checkpoint", out.detail || res.statusText, "error");
+          return;
+        }
+        if (currentSession && out.checkpoint_summary) {
+          currentSession.checkpoint_summary = out.checkpoint_summary;
+        }
+        renderWorkflowCheckpointsUI(currentSession);
+        studioShellRef?.syncStage1Panel?.();
+        showToast("Checkpoint reset", "Approval will be requested again before continuing.", "info");
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) {
+          showToast("Could not reset checkpoint", String(err?.message || err), "error");
+        }
+      }
+    }
+
     function getCurrentBriefSnapshot() {
       const matEl = document.getElementById("cadMaterial");
       const revEl = document.getElementById("cadRequireReview");
@@ -3055,6 +3178,8 @@ import {
       return {
         material: matEl?.value || studioDefaults.default_material,
         supportMaterial: getProjectSupportMaterial(),
+        checkpoints: getProjectCheckpoints(),
+        skipAutoPipelines: Boolean(currentSession?.auto_pipeline?.skip_auto_pipelines),
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         includeScanPhotos: true,
         scanPhotoCount: Number(studioDefaults.default_cad_scan_photo_count || 8),
@@ -3290,6 +3415,8 @@ import {
         printerName: printerObj?.name || "",
         material: document.getElementById("cadMaterial")?.value || studioDefaults.default_material,
         supportMaterial: getProjectSupportMaterial(),
+        checkpoints: getProjectCheckpoints(),
+        skipAutoPipelines: Boolean(ap.skip_auto_pipelines),
         goal: cadContextGoal || studioDefaults.default_cad_goal,
         purpose: (document.getElementById("cadPurpose")?.value || "").trim(),
         notes: projectNotesValue().trim(),
@@ -3553,6 +3680,8 @@ import {
           nbv_rebuilding: { cls: "b-v", label: "Rebuilding", title: "Rebuilding mesh with AI fill views…" },
           cleaning: { cls: "b-a", label: "Cleaning", title: "Cleaning 3D mesh for CAD…" },
           cad_running: { cls: "b-v", label: "AI CAD Running", title: "Converting mesh to parametric CAD…" },
+          awaiting_checkpoint: { cls: "b-warn", label: "Approval Needed", title: "Waiting for checkpoint approval…" },
+          resuming_checkpoint: { cls: "b-v", label: "Resuming", title: "Checkpoint approved — continuing…" },
           ready_for_inspection: { cls: "b-pass", label: "Ready", title: "Ready for your inspection ✓" },
           needs_attention: { cls: "b-fail", label: "Needs Attention", title: "Autopilot needs attention" },
         };
@@ -3621,6 +3750,10 @@ import {
             ...existingAp.multi_material,
             support: normalizeSupportMaterial(patch.support_material ?? existingAp.multi_material?.support),
           },
+          checkpoints: normalizeCheckpoints(patch.checkpoints ?? existingAp.checkpoints),
+          skip_auto_pipelines: patch.skip_auto_pipelines !== undefined
+            ? Boolean(patch.skip_auto_pipelines)
+            : Boolean(existingAp.skip_auto_pipelines),
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
           manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
             ? Number(patch.manual_shots_per_ring)
@@ -3684,6 +3817,7 @@ import {
           }
         }
         renderAutopilotUI(updated);
+        renderWorkflowCheckpointsUI(updated);
         syncStudioShellState();
         syncSaveAsDefaultButton();
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
@@ -5144,8 +5278,27 @@ import {
           if (currentSession?.id === sid) {
             currentSession.autopilot_state = msg.autopilot_state;
             renderAutopilotUI(currentSession);
+            renderWorkflowCheckpointsUI(currentSession);
             if (msg.autopilot_state.stage === "cad_running") {
               if (typeof announceRunBrief === "function") announceRunBrief("Autopilot CAD", { notes: currentSession.auto_pipeline?.notes || "", runKey: msg.autopilot_state.cad_job_id || "" });
+            }
+          }
+        } else if (msg.type === "checkpoint_updated") {
+          if (currentSession?.id === (msg.session_id || sid)) {
+            if (msg.workflow_checkpoints) currentSession.workflow_checkpoints = msg.workflow_checkpoints;
+            if (msg.checkpoint_summary) currentSession.checkpoint_summary = msg.checkpoint_summary;
+            if (msg.autopilot_state) currentSession.autopilot_state = msg.autopilot_state;
+            renderWorkflowCheckpointsUI(currentSession);
+            renderAutopilotUI(currentSession);
+            studioShellRef?.syncStage1Panel?.();
+            const sum = resolveCheckpointSummary(currentSession);
+            if (msg.checkpoint && sum[msg.checkpoint]?.status === "waiting_approval") {
+              showToast(
+                "Approval needed",
+                sum[msg.checkpoint].reason || `Approve '${sum[msg.checkpoint].short_label}' to continue.`,
+                "warn",
+                9000
+              );
             }
           }
         } else if (msg.type === "autopilot_dispatched") {
@@ -5153,6 +5306,7 @@ import {
             if (msg.result) currentSession.autopilot_result = msg.result;
             if (msg.autopilot_state) currentSession.autopilot_state = msg.autopilot_state;
             renderAutopilotUI(currentSession);
+            renderWorkflowCheckpointsUI(currentSession);
           }
         } else if (msg.type === "active_vision_update" && msg.activity) {
           const act = msg.activity;
@@ -6574,7 +6728,9 @@ import {
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
-          showToast("Reconstruction failed to start", err.detail || res.statusText, "error");
+          if (!handleCheckpointBlockedResponse(res, err)) {
+            showToast("Reconstruction failed to start", err.detail || res.statusText, "error");
+          }
           if (!hadRunningJob) resetReconMonitor();
           if (reconBtn) reconBtn.disabled = false;
           return;
@@ -7580,8 +7736,12 @@ import {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
-        msgEl.textContent = `Error: ${err.detail || res.statusText}`;
-        showToast("Extension run failed", err.detail || res.statusText, "error");
+        msgEl.textContent = err.checkpoint_required
+          ? (err.detail || "Checkpoint approval required before running extensions.")
+          : `Error: ${err.detail || res.statusText}`;
+        if (!handleCheckpointBlockedResponse(res, err)) {
+          showToast("Extension run failed", err.detail || res.statusText, "error");
+        }
         return;
       }
       const out = await res.json();
@@ -9409,7 +9569,9 @@ import {
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Pipeline run failed", err.detail || res.statusText, "error");
+        if (!handleCheckpointBlockedResponse(res, err)) {
+          showToast("Pipeline run failed", err.detail || res.statusText, "error");
+        }
         return;
       }
       const run = await res.json();
@@ -15469,7 +15631,9 @@ import {
       if (handleCadAgentForbidden(res)) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
-        showToast("Mesh → CAD job failed", err.detail || res.statusText, "error");
+        if (!handleCheckpointBlockedResponse(res, err)) {
+          showToast("Mesh → CAD job failed", err.detail || res.statusText, "error");
+        }
         return;
       }
       cadContinuationClearedJobId = null;
@@ -17089,6 +17253,8 @@ import {
           mat_preset: brief.matPreset,
           material: brief.material,
           support_material: brief.supportMaterial,
+          checkpoints: brief.checkpoints,
+          skip_auto_pipelines: Boolean(brief.skipAutoPipelines),
           cad_goal: brief.goal,
           cad_include_scan_photos: brief.includeScanPhotos,
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17108,6 +17274,8 @@ import {
           ai_nbv_infill: Boolean(brief.autopilotNbvInfill),
           material: brief.material,
           multi_material: { support: brief.supportMaterial },
+          checkpoints: normalizeCheckpoints(brief.checkpoints),
+          skip_auto_pipelines: Boolean(brief.skipAutoPipelines),
           cad_goal: brief.goal,
           cad_include_scan_photos: Boolean(brief.includeScanPhotos),
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17172,6 +17340,7 @@ import {
         const ok = await saveWorkflowPreferences({
           default_material: snap.material,
           default_support_material: snap.supportMaterial,
+          default_checkpoints: normalizeCheckpoints(snap.checkpoints),
           default_cad_goal: snap.goal,
           default_cad_feature_flags: snap.featureFlags,
           default_cad_include_scan_photos: snap.includeScanPhotos,
@@ -17554,6 +17723,8 @@ import {
               material: v.filament,
               filament_slot: v.filamentSlot || "",
               support_material: v.supportMaterial,
+              checkpoints: normalizeCheckpoints(v.checkpoints),
+              skip_auto_pipelines: Boolean(v.skipAutoPipelines),
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || currentSession.auto_pipeline?.cad_ai_provider || "",
@@ -17574,6 +17745,8 @@ import {
               material: v.filament,
               filament_slot: v.filamentSlot || "",
               multi_material: { support: v.supportMaterial },
+              checkpoints: normalizeCheckpoints(v.checkpoints),
+              skip_auto_pipelines: Boolean(v.skipAutoPipelines),
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || "",
@@ -17619,6 +17792,7 @@ import {
       onChangePartFilament: () => studioShellRef?.openPartFilamentPicker?.(),
       onConnectionsChanged: () => syncStudioShellState(),
       onFilamentsSynced: () => { syncStudioShellState(); fetchExtensions(); },
+      onCheckpointBlocked: (res, errBody) => handleCheckpointBlockedResponse(res, errBody),
     });
     // Expose safe non-PII diagnostic handle for browser verification tests
     window.__orbitscanStudio = {

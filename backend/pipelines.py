@@ -1230,6 +1230,50 @@ async def execute_pipeline_by_id(
         raise HTTPException(status_code=404, detail=f"Pipeline '{pipeline_id}' not found")
 
     clean_sid = extensions._safe_id(session_id, "session_id") if session_id else None
+    if clean_sid:
+        from backend.checkpoints import (
+            CHECKPOINT_SPEC_BY_ID,
+            CheckpointRequiredError,
+            build_checkpoint_blocked_payload,
+            has_stage_output,
+            is_checkpoint_blocking,
+        )
+
+        sdir_chk = extensions.ensure_within_dir(extensions.SCANS_DIR, extensions.SCANS_DIR / clean_sid)
+        meta_chk = extensions.ensure_within_dir(sdir_chk, sdir_chk / "session.json")
+        if meta_chk.is_file() and not meta_chk.is_symlink():
+            sdata_chk = json.loads(meta_chk.read_text(encoding="utf-8"))
+            gate_to_block: Optional[str] = None
+            if trigger_event == "on_scan_complete":
+                if is_checkpoint_blocking(sdata_chk, "mesh_approval"):
+                    gate_to_block = "mesh_approval"
+            else:
+                if is_checkpoint_blocking(sdata_chk, "cad_approval"):
+                    gate_to_block = "cad_approval"
+                elif not has_stage_output(sdata_chk, "cad_approval") and is_checkpoint_blocking(
+                    sdata_chk, "mesh_approval"
+                ):
+                    gate_to_block = "mesh_approval"
+            if gate_to_block is not None:
+                from backend import server as _server
+
+                reason = CHECKPOINT_SPEC_BY_ID[gate_to_block]["default_block_reason"]
+                await _server._pause_at_checkpoint(
+                    clean_sid,
+                    gate_to_block,
+                    reason=reason,
+                    pending_action={
+                        "kind": "pipeline_run",
+                        "pipeline_id": pipeline["id"],
+                        "fields_by_step": fields_by_step,
+                        "trigger_event": trigger_event,
+                        "label": f"Run pipeline: {pipeline.get('name') or pipeline['id']}",
+                    },
+                    notify=False,
+                )
+                raise CheckpointRequiredError(
+                    build_checkpoint_blocked_payload(sdata_chk, gate_to_block, reason=reason)
+                )
     run_id = f"prun_{uuid.uuid4().hex[:10]}"
     now_iso = _now_iso()
     run: Dict[str, Any] = {
@@ -1275,6 +1319,17 @@ async def trigger_pipelines_for_event(
     event = str(trigger_event or "").strip()
     if event not in VALID_PIPELINE_TRIGGERS or event == "manual":
         return []
+    if session_id:
+        try:
+            clean_sid = extensions._safe_id(session_id, "session_id")
+            sdir_chk = ensure_within_dir(SCANS_DIR, SCANS_DIR / clean_sid)
+            meta_chk = ensure_within_dir(sdir_chk, sdir_chk / "session.json")
+            if meta_chk.is_file() and not meta_chk.is_symlink():
+                sdata_chk = json.loads(meta_chk.read_text(encoding="utf-8"))
+                if (sdata_chk.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True:
+                    return []
+        except Exception:
+            pass
     skip = set(exclude_ids or ())
     saved = await list_pipelines()
     dispatched: List[Dict[str, Any]] = []

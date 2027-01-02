@@ -314,7 +314,7 @@ def _find_printer_token_locked(raw_token: str) -> Optional[Tuple[str, Dict[str, 
     return matched_key, _PRINTER_TOKENS[matched_key]
 
 
-def mint_printer_dispatch_token(ext_id: str) -> Dict[str, Any]:
+def mint_printer_dispatch_token(ext_id: str, *, session_id: str = "") -> Dict[str, Any]:
     """Mint a short-lived, call-capped loopback printer-dispatch relay token."""
     origin = _resolve_studio_loopback_origin()
     tok = secrets.token_urlsafe(32)
@@ -329,6 +329,7 @@ def mint_printer_dispatch_token(ext_id: str) -> Dict[str, Any]:
             _PRINTER_TOKENS.pop(oldest_key, None)
         _PRINTER_TOKENS[tok] = {
             "ext_id": str(ext_id or "").strip().lower(),
+            "session_id": str(session_id or "").strip(),
             "expires_at": now_m + PRINTER_TOKEN_TTL_S,
             "calls_used": 0,
             "max_calls": PRINTER_TOKEN_MAX_CALLS,

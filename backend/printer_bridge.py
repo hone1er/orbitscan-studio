@@ -1843,6 +1843,25 @@ def _extract_slice_summary(path_3mf: Path) -> Dict[str, Any]:
     return summary
 
 
+def _filament_entry_is_used(elem: ET.Element) -> bool:
+    """Return False only when slice metadata shows this filament was unused."""
+    usage_vals: List[float] = []
+    for attr in ("used_g", "used_m"):
+        raw = elem.attrib.get(attr)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            usage_vals.append(float(raw))
+        except ValueError:
+            pass
+    if usage_vals:
+        return any(v > 0.0 for v in usage_vals)
+    directly = str(elem.attrib.get("directly_used") or "").strip().lower()
+    if directly == "false":
+        return False
+    return True
+
+
 def sliced_filament_types(path: Path) -> List[str]:
     """The material of every filament a sliced `.gcode.3mf` really uses, e.g. `["PETG", "PLA"]`."""
     if path.suffix.lower() != ".3mf" or not path.is_file() or path.is_symlink():
@@ -1852,8 +1871,14 @@ def sliced_filament_types(path: Path) -> List[str]:
             root = ET.fromstring(zf.read("Metadata/slice_info.config"))
     except Exception:
         return []
-    # A file can hold several plates that use the same filament.
-    used = {f.attrib.get("id", str(i)): f.attrib.get("type") or "?" for i, f in enumerate(root.findall(".//plate/filament"))}
+    # A file can hold several plates that use the same filament, and unused entries may appear on a plate.
+    used: Dict[str, str] = {}
+    for i, f in enumerate(root.findall(".//plate/filament")):
+        if not _filament_entry_is_used(f):
+            continue
+        fid = f.attrib.get("id", str(i))
+        if fid not in used:
+            used[fid] = f.attrib.get("type") or "?"
     return list(used.values())
 
 
@@ -2604,21 +2629,23 @@ async def upload_to_printer(
     )
     safe_name = _SAFE_FILENAME_RE.sub("_", file_path.name).strip("._") or "orbitscan_part.3mf"
 
+    # Studio can only tell the printer about one spool. Started from here, a print with several materials would
+    # print with the wrong ones, so the file is sent and the person starts it where every spool can be chosen.
+    start_blocked_reason = ""
+    materials = await asyncio.to_thread(sliced_filament_types, file_path) if start_print else []
+    if len(materials) > 1:
+        start_print = False
+        slicer_hint = "Bambu Studio" if protocol == "bambu_lan" else "your slicer"
+        start_blocked_reason = (
+            f"Not started: this print uses {len(materials)} materials ({' and '.join(materials)}), and Studio can only "
+            f"choose one spool. Open the print file in {slicer_hint}, pick a spool for each material, and print from there."
+        )
+
     if protocol == "bambu_lan":
         serial = str(conn.get("serial") or "").strip()
         access_code = str(conn.get("access_code") or "").strip()
         if not serial or not access_code:
             raise ValueError("Bambu LAN requires serial number and LAN access code.")
-        # Studio can only tell the printer about one spool. Started from here, a print with several materials would
-        # print with the wrong ones, so the file is sent and the person starts it where every spool can be chosen.
-        start_blocked_reason = ""
-        materials = await asyncio.to_thread(sliced_filament_types, file_path) if start_print else []
-        if len(materials) > 1:
-            start_print = False
-            start_blocked_reason = (
-                f"Not started: this print uses {len(materials)} materials ({' and '.join(materials)}), and Studio can only "
-                "choose one spool. Open the print file in Bambu Studio, pick a spool for each material, and print from there."
-            )
         await asyncio.wait_for(
             asyncio.to_thread(
                 _bambu_ftps_upload_sync,
@@ -2700,12 +2727,16 @@ async def upload_to_printer(
                 files={"file": (safe_name, file_bytes, "application/octet-stream")},
             )
             resp.raise_for_status()
+        message = f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on Moonraker."
+        if start_blocked_reason:
+            message = f"{message} {start_blocked_reason}"
         return {
             "ok": True,
             "protocol": protocol,
             "remote_filename": safe_name,
             "print_started": bool(start_print),
-            "message": f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on Moonraker.",
+            "start_blocked_reason": start_blocked_reason or None,
+            "message": message,
         }
 
     if protocol == "octoprint":
@@ -2719,12 +2750,16 @@ async def upload_to_printer(
                 files={"file": (safe_name, file_bytes, "application/octet-stream")},
             )
             resp.raise_for_status()
+        message = f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on OctoPrint."
+        if start_blocked_reason:
+            message = f"{message} {start_blocked_reason}"
         return {
             "ok": True,
             "protocol": protocol,
             "remote_filename": safe_name,
             "print_started": bool(start_print),
-            "message": f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on OctoPrint.",
+            "start_blocked_reason": start_blocked_reason or None,
+            "message": message,
         }
 
     if protocol == "prusalink":
@@ -2742,12 +2777,16 @@ async def upload_to_printer(
                 content=file_bytes,
             )
             resp.raise_for_status()
+        message = f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on PrusaLink."
+        if start_blocked_reason:
+            message = f"{message} {start_blocked_reason}"
         return {
             "ok": True,
             "protocol": protocol,
             "remote_filename": safe_name,
             "print_started": bool(start_print),
-            "message": f"{'Uploaded and started printing' if start_print else 'Uploaded'} {safe_name} on PrusaLink.",
+            "start_blocked_reason": start_blocked_reason or None,
+            "message": message,
         }
 
     raise ValueError(f"Unsupported protocol: {protocol}")
@@ -3154,6 +3193,56 @@ async def maybe_auto_dispatch_to_printer(
     mode = str(conn.get("auto_dispatch_mode") or "off").lower()
     if mode == "off":
         return None
+
+    if (session_data.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True:
+        return {
+            "ok": False,
+            "status": "skipped_by_preflight",
+            "connection_id": conn["id"],
+            "connection_name": conn["name"],
+            "auto_triggered": True,
+            "message": "Auto-dispatch skipped by pre-flight override (Don't auto-run extensions or pipelines).",
+            "timestamp": _now_iso(),
+        }
+
+    from backend.checkpoints import CHECKPOINT_SPEC_BY_ID, is_checkpoint_blocking
+
+    gate_to_block: Optional[str] = None
+    if is_checkpoint_blocking(session_data, "cad_approval"):
+        gate_to_block = "cad_approval"
+    elif is_checkpoint_blocking(session_data, "print_approval"):
+        gate_to_block = "print_approval"
+    if gate_to_block is not None:
+        from backend import server as _server
+
+        reason = CHECKPOINT_SPEC_BY_ID[gate_to_block]["default_block_reason"]
+        job_id_str = str(job.get("id") or job.get("job_id") or "")
+        await _server._pause_at_checkpoint(
+            scan_id,
+            gate_to_block,
+            reason=reason,
+            pending_action={
+                "kind": "printer_dispatch",
+                "auto_triggered": True,
+                "conn_id": str(conn["id"]),
+                "start_print": (mode == "upload_and_print"),
+                "job_id": job_id_str,
+                "label": f"Send to {conn['name']}",
+            },
+            set_autopilot_waiting=bool(job.get("triggered_by_autopilot")),
+            cad_job_id=job_id_str or None,
+            notify=True,
+        )
+        return {
+            "ok": False,
+            "status": "waiting_approval",
+            "checkpoint": gate_to_block,
+            "connection_id": conn["id"],
+            "connection_name": conn["name"],
+            "auto_triggered": True,
+            "message": reason,
+            "timestamp": _now_iso(),
+        }
 
     res = await dispatch_session_to_printer(
         scan_id,

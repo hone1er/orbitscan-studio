@@ -240,6 +240,115 @@ def test_a_print_with_two_materials_is_sent_but_not_started(
         assert "Bambu Studio" in res["message"]
 
 
+def test_sliced_filament_types_ignores_unused_entries_and_starts_single_material(
+    isolated_printers: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+
+    # Plate 1 marks id=2 unused; plate 2 uses id=2, so deduplication must not drop it.
+    multi_plate = tmp_path / "multi_plate.gcode.3mf"
+    with zipfile.ZipFile(multi_plate, "w") as zf:
+        zf.writestr(
+            "Metadata/slice_info.config",
+            "<config>"
+            '<plate>'
+            '<filament id="1" type="PETG" used_g="12.5" used_m="4.1"/>'
+            '<filament id="2" type="PLA" used_g="0.00" used_m="0.00"/>'
+            '<filament id="3" type="ASA" directly_used="false"/>'
+            '<filament id="4" type="TPU"/>'
+            "</plate>"
+            '<plate><filament id="2" type="PLA" used_g="1.2"/></plate>'
+            "</config>",
+        )
+    assert printer_bridge.sliced_filament_types(multi_plate) == ["PETG", "TPU", "PLA"]
+
+    # Unused second filament must not block auto-start on a single-material print.
+    single_used = tmp_path / "single.gcode.3mf"
+    with zipfile.ZipFile(single_used, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        zf.writestr(
+            "Metadata/slice_info.config",
+            "<config><plate>"
+            '<filament id="1" type="PETG" used_g="25.0" used_m="8.3"/>'
+            '<filament id="2" type="PLA" used_g="0.00" used_m="0.00"/>'
+            "</plate></config>",
+        )
+    assert printer_bridge.sliced_filament_types(single_used) == ["PETG"]
+    sent: list[str] = []
+    commands: list[dict] = []
+    monkeypatch.setattr(printer_bridge, "_bambu_ftps_upload_sync", lambda *a, **k: sent.append(a[4]))
+
+    async def _fake_mqtt(*args, publish_payload=None, **kwargs):
+        commands.append(publish_payload)
+        return {}
+
+    monkeypatch.setattr(printer_bridge, "_bambu_mqtt_exchange", _fake_mqtt)
+    monkeypatch.setenv("ORBITSCAN_SKIP_PRINTER_DNS", "1")
+    conn = {"protocol": "bambu_lan", "host": "192.168.1.50", "serial": "01P00A000000111", "access_code": "11223344"}
+    res = asyncio.run(printer_bridge.upload_to_printer(conn, single_used, start_print=True))
+    assert sent == ["single.gcode.3mf"]
+    assert res["print_started"] is True and res["start_blocked_reason"] is None and len(commands) == 1
+
+
+@pytest.mark.parametrize("protocol, port", [("moonraker", 7125), ("octoprint", 80), ("prusalink", 80)])
+def test_multi_material_print_is_blocked_from_starting_on_http_protocols(
+    isolated_printers: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    protocol: str,
+    port: int,
+) -> None:
+    import asyncio
+
+    sliced = tmp_path / "dual.gcode.3mf"
+    with zipfile.ZipFile(sliced, "w") as zf:
+        zf.writestr("Metadata/plate_1.gcode", "G28\n")
+        zf.writestr(
+            "Metadata/slice_info.config",
+            "<config><plate>"
+            '<filament id="1" type="PETG" used_g="50.0"/>'
+            '<filament id="2" type="PLA" used_g="5.0"/>'
+            "</plate></config>",
+        )
+
+    requests_seen: list[httpx.Request] = []
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        requests_seen.append(request)
+        if request.url.path == "/server/files/upload":
+            body = request.content.decode("utf-8", errors="ignore")
+            assert 'name="print"\r\n\r\nfalse' in body
+            return httpx.Response(201, json={"item": {"path": "dual.gcode.3mf"}})
+        if request.url.path == "/api/files/local":
+            body = request.content.decode("utf-8", errors="ignore")
+            assert 'name="select"\r\n\r\nfalse' in body
+            assert 'name="print"\r\n\r\nfalse' in body
+            return httpx.Response(201, json={"files": {"local": {"name": "dual.gcode.3mf"}}})
+        if request.url.path.startswith("/api/v1/files/usb/"):
+            assert request.headers.get("Print-After-Upload") == "?0"
+            return httpx.Response(201, json={})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(_handler)
+    orig_client = httpx.AsyncClient
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return orig_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", _patched_client)
+    monkeypatch.setenv("ORBITSCAN_SKIP_PRINTER_DNS", "1")
+    conn = {"id": f"c_{protocol}", "name": protocol, "protocol": protocol, "host": "192.168.1.99", "port": port, "api_key": "k"}
+    res = asyncio.run(printer_bridge.upload_to_printer(conn, sliced, start_print=True))
+
+    assert len(requests_seen) == 1
+    assert res["ok"] is True
+    assert res["print_started"] is False
+    assert "PETG and PLA" in res["start_blocked_reason"]
+    assert "your slicer" in res["start_blocked_reason"]
+    assert "Not started" in res["message"]
+
+
 def test_all_gates_and_one_shot_bed_clear_arm_latch(
     isolated_printers: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -72,6 +72,20 @@ from backend.bonjour import BonjourAdvertiser
 from backend import process_launcher
 from backend.job_memory_guard import JobMemoryGuard
 from backend.part_names import copy_named_after_part, part_slug, project_name, with_part_name
+from backend.checkpoints import (
+    CHECKPOINT_SPEC_BY_ID,
+    CheckpointRequiredError,
+    DEFAULT_CHECKPOINTS,
+    build_checkpoint_blocked_payload,
+    clear_disabled_checkpoint_waits,
+    compute_artifact_signature,
+    evaluate_checkpoint_states,
+    is_checkpoint_blocking,
+    mark_checkpoint_approved,
+    normalize_checkpoints_config,
+    record_waiting_approval,
+    reset_checkpoint,
+)
 from backend.job_runner import heavy_job_runner, reconcile_on_startup
 from backend.schemas import HandoffResponse, SessionResponse
 from backend.cad_agent import (
@@ -2105,6 +2119,13 @@ async def _lifespan(_app: FastAPI):
 APP_VERSION = "0.3.0"
 
 app = FastAPI(title="OrbitScan Studio", version=APP_VERSION, lifespan=_lifespan)
+
+
+@app.exception_handler(CheckpointRequiredError)
+async def _checkpoint_required_handler(_request: Request, exc: CheckpointRequiredError) -> JSONResponse:
+    return JSONResponse(status_code=409, content=exc.payload)
+
+
 _cors_origins = parse_cors_origins()
 if _cors_origins:
     app.add_middleware(
@@ -3606,6 +3627,35 @@ async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Bod
     if start_print and not confirm_bed_clear:
         raise HTTPException(status_code=400, detail="confirm_bed_clear must be true before starting a print.")
 
+    pending_dispatch_action = {
+        "kind": "printer_dispatch",
+        "auto_triggered": False,
+        "conn_id": conn_id,
+        "start_print": start_print,
+        "confirm_bed_clear": confirm_bed_clear,
+        "version": version,
+        "filament_slot": filament_slot,
+        "label": "Send to 3D Printer" if not start_print else "Start 3D Print",
+    }
+    if version != "scan" and is_checkpoint_blocking(data, "cad_approval"):
+        await _pause_at_checkpoint(
+            session_id,
+            "cad_approval",
+            reason=CHECKPOINT_SPEC_BY_ID["cad_approval"]["default_block_reason"],
+            pending_action=pending_dispatch_action,
+            notify=False,
+        )
+        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "cad_approval"))
+    if is_checkpoint_blocking(data, "print_approval"):
+        await _pause_at_checkpoint(
+            session_id,
+            "print_approval",
+            reason=CHECKPOINT_SPEC_BY_ID["print_approval"]["default_block_reason"],
+            pending_action=pending_dispatch_action,
+            notify=False,
+        )
+        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "print_approval"))
+
     latest_job: Optional[Dict[str, Any]] = None
     cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
     if cad_ref and cad_ref.get("job_id"):
@@ -4381,6 +4431,8 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "material": str(raw.get("material") or "PETG").strip() or "PETG",
         "filament_slot": _normalize_selected_filament_slot(raw.get("filament_slot")),
         "multi_material": _normalize_multi_material(raw.get("multi_material")),
+        "checkpoints": normalize_checkpoints_config(raw.get("checkpoints")),
+        "skip_auto_pipelines": raw.get("skip_auto_pipelines") is True,
         "dry_run": raw.get("dry_run") is True,
         "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
         "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),
@@ -4595,6 +4647,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         "ai_nbv_infill": prefs["default_autopilot_nbv_infill"],
         "material": prefs["default_material"],
         "multi_material": {"support": prefs["default_support_material"]},
+        "checkpoints": dict(prefs["default_checkpoints"]),
         "cad_goal": prefs["default_cad_goal"],
         "cad_include_scan_photos": prefs["default_cad_include_scan_photos"],
         "cad_scan_photo_count": prefs["default_cad_scan_photo_count"],
@@ -4607,6 +4660,15 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
             "part_function": "",
         },
     }
+    if isinstance(raw_ap.get("checkpoints"), dict):
+        raw_ap["checkpoints"] = {
+            **seeded_ap["checkpoints"],
+            **{
+                k: v
+                for k, v in raw_ap["checkpoints"].items()
+                if k in CHECKPOINT_SPEC_BY_ID and isinstance(v, bool)
+            },
+        }
     if "auto_cad" not in raw_ap and not has_ext_or_pipe:
         seeded_ap["auto_cad"] = prefs["default_autopilot_auto_cad"]
     if "cad_context" in raw_ap and "cad_goal" not in raw_ap:
@@ -4652,6 +4714,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         "capture_profile": capture_profile,
         "printer_scale_factor": printer_scale_factor,
         "auto_pipeline": auto_pipeline,
+        "workflow_checkpoints": {},
         "last_cad_context": last_cad_context,
         "autopilot_result": None,
         "pair_counter": 0,
@@ -4666,6 +4729,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
 async def get_session(session_id: str) -> Dict:
     data = _load_session(session_id)
     data["auto_pipeline"] = _normalize_auto_pipeline(data.get("auto_pipeline"))
+    data["checkpoint_summary"] = evaluate_checkpoint_states(data)
     data["active_vision_activity"] = active_vision_routes.get_active_vision_activity()
     data["capture_mode"] = "single"
     data.pop("rig_calibration", None)
@@ -5010,6 +5074,17 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
                 ap_update["cad_context"] = coerced_ctx
                 if "cad_goal" not in ap_update and coerced_ctx and coerced_ctx.get("rebuild_goal"):
                     ap_update["cad_goal"] = coerced_ctx["rebuild_goal"]
+            if "checkpoints" in ap_update and ap_update["checkpoints"] is not None:
+                try:
+                    validated_chk = normalize_checkpoints_config(ap_update["checkpoints"], strict=True)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                existing_chk = normalize_checkpoints_config((data.get("auto_pipeline") or {}).get("checkpoints"))
+                ap_update["checkpoints"] = {**existing_chk, **validated_chk}
+            elif "checkpoints" in ap_update and ap_update["checkpoints"] is None:
+                raise HTTPException(status_code=400, detail="checkpoints must be an object mapping gate ids to booleans")
+            if "skip_auto_pipelines" in ap_update and not isinstance(ap_update["skip_auto_pipelines"], bool):
+                raise HTTPException(status_code=400, detail="skip_auto_pipelines must be a boolean")
             prev_ctx = (data.get("auto_pipeline") or {}).get("cad_context")
             merged = dict(data.get("auto_pipeline") or {})
             merged.update(ap_update)
@@ -5025,11 +5100,37 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
                     "rebuild_goal": ap_update["cad_goal"].strip(),
                 }
             data["auto_pipeline"] = _normalize_auto_pipeline(merged)
+            cleared_gates = clear_disabled_checkpoint_waits(data)
+            ap_state = data.get("autopilot_state")
+            if (
+                cleared_gates
+                and isinstance(ap_state, dict)
+                and ap_state.get("stage") == "awaiting_checkpoint"
+                and str(ap_state.get("checkpoint") or "") in cleared_gates
+            ):
+                data["autopilot_state"] = {
+                    "stage": "idle",
+                    "message": "Checkpoint disabled",
+                    "updated_at": datetime.now().isoformat(timespec="seconds"),
+                }
             if cad_ctx_provided or data["auto_pipeline"].get("cad_context") != prev_ctx:
                 data["last_cad_context"] = data["auto_pipeline"]["cad_context"]
         _save_session(session_id, data)
-    await hub.broadcast(session_id, {"type": "session_updated", "session": data})
-    return data
+    checkpoint_summary = evaluate_checkpoint_states(data)
+    resp_data = {**data, "checkpoint_summary": checkpoint_summary}
+    await hub.broadcast(session_id, {"type": "session_updated", "session": resp_data})
+    if "auto_pipeline" in payload:
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "checkpoint_updated",
+                "session_id": session_id,
+                "workflow_checkpoints": data.get("workflow_checkpoints") or {},
+                "checkpoint_summary": checkpoint_summary,
+                "autopilot_state": data.get("autopilot_state"),
+            },
+        )
+    return resp_data
 
 
 _FRAME_META_MAX_BYTES = 4096
@@ -5859,6 +5960,7 @@ DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_mat_preset": "standard",
     "default_material": "PETG",
     "default_support_material": "off",
+    "default_checkpoints": dict(DEFAULT_CHECKPOINTS),
     "default_cad_goal": "exact_replica",
     "default_cad_feature_flags": [],
     "default_cad_include_scan_photos": True,
@@ -5895,6 +5997,7 @@ def _load_workflow_prefs() -> Dict[str, Any]:
     prefs = {
         **DEFAULT_WORKFLOW_PREFS,
         "default_cad_feature_flags": list(DEFAULT_WORKFLOW_PREFS["default_cad_feature_flags"]),
+        "default_checkpoints": dict(DEFAULT_WORKFLOW_PREFS["default_checkpoints"]),
     }
     p = _workflow_prefs_path()
     if p.parent.is_symlink() or p.is_symlink() or not p.is_file():
@@ -5921,6 +6024,7 @@ def _load_workflow_prefs() -> Dict[str, Any]:
         if mat_canon is not None:
             prefs["default_material"] = mat_canon
     prefs["default_support_material"] = _normalize_support_material(raw.get("default_support_material"))
+    prefs["default_checkpoints"] = normalize_checkpoints_config(raw.get("default_checkpoints"), strict=False)
     raw_goal = raw.get("default_cad_goal")
     if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
         prefs["default_cad_goal"] = raw_goal.strip()
@@ -6021,6 +6125,12 @@ async def update_workflow_preferences(payload: Dict[str, Any] = Body(...)) -> Di
                 detail=f"default_support_material must be one of: {', '.join(SUPPORT_MATERIAL_CHOICES)}",
             )
         cur["default_support_material"] = _normalize_support_material(raw_sup)
+    if "default_checkpoints" in payload:
+        try:
+            validated_chk = normalize_checkpoints_config(payload["default_checkpoints"], strict=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cur["default_checkpoints"] = {**cur["default_checkpoints"], **validated_chk}
     if "default_cad_goal" in payload:
         raw_goal = payload["default_cad_goal"]
         if not isinstance(raw_goal, str) or raw_goal.strip() not in CAD_CONTEXT_REBUILD_GOALS:
@@ -10589,14 +10699,16 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
             recon_detail=state.get("detail") or "full",
             scan_pass=state_pass,
         )
-        if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
-            recon_job = await _launch_reconstruction_job(
+        recon_job = await _maybe_auto_start_reconstruction(
+            session_id,
+            state,
+            recon_payload,
+            preloaded_data=data,
+            push_fn=lambda: hub.broadcast(
                 session_id,
-                recon_payload,
-                preloaded_data=data,
-            )
-        else:
-            recon_job = await start_reconstruction(session_id, recon_payload)
+                {"type": "autoscan_update", "auto_scan": state, "rig": hub.rig.status_dict()},
+            ),
+        )
         return {**state, "reconstruction": recon_job}
 
     return state
@@ -11712,11 +11824,13 @@ async def _run_continuous_sweep_loop(
             state_pass = 2 if state.get("scan_pass") == 2 else 1
             usable = [f for f in _frames_for_pass(data.get("frames", []), state_pass) if f.get("analysis", {}).get("verdict") != "reject"]
             if len(usable) >= 6:
-                state["message"] = "Continuous Sweep done — launching Apple Silicon GPU 3D reconstruction!"
-                await push()
-                await start_reconstruction(
+                await _maybe_auto_start_reconstruction(
                     session_id,
+                    state,
                     _build_autoscan_recon_payload(state, recon_detail=recon_detail, scan_pass=state_pass),
+                    preloaded_data=data,
+                    running_message="Continuous Sweep done — launching Apple Silicon GPU 3D reconstruction!",
+                    push_fn=push,
                 )
     except asyncio.CancelledError:
         state["stop_requested"] = True
@@ -12090,11 +12204,13 @@ async def _run_auto_scan_loop(
             state_pass = 2 if state.get("scan_pass") == 2 else 1
             usable = [f for f in _frames_for_pass(data.get("frames", []), state_pass) if f.get("analysis", {}).get("verdict") != "reject"]
             if len(usable) >= 6:
-                state["message"] = "Capture done — launching Apple Silicon GPU 3D reconstruction automatically!"
-                await push()
-                await start_reconstruction(
+                await _maybe_auto_start_reconstruction(
                     session_id,
+                    state,
                     _build_autoscan_recon_payload(state, recon_detail=recon_detail, scan_pass=state_pass),
+                    preloaded_data=data,
+                    running_message="Capture done — launching Apple Silicon GPU 3D reconstruction automatically!",
+                    push_fn=push,
                 )
     except asyncio.CancelledError:
         state["stop_requested"] = True
@@ -12493,11 +12609,13 @@ async def _run_cleanup_scan_loop(
         if auto_reconstruct and not rem_targets:
             usable = [f for f in data.get("frames", []) if (f.get("analysis") or {}).get("verdict") != "reject"]
             if len(usable) >= 6:
-                state["message"] = "Clean-Up complete — launching Apple Silicon GPU 3D reconstruction automatically!"
-                await push()
-                await start_reconstruction(
+                await _maybe_auto_start_reconstruction(
                     session_id,
+                    state,
                     _build_autoscan_recon_payload(state, recon_detail=recon_detail),
+                    preloaded_data=data,
+                    running_message="Clean-Up complete — launching Apple Silicon GPU 3D reconstruction automatically!",
+                    push_fn=push,
                 )
     except Exception as exc:
         err_text = _format_autoscan_exc(exc)
@@ -13130,7 +13248,21 @@ async def _launch_reconstruction_job(
 
 @app.post("/api/sessions/{session_id}/reconstruct")
 async def start_reconstruction(session_id: str, payload: Optional[Dict] = Body(default=None)) -> Dict:
-    return await _launch_reconstruction_job(session_id, payload)
+    data = await asyncio.to_thread(_load_session, session_id)
+    if is_checkpoint_blocking(data, "scan_approval"):
+        await _pause_at_checkpoint(
+            session_id,
+            "scan_approval",
+            reason=CHECKPOINT_SPEC_BY_ID["scan_approval"]["default_block_reason"],
+            pending_action={
+                "kind": "reconstruct",
+                "payload": dict(payload or {}),
+                "label": "3D Mesh Reconstruction",
+            },
+            notify=False,
+        )
+        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "scan_approval"))
+    return await _launch_reconstruction_job(session_id, payload, preloaded_data=data)
 
 
 _DEFAULT_START_RECONSTRUCTION = start_reconstruction
@@ -14892,21 +15024,50 @@ async def _run_reconstruction_pipeline(
                     }
 
         already_triggered_pipelines: set[str] = set()
+        paused_on_mesh_gate = False
         if auto_pl["enabled"]:
             if auto_pl["pipeline_id"] and not auto_pl["dry_run"]:
                 already_triggered_pipelines.add(str(auto_pl["pipeline_id"]))
-            await _dispatch_autopilot(session_id, nbv_summary=nbv_summary)
+            ap_dispatch = await _dispatch_autopilot(
+                session_id,
+                nbv_summary=nbv_summary,
+                exclude_pipeline_ids=already_triggered_pipelines,
+            )
+            paused_on_mesh_gate = ap_dispatch.get("stage") == "awaiting_checkpoint"
 
         # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
-        try:
-            await pipelines.trigger_pipelines_for_event(
-                "on_scan_complete",
-                session_id,
-                wait=False,
-                exclude_ids=already_triggered_pipelines,
-            )
-        except Exception:
-            pass
+        if not paused_on_mesh_gate and not auto_pl.get("skip_auto_pipelines"):
+            try:
+                saved_pls = await pipelines.list_pipelines()
+                has_on_scan = any(
+                    str(pl.get("id") or "") not in already_triggered_pipelines
+                    and str((pl.get("trigger") or {}).get("type") or "manual").strip() == "on_scan_complete"
+                    for pl in saved_pls
+                )
+                if has_on_scan:
+                    fresh_data = _load_session(session_id)
+                    if is_checkpoint_blocking(fresh_data, "mesh_approval"):
+                        await _pause_at_checkpoint(
+                            session_id,
+                            "mesh_approval",
+                            reason=CHECKPOINT_SPEC_BY_ID["mesh_approval"]["default_block_reason"],
+                            pending_action={
+                                "kind": "on_scan_complete_pipelines",
+                                "exclude_ids": sorted(already_triggered_pipelines),
+                                "label": "Run scan-complete pipelines",
+                            },
+                            set_autopilot_waiting=bool(auto_pl["enabled"]),
+                            notify=True,
+                        )
+                    else:
+                        await pipelines.trigger_pipelines_for_event(
+                            "on_scan_complete",
+                            session_id,
+                            wait=False,
+                            exclude_ids=already_triggered_pipelines,
+                        )
+            except Exception:
+                pass
 
     except asyncio.CancelledError:
         proc_left = hub.active_procs.pop(session_id, None)
@@ -14995,8 +15156,426 @@ async def _run_reconstruction_pipeline(
             await asyncio.to_thread(shutil.rmtree, staged_out, True)
 
 
-async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str, Any]] = None) -> Dict:
-    """Zero-Touch Autopilot: Clean Mesh -> Optional AI Mesh->CAD -> Optional Extension Handoff -> Ping."""
+async def _pause_at_checkpoint(
+    session_id: str,
+    gate: str,
+    *,
+    reason: str,
+    pending_action: Optional[Dict[str, Any]] = None,
+    set_autopilot_waiting: bool = False,
+    cad_job_id: Optional[str] = None,
+    notify: bool = True,
+) -> Dict[str, Any]:
+    """Pause workflow at ``gate``, persist runtime state, broadcast WS, and optionally notify."""
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    part_name = session_id
+    sig = ""
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        part_name = str(data.get("name") or session_id)
+        record_waiting_approval(data, gate, reason=reason, pending_action=pending_action)
+        if set_autopilot_waiting:
+            ap_state: Dict[str, Any] = {
+                "stage": "awaiting_checkpoint",
+                "checkpoint": gate,
+                "message": reason,
+                "updated_at": now_iso,
+            }
+            if cad_job_id:
+                ap_state["cad_job_id"] = str(cad_job_id)
+            data["autopilot_state"] = ap_state
+        _save_session(session_id, data)
+        summary = evaluate_checkpoint_states(data)
+        sig = compute_artifact_signature(data, gate)
+        wf_state = dict(data.get("workflow_checkpoints") or {})
+        out_ap_state = data.get("autopilot_state")
+
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "checkpoint_updated",
+            "session_id": session_id,
+            "checkpoint": gate,
+            "workflow_checkpoints": wf_state,
+            "checkpoint_summary": summary,
+            "autopilot_state": out_ap_state,
+        },
+    )
+    if set_autopilot_waiting and isinstance(out_ap_state, dict):
+        await hub.broadcast(session_id, {"type": "autopilot_update", "autopilot_state": out_ap_state})
+    if notify:
+        try:
+            spec = CHECKPOINT_SPEC_BY_ID[gate]
+            await notifier.notify_event(
+                "need_help",
+                session_id,
+                f"OrbitScan Approval Needed: {part_name}",
+                f"{spec['step_label']}: {reason}",
+                dedupe_key=f"checkpoint:{session_id}:{gate}:{sig}",
+            )
+        except Exception:
+            pass
+    return summary
+
+
+async def _maybe_auto_start_reconstruction(
+    session_id: str,
+    state: Dict[str, Any],
+    recon_payload: Dict[str, Any],
+    *,
+    preloaded_data: Optional[Dict[str, Any]] = None,
+    running_message: Optional[str] = None,
+    push_fn: Optional[Callable[[], Awaitable[Any]]] = None,
+) -> Dict[str, Any]:
+    """Launch automatic reconstruction unless the ``scan_approval`` checkpoint blocks it."""
+    data = preloaded_data if preloaded_data is not None else await asyncio.to_thread(_load_session, session_id)
+    if is_checkpoint_blocking(data, "scan_approval"):
+        state["message"] = "Scan complete — awaiting human approval before 3D reconstruction."
+        if push_fn is not None:
+            await push_fn()
+        await _pause_at_checkpoint(
+            session_id,
+            "scan_approval",
+            reason="Scan capture complete. Review the photos and approve to start 3D mesh reconstruction.",
+            pending_action={
+                "kind": "reconstruct",
+                "payload": dict(recon_payload),
+                "label": "3D Mesh Reconstruction",
+            },
+            set_autopilot_waiting=bool(_normalize_auto_pipeline(data.get("auto_pipeline")).get("enabled")),
+            notify=True,
+        )
+        return {"status": "waiting_approval", "checkpoint": "scan_approval"}
+    if running_message:
+        state["message"] = running_message
+        if push_fn is not None:
+            await push_fn()
+    if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
+        return await _launch_reconstruction_job(session_id, recon_payload, preloaded_data=data)
+    return await start_reconstruction(session_id, recon_payload)
+
+
+async def _resume_checkpoint_actions(
+    session_id: str,
+    gate: str,
+    actions: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Execute deferred workflow actions after a checkpoint gate turns green."""
+    results: List[Dict[str, Any]] = []
+    for action in actions:
+        kind = str(action.get("kind") or "").strip()
+        try:
+            if kind == "reconstruct":
+                recon_payload = action.get("payload") if isinstance(action.get("payload"), dict) else {}
+                if start_reconstruction is _DEFAULT_START_RECONSTRUCTION:
+                    res = await _launch_reconstruction_job(session_id, recon_payload)
+                else:
+                    res = await start_reconstruction(session_id, recon_payload)
+                results.append({"kind": kind, "ok": True, "status": res.get("status", "queued")})
+            elif kind == "autopilot_post_mesh":
+                post = await _dispatch_autopilot_post_mesh(
+                    session_id,
+                    prefer_cleaned=bool(action.get("prefer_cleaned", False)),
+                    nbv_summary=action.get("nbv_summary") if isinstance(action.get("nbv_summary"), dict) else None,
+                )
+                results.append({"kind": kind, "ok": True, "stage": post.get("stage")})
+                exclude_ids = set(action.get("exclude_pipeline_ids") or ())
+                try:
+                    await pipelines.trigger_pipelines_for_event(
+                        "on_scan_complete",
+                        session_id,
+                        wait=False,
+                        exclude_ids=exclude_ids,
+                    )
+                except Exception:
+                    pass
+            elif kind == "on_scan_complete_pipelines":
+                fresh_sdata = _load_session(session_id)
+                if _normalize_auto_pipeline(fresh_sdata.get("auto_pipeline")).get("skip_auto_pipelines"):
+                    results.append({"kind": kind, "ok": True, "skipped": True, "count": 0})
+                else:
+                    exclude_ids = set(action.get("exclude_ids") or ())
+                    runs = await pipelines.trigger_pipelines_for_event(
+                        "on_scan_complete",
+                        session_id,
+                        wait=False,
+                        exclude_ids=exclude_ids,
+                    )
+                    results.append({"kind": kind, "ok": True, "count": len(runs)})
+            elif kind == "cad_run":
+                from backend.cad_agent import start_cad_agent_job_internal
+
+                cad_resp = await start_cad_agent_job_internal(
+                    dict(action.get("payload") or {}),
+                    triggered_by_autopilot=bool(action.get("triggered_by_autopilot", False)),
+                )
+                results.append({"kind": kind, "ok": True, "job_id": cad_resp.get("job_id")})
+            elif kind == "cad_post_finalize":
+                from backend import cad_agent, printer_bridge
+
+                job_id = str(action.get("job_id") or "")
+                fresh_sdata = _load_session(session_id)
+                if _normalize_auto_pipeline(fresh_sdata.get("auto_pipeline")).get("skip_auto_pipelines"):
+                    triggered: List[Dict[str, Any]] = []
+                    dispatch_res = None
+                    paused_next = False
+                else:
+                    triggered = await pipelines.trigger_pipelines_for_event("on_cad_complete", session_id, wait=False)
+                    sdir = _session_dir(session_id)
+                    out_dir = sdir / "output"
+                    job = cad_agent._get_or_load_job(job_id) if job_id else None
+                    dispatch_res = None
+                    if isinstance(job, dict):
+                        dispatch_res = await printer_bridge.maybe_auto_dispatch_to_printer(
+                            scan_id=session_id,
+                            job=job,
+                            sdir=sdir,
+                            out_dir=out_dir,
+                        )
+                    paused_next = isinstance(dispatch_res, dict) and dispatch_res.get("status") == "waiting_approval"
+                if not paused_next:
+                    async with hub.session_lock(session_id):
+                        d = _load_session(session_id)
+                        ap_st = d.get("autopilot_state")
+                        if (
+                            isinstance(ap_st, dict)
+                            and ap_st.get("stage") in ("awaiting_checkpoint", "resuming_checkpoint")
+                            and ap_st.get("checkpoint") == "cad_approval"
+                        ):
+                            d["autopilot_state"] = {
+                                "stage": "ready_for_inspection",
+                                "message": (
+                                    "CAD approved — automatic extensions & pipelines skipped by pre-flight override."
+                                    if _normalize_auto_pipeline(d.get("auto_pipeline")).get("skip_auto_pipelines")
+                                    else "CAD approved — downstream extensions and steps triggered."
+                                ),
+                                "cad_job_id": job_id or ap_st.get("cad_job_id"),
+                                "updated_at": datetime.now().isoformat(timespec="seconds"),
+                            }
+                            _save_session(session_id, d)
+                            await hub.broadcast(session_id, {"type": "autopilot_update", "autopilot_state": d["autopilot_state"]})
+                results.append({
+                    "kind": kind,
+                    "ok": True,
+                    "skipped": bool(_normalize_auto_pipeline(fresh_sdata.get("auto_pipeline")).get("skip_auto_pipelines")),
+                    "triggered_pipelines": len(triggered),
+                    "printer_dispatch_status": dispatch_res.get("status") if isinstance(dispatch_res, dict) else None,
+                })
+            elif kind == "extension_run":
+                ext_id = str(action.get("extension_id") or "")
+                ext_res = await extensions.dispatch_extension_run(ext_id, dict(action.get("payload") or {}))
+                results.append({"kind": kind, "ok": bool(ext_res.get("ok", True)), "job_id": ext_res.get("job_id")})
+            elif kind == "pipeline_run":
+                pl_id = str(action.get("pipeline_id") or "")
+                run_res = await pipelines.execute_pipeline_by_id(
+                    pl_id,
+                    session_id=session_id,
+                    fields_by_step=action.get("fields_by_step"),
+                    wait=False,
+                    trigger_event=action.get("trigger_event"),
+                )
+                results.append({"kind": kind, "ok": True, "run_id": run_res.get("run_id")})
+            elif kind == "printer_dispatch":
+                from backend import cad_agent, printer_bridge
+
+                sdir = _session_dir(session_id)
+                data = _load_session(session_id)
+                if action.get("auto_triggered"):
+                    job_id = str(action.get("job_id") or "")
+                    job = cad_agent._get_or_load_job(job_id) if job_id else None
+                    if job is None:
+                        cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else {}
+                        job = {
+                            "id": str(cad_ref.get("job_id") or ""),
+                            "status": "completed" if cad_ref.get("promoted") else "failed",
+                            "promoted": bool(cad_ref.get("promoted")),
+                            "review_passed": bool(cad_ref.get("review_passed", True)),
+                            "verified_export": bool(cad_ref.get("promoted")),
+                        }
+                    res = await printer_bridge.maybe_auto_dispatch_to_printer(
+                        scan_id=session_id,
+                        job=job,
+                        sdir=sdir,
+                        out_dir=sdir / "output",
+                    )
+                else:
+                    ver = str(action.get("version") or "best")
+                    if ver != "scan" and is_checkpoint_blocking(data, "cad_approval"):
+                        await _pause_at_checkpoint(
+                            session_id,
+                            "cad_approval",
+                            reason=CHECKPOINT_SPEC_BY_ID["cad_approval"]["default_block_reason"],
+                            pending_action=dict(action),
+                            notify=False,
+                        )
+                        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "cad_approval"))
+                    if is_checkpoint_blocking(data, "print_approval"):
+                        await _pause_at_checkpoint(
+                            session_id,
+                            "print_approval",
+                            reason=CHECKPOINT_SPEC_BY_ID["print_approval"]["default_block_reason"],
+                            pending_action=dict(action),
+                            notify=False,
+                        )
+                        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "print_approval"))
+                    cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
+                    latest_job = cad_agent._JOBS.get(str(cad_ref["job_id"])) if (cad_ref and cad_ref.get("job_id")) else None
+                    res = await printer_bridge.dispatch_session_to_printer(
+                        session_id,
+                        sdir,
+                        data,
+                        conn_id=action.get("conn_id"),
+                        job=latest_job,
+                        start_print=bool(action.get("start_print", False)),
+                        auto_triggered=False,
+                        confirm_bed_clear=bool(action.get("confirm_bed_clear", False)),
+                        version=ver,
+                        filament_slot=action.get("filament_slot"),
+                    )
+                if isinstance(res, dict):
+                    await hub.broadcast(session_id, {"type": "printer_dispatch_updated", "dispatch": res})
+                results.append({"kind": kind, "ok": bool((res or {}).get("ok", False)), "status": (res or {}).get("status")})
+            else:
+                results.append({"kind": kind, "ok": False, "error": f"Unknown pending action kind '{kind}'"})
+        except CheckpointRequiredError as exc:
+            results.append({"kind": kind, "ok": False, "checkpoint_required": True, "checkpoint": exc.payload.get("checkpoint"), "error": str(exc)})
+        except HTTPException as exc:
+            results.append({"kind": kind, "ok": False, "error": str(exc.detail)})
+        except Exception as exc:
+            results.append({"kind": kind, "ok": False, "error": str(exc)})
+    return results
+
+
+@app.get("/api/sessions/{session_id}/checkpoints")
+async def get_session_checkpoints(session_id: str) -> Dict[str, Any]:
+    data = _load_session(session_id)
+    auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
+    return {
+        "session_id": session_id,
+        "checkpoints": auto_pl["checkpoints"],
+        "workflow_checkpoints": data.get("workflow_checkpoints") or {},
+        "checkpoint_summary": evaluate_checkpoint_states(data),
+    }
+
+
+@app.post("/api/sessions/{session_id}/checkpoints/{gate}/approve")
+async def approve_session_checkpoint(
+    session_id: str,
+    gate: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    if gate not in CHECKPOINT_SPEC_BY_ID:
+        raise HTTPException(status_code=400, detail=f"Unknown checkpoint gate '{gate}'")
+    body = payload if isinstance(payload, dict) else {}
+    note = str(body.get("note") or "")
+    should_resume = body.get("resume", True) is not False
+
+    already_approved = False
+    pending_actions: List[Dict[str, Any]] = []
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        cur_eval = evaluate_checkpoint_states(data)[gate]
+        if cur_eval["green"] and cur_eval["status"] == "approved" and cur_eval["pending_action_count"] == 0:
+            already_approved = True
+            summary = evaluate_checkpoint_states(data)
+            wf_state = dict(data.get("workflow_checkpoints") or {})
+            out_ap_state = data.get("autopilot_state")
+        else:
+            _, pending_actions = mark_checkpoint_approved(data, gate, note=note)
+            ap_st = data.get("autopilot_state")
+            if (
+                isinstance(ap_st, dict)
+                and ap_st.get("stage") == "awaiting_checkpoint"
+                and ap_st.get("checkpoint") == gate
+            ):
+                data["autopilot_state"] = {
+                    "stage": "resuming_checkpoint" if pending_actions else "ready_for_inspection",
+                    "checkpoint": gate,
+                    "message": f"{CHECKPOINT_SPEC_BY_ID[gate]['short_label']} approved — continuing…",
+                    "updated_at": datetime.now().isoformat(timespec="seconds"),
+                }
+            _save_session(session_id, data)
+            summary = evaluate_checkpoint_states(data)
+            wf_state = dict(data.get("workflow_checkpoints") or {})
+            out_ap_state = data.get("autopilot_state")
+
+    if already_approved:
+        return {
+            "ok": True,
+            "checkpoint": gate,
+            "already_approved": True,
+            "checkpoint_summary": summary,
+            "resumed": [],
+        }
+
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "checkpoint_updated",
+            "session_id": session_id,
+            "checkpoint": gate,
+            "workflow_checkpoints": wf_state,
+            "checkpoint_summary": summary,
+            "autopilot_state": out_ap_state,
+        },
+    )
+    resumed: List[Dict[str, Any]] = []
+    if should_resume and pending_actions:
+        resumed = await _resume_checkpoint_actions(session_id, gate, pending_actions)
+    fresh = _load_session(session_id)
+    fresh_summary = evaluate_checkpoint_states(fresh)
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "checkpoint_updated",
+            "session_id": session_id,
+            "checkpoint": gate,
+            "workflow_checkpoints": fresh.get("workflow_checkpoints") or {},
+            "checkpoint_summary": fresh_summary,
+            "autopilot_state": fresh.get("autopilot_state"),
+        },
+    )
+    return {
+        "ok": True,
+        "checkpoint": gate,
+        "already_approved": False,
+        "checkpoint_summary": fresh_summary,
+        "resumed": resumed,
+    }
+
+
+@app.post("/api/sessions/{session_id}/checkpoints/{gate}/reset")
+async def reset_session_checkpoint(session_id: str, gate: str) -> Dict[str, Any]:
+    if gate not in CHECKPOINT_SPEC_BY_ID:
+        raise HTTPException(status_code=400, detail=f"Unknown checkpoint gate '{gate}'")
+    async with hub.session_lock(session_id):
+        data = _load_session(session_id)
+        reset_checkpoint(data, gate)
+        _save_session(session_id, data)
+        summary = evaluate_checkpoint_states(data)
+        wf_state = dict(data.get("workflow_checkpoints") or {})
+        out_ap_state = data.get("autopilot_state")
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "checkpoint_updated",
+            "session_id": session_id,
+            "checkpoint": gate,
+            "workflow_checkpoints": wf_state,
+            "checkpoint_summary": summary,
+            "autopilot_state": out_ap_state,
+        },
+    )
+    return {"ok": True, "checkpoint": gate, "checkpoint_summary": summary}
+
+
+async def _dispatch_autopilot(
+    session_id: str,
+    *,
+    nbv_summary: Optional[Dict[str, Any]] = None,
+    exclude_pipeline_ids: Optional[Set[str]] = None,
+) -> Dict:
+    """Zero-Touch Autopilot: Clean Mesh -> Mesh Checkpoint -> AI Mesh->CAD -> Extension Handoff -> Ping."""
     sdir = _session_dir(session_id)
     data = _load_session(session_id)
     auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
@@ -15029,6 +15608,49 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
             cad_report = {"error": str(exc)}
 
     data = _load_session(session_id)
+    prefer_cleaned = bool(cad_report and not cad_report.get("error"))
+    if is_checkpoint_blocking(data, "mesh_approval"):
+        reason = "3D mesh is ready. Review and approve the mesh before AI Mesh → CAD or extensions run."
+        await _pause_at_checkpoint(
+            session_id,
+            "mesh_approval",
+            reason=reason,
+            pending_action={
+                "kind": "autopilot_post_mesh",
+                "prefer_cleaned": prefer_cleaned,
+                "nbv_summary": nbv_summary,
+                "exclude_pipeline_ids": sorted(exclude_pipeline_ids or ()),
+                "label": "Autopilot post-mesh (AI CAD / Extensions)",
+            },
+            set_autopilot_waiting=True,
+            notify=True,
+        )
+        return {
+            "dispatched_at": datetime.now().isoformat(timespec="seconds"),
+            "stage": "awaiting_checkpoint",
+            "checkpoint": "mesh_approval",
+            "message": reason,
+            "cad_cleanup_ok": prefer_cleaned,
+            "handoff": _compute_pipeline_handoff(session_id, data),
+            "extension": {"ok": False, "status": "waiting_approval", "checkpoint": "mesh_approval"},
+        }
+
+    return await _dispatch_autopilot_post_mesh(
+        session_id,
+        prefer_cleaned=prefer_cleaned,
+        nbv_summary=nbv_summary,
+    )
+
+
+async def _dispatch_autopilot_post_mesh(
+    session_id: str,
+    *,
+    prefer_cleaned: bool = False,
+    nbv_summary: Optional[Dict[str, Any]] = None,
+) -> Dict:
+    """Post-mesh Autopilot steps: Optional AI Mesh->CAD -> Optional Extension Handoff -> Ping."""
+    data = _load_session(session_id)
+    auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
     handoff = _compute_pipeline_handoff(session_id, data)
 
     # 2. Optional automatic AI Mesh -> CAD handoff
@@ -15057,7 +15679,7 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
                 "include_scan_photos": auto_pl["cad_include_scan_photos"],
                 "scan_photo_count": auto_pl["cad_scan_photo_count"],
                 "cad_context": dispatch_cad_context,
-                "prefer_cleaned": bool(cad_report and not cad_report.get("error")),
+                "prefer_cleaned": bool(prefer_cleaned),
             }
             if auto_pl.get("cad_ai_provider"):
                 cad_payload["ai_provider"] = auto_pl["cad_ai_provider"]
@@ -15082,7 +15704,15 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
     ext_id = auto_pl.get("extension_id") or ""
     pipe_run: Optional[Dict[str, Any]] = None
     ext_result: Dict[str, Any]
-    if pipeline_id and not auto_pl.get("dry_run"):
+    if auto_pl.get("skip_auto_pipelines"):
+        ext_result = {
+            "ok": True,
+            "skipped": True,
+            "skip_auto_pipelines": True,
+            "status": "skipped_by_preflight",
+            "message": "Automatic extensions & pipelines skipped by pre-flight override.",
+        }
+    elif pipeline_id and not auto_pl.get("dry_run"):
         try:
             pipe_run = await pipelines.execute_pipeline_by_id(
                 pipeline_id,
@@ -15153,7 +15783,7 @@ async def _dispatch_autopilot(session_id: str, *, nbv_summary: Optional[Dict[str
         "dispatched_at": datetime.now().isoformat(timespec="seconds"),
         "stage": final_stage,
         "message": final_msg,
-        "cad_cleanup_ok": bool(cad_report and not cad_report.get("error")),
+        "cad_cleanup_ok": bool(prefer_cleaned),
         "handoff": handoff,
         "extension": ext_result,
     }

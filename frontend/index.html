@@ -3078,6 +3078,91 @@
     .s1-quality-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; flex-wrap: wrap; }
     .s1-inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: #cbd5e1; cursor: pointer; }
     .s1-inline-check input { width: auto; }
+
+    /* ---- Workflow Checkpoints & Accessible Info Tooltips ---- */
+    .s1-checkpoints-box {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 10px 12px; border-radius: 11px;
+      background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+    }
+    .s1-checkpoints-head {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .s1-checkpoints-title {
+      font-size: 12px; font-weight: 800; color: var(--text); letter-spacing: 0.01em;
+    }
+    .s1-checkpoints-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 10px;
+    }
+    .checkpoint-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 9px; border-radius: 9px;
+      background: rgba(15, 23, 42, 0.52); border: 1px solid rgba(148, 163, 184, 0.22);
+      min-width: 0;
+    }
+    .checkpoint-item:hover { border-color: rgba(34, 211, 238, 0.45); }
+    .checkpoint-override-row {
+      grid-column: 1 / -1;
+      border-style: dashed;
+      border-color: rgba(245, 158, 11, 0.35);
+      background: rgba(15, 23, 42, 0.65);
+    }
+    .checkpoint-label {
+      display: flex; align-items: flex-start; gap: 8px; cursor: pointer; flex: 1; min-width: 0; margin: 0;
+    }
+    .checkpoint-label input[type="checkbox"] {
+      width: auto; margin-top: 2px; flex: 0 0 auto;
+    }
+    .checkpoint-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+    .checkpoint-title { font-size: 12px; font-weight: 600; color: var(--text); line-height: 1.25; }
+    .checkpoint-step { font-size: 10.5px; color: var(--muted); line-height: 1.2; }
+    .checkpoint-meta { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+    .checkpoint-gate-pill { font-size: 10px; padding: 2px 6px; white-space: nowrap; }
+    button.checkpoint-gate-pill { cursor: pointer; border: 1px solid currentColor; background: transparent; }
+    .os-info-tip { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
+    .os-info-btn {
+      width: 18px; height: 18px; min-height: 18px; padding: 0; border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.55); background: rgba(30, 41, 59, 0.9);
+      color: #bae6fd; font-size: 11px; font-weight: 800; font-style: italic; font-family: Georgia, serif;
+      line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .os-info-btn:hover, .os-info-btn:focus-visible {
+      border-color: var(--cyan); color: #ecfeff; background: rgba(14, 116, 144, 0.45); outline: none;
+    }
+    .os-tooltip-bubble {
+      position: absolute; right: 0; bottom: calc(100% + 7px); z-index: 60;
+      width: min(260px, 72vw); padding: 8px 10px; border-radius: 9px;
+      background: #0f172a; border: 1px solid rgba(34, 211, 238, 0.55);
+      color: #e2e8f0; font-size: 11.5px; font-weight: 500; line-height: 1.4; text-align: left;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+      pointer-events: none; opacity: 0; visibility: hidden; transform: translateY(3px);
+      transition: opacity 130ms ease, transform 130ms ease;
+    }
+    .os-info-tip:hover .os-tooltip-bubble,
+    .os-info-tip:focus-within .os-tooltip-bubble,
+    .os-info-tip.is-open .os-tooltip-bubble {
+      opacity: 1; visibility: visible; transform: translateY(0); pointer-events: auto;
+    }
+    .checkpoint-banner.is-waiting {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .checkpoint-banner-left { display: flex; align-items: flex-start; gap: 11px; flex: 1; min-width: 240px; }
+    .checkpoint-banner-icon { font-size: 20px; line-height: 1.1; }
+    .checkpoint-banner-copy { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+    .checkpoint-banner-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .checkpoint-banner-title { font-weight: 900; font-size: 12.5px; letter-spacing: 0.03em; color: #fff; }
+    .checkpoint-banner-msg { font-size: 12.5px; color: #fef3c7; }
+    .checkpoint-pills-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 2px; }
+    .checkpoint-banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .checkpoint-banner.is-compact {
+      display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap;
+      padding: 6px 14px; background: rgba(15, 23, 42, 0.72); border-color: rgba(148, 163, 184, 0.25);
+    }
+    .checkpoint-strip-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .checkpoint-strip-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .pf-checkpoints-section { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .pf-checkpoints-section .s1-checkpoints-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
     .s1-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .s1-printer-link { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .s1-ap-head, .s1-ap-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -3318,6 +3403,7 @@
       .studio-topbar { gap: 6px; padding: 0 10px; }
     }
     @media (max-width: 760px) {
+      .s1-checkpoints-grid, .pf-checkpoints-section .s1-checkpoints-grid { grid-template-columns: minmax(0, 1fr); }
       .studio-top-lbl, .studio-top-project-name { display: none; }
       .studio-topbar { justify-content: space-between; }
       .studio-top-btn { padding: 0 8px; }
@@ -3527,6 +3613,9 @@
     </div>
   </div>
 
+  <!-- Live Workflow Checkpoints Approval Banner / Gate Strip (visible across all 4 stages) -->
+  <div id="workflowCheckpointBanner" class="ai-rig-banner checkpoint-banner" data-testid="workflow-checkpoint-banner" role="region" aria-label="Workflow Checkpoints" hidden></div>
+
   <!-- =================================================================== -->
   <!-- UNIFIED STUDIO WORKSPACE SHELL + PERSISTENT 3D STAGE + AGENT CHAT   -->
   <!-- =================================================================== -->
@@ -3699,6 +3788,13 @@
             <div class="field">
               <label for="s1AgentNotes"><span>Notes for the AI Agent</span><span class="s1-hint">Sent with every AI run and shown in Agent Chat</span></label>
               <textarea id="s1AgentNotes" data-testid="s1-agent-notes" rows="2" maxlength="4000" placeholder="e.g. The two M5 holes must stay 40 mm apart. Reinforce the broken tab. Ignore the logo." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+            </div>
+            <div id="s1CheckpointsSection" class="s1-checkpoints-box" data-testid="s1-checkpoints-section">
+              <div class="s1-checkpoints-head">
+                <span class="s1-checkpoints-title">Workflow Checkpoints</span>
+                <span class="s1-hint">Gates that must be green before OrbitScan continues</span>
+              </div>
+              <div id="s1CheckpointsGrid" class="s1-checkpoints-grid" data-testid="s1-checkpoints-grid"></div>
             </div>
             <div class="s1-actions">
               <div class="row-auto" style="gap:6px;">

@@ -1208,6 +1208,33 @@ async def start_cad_agent_job_internal(
 
     scan_id = _safe_scan_id(str(payload.get("scan_id") or ""))
     sdir, mesh_path, session_data = _resolve_scan_mesh(scan_id, prefer_cleaned=prefer_cleaned)
+    from backend.checkpoints import (
+        CHECKPOINT_SPEC_BY_ID,
+        CheckpointRequiredError,
+        build_checkpoint_blocked_payload,
+        is_checkpoint_blocking,
+    )
+
+    if is_checkpoint_blocking(session_data, "mesh_approval"):
+        from backend import server as _server
+
+        reason = CHECKPOINT_SPEC_BY_ID["mesh_approval"]["default_block_reason"]
+        await _server._pause_at_checkpoint(
+            scan_id,
+            "mesh_approval",
+            reason=reason,
+            pending_action={
+                "kind": "cad_run",
+                "payload": dict(payload),
+                "triggered_by_autopilot": triggered_by_autopilot,
+                "label": "AI Mesh → CAD",
+            },
+            set_autopilot_waiting=triggered_by_autopilot,
+            notify=triggered_by_autopilot,
+        )
+        raise CheckpointRequiredError(
+            build_checkpoint_blocked_payload(session_data, "mesh_approval", reason=reason)
+        )
     cur = _load_raw_config()
 
     ai_provider = str(payload.get("ai_provider") or cur["ai_provider"]).strip().lower()
