@@ -56,6 +56,14 @@ EXPECTED_PHOTO_2_TOOLS = (
     "fetch_scan_photo",
 )
 
+EXPECTED_PRESCAN_SETUP_5_TOOLS = (
+    "prescan_setup_status",
+    "probe_prescan_view",
+    "run_prescan_optics_analysis",
+    "request_part_removal_calibration",
+    "apply_prescan_optics",
+)
+
 
 class _FakeHTTPResponse:
     def __init__(self, body: Dict[str, Any]) -> None:
@@ -78,36 +86,37 @@ def _make_dummy_stl(path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# 1. TOOL_FUNCTIONS / MCP_TOOLS_SPEC Parity (17 tools)
+# 1. TOOL_FUNCTIONS / MCP_TOOLS_SPEC Parity (28 tools)
 # ---------------------------------------------------------------------------
 
 
-def test_tool_functions_and_mcp_spec_exact_parity_23_tools() -> None:
+def test_tool_functions_and_mcp_spec_exact_parity_28_tools() -> None:
     expected_all = (
         list(EXPECTED_EXISTING_12_TOOLS)
         + list(EXPECTED_ACTIVE_VISION_6_TOOLS)
         + list(EXPECTED_IW4_3_TOOLS)
         + list(EXPECTED_PHOTO_2_TOOLS)
+        + list(EXPECTED_PRESCAN_SETUP_5_TOOLS)
     )
     fn_names = list(mcp_mesh_tools.TOOL_FUNCTIONS.keys())
     spec_names = [item["name"] for item in mcp_mesh_tools.MCP_TOOLS_SPEC]
 
-    assert len(fn_names) == 23
-    assert len(spec_names) == 23
+    assert len(fn_names) == 28
+    assert len(spec_names) == 28
     assert fn_names == expected_all
     assert spec_names == expected_all
 
-    # None of the 6 Active Vision tools may accept URLs or tokens as MCP arguments
+    # None of the Active Vision or Pre-Scan Setup tools may accept URLs or tokens as MCP arguments
     spec_by_name = {item["name"]: item for item in mcp_mesh_tools.MCP_TOOLS_SPEC}
     forbidden_arg_names = {"url", "base_url", "studio_url", "token", "api_token", "headers"}
-    for name in EXPECTED_ACTIVE_VISION_6_TOOLS:
+    for name in (*EXPECTED_ACTIVE_VISION_6_TOOLS, *EXPECTED_PRESCAN_SETUP_5_TOOLS):
         props = set((spec_by_name[name].get("inputSchema") or {}).get("properties", {}).keys())
         assert props.isdisjoint(forbidden_arg_names), f"{name} exposed forbidden arg(s): {props & forbidden_arg_names}"
 
     # Schema export stays valid for all 4 formats
     for fmt in ("mcp", "openai", "anthropic", "gemini"):
         exported = mcp_mesh_tools.export_tool_schemas(fmt)
-        assert len(exported) == 23
+        assert len(exported) == 28
 
 
 # ---------------------------------------------------------------------------

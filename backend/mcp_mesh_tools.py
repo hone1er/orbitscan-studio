@@ -3984,6 +3984,160 @@ def request_part_flip(
     )
 
 
+def _require_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return value
+
+
+def _require_prescan_zoom(value: Any, name: str = "zoom_factor") -> float:
+    return round(_require_finite_float(value, name, min_val=0.5, max_val=8.0), 2)
+
+
+def prescan_setup_status(session_id: str) -> Dict[str, Any]:
+    """Query AI-Assisted Pre-Scan Setup status, camera capabilities, probes, and calibration lock."""
+    sid = _validate_active_vision_session_id(session_id)
+    return _active_vision_http_request("GET", f"/api/sessions/{sid}/prescan-setup/status")
+
+
+def probe_prescan_view(
+    session_id: str,
+    turntable_deg: Optional[float] = None,
+    arm_deg: Optional[float] = None,
+    zoom_factor: Optional[float] = None,
+    focus_mode: Optional[str] = None,
+    focus_position: Optional[float] = None,
+    torch: Optional[bool] = None,
+    ev_bias: Optional[float] = None,
+    keep_optics: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Capture a pre-scan probe view with fine continuous zoom control (0.50..8.00, 0.01 precision)."""
+    sid = _validate_active_vision_session_id(session_id)
+    payload: Dict[str, Any] = {}
+    if turntable_deg is not None:
+        payload["turntable_deg"] = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0)
+    if arm_deg is not None:
+        payload["arm_deg"] = _require_finite_float(arm_deg, "arm_deg", min_val=15.0, max_val=65.0)
+    if zoom_factor is not None:
+        payload["zoom_factor"] = _require_prescan_zoom(zoom_factor, "zoom_factor")
+    if focus_mode is not None:
+        clean_focus = _clean_flip_str(focus_mode, "focus_mode", max_len=32, required=True)
+        payload["focus_mode"] = clean_focus
+    if focus_position is not None:
+        payload["focus_position"] = _require_finite_float(focus_position, "focus_position", min_val=0.0, max_val=1.0)
+    if torch is not None:
+        payload["torch"] = _require_bool(torch, "torch")
+    if ev_bias is not None:
+        payload["ev_bias"] = _require_finite_float(ev_bias, "ev_bias", min_val=-2.0, max_val=2.0)
+    if keep_optics is not None:
+        payload["keep_optics"] = _require_bool(keep_optics, "keep_optics")
+
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/prescan-setup/probe",
+        payload=payload,
+    )
+
+
+def run_prescan_optics_analysis(
+    session_id: str,
+    probe_ids: Optional[List[str]] = None,
+    camera_capabilities: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Run deterministic pre-scan framing, zoom, focus, torch, and calibration analysis over probe views."""
+    sid = _validate_active_vision_session_id(session_id)
+    payload: Dict[str, Any] = {}
+    if probe_ids is not None:
+        if not isinstance(probe_ids, list) or len(probe_ids) > 64:
+            raise ValueError("probe_ids must be a list of at most 64 strings")
+        clean_ids: List[str] = []
+        for idx, item in enumerate(probe_ids):
+            clean_ids.append(_clean_flip_str(item, f"probe_ids[{idx}]", max_len=128, required=True))
+        payload["probe_ids"] = clean_ids
+    if camera_capabilities is not None:
+        if not isinstance(camera_capabilities, dict):
+            raise ValueError("camera_capabilities must be a JSON object")
+        payload["camera_capabilities"] = camera_capabilities
+
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/prescan-setup/analyze",
+        payload=payload,
+    )
+
+
+def request_part_removal_calibration(
+    session_id: str,
+    reason: str,
+    allow_override: bool = True,
+) -> Dict[str, Any]:
+    """Request that the user remove the part for empty-platter calibration (user-overridable by default)."""
+    sid = _validate_active_vision_session_id(session_id)
+    clean_reason = _clean_flip_str(reason, "reason", max_len=500, required=True)
+    payload: Dict[str, Any] = {
+        "reason": clean_reason,
+        "allow_override": _require_bool(allow_override, "allow_override"),
+    }
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/prescan-setup/request-calibration",
+        payload=payload,
+    )
+
+
+def apply_prescan_optics(
+    session_id: str,
+    zoom_factor: float,
+    focus_mode: str = "auto",
+    focus_position: Optional[float] = None,
+    focus_bracket_count: int = 1,
+    focus_bracket_positions: Optional[List[float]] = None,
+    torch: bool = False,
+    auto_torch: bool = False,
+    ev_bias: float = 0.0,
+    capture_profile: Optional[str] = None,
+    calibration_overridden: bool = False,
+    notes: str = "",
+    start_queued_scan: bool = False,
+) -> Dict[str, Any]:
+    """Apply continuous fine zoom (0.50..8.00, 0.01 precision), focus, torch, and EV optics to the session."""
+    sid = _validate_active_vision_session_id(session_id)
+    clean_focus = _clean_flip_str(focus_mode, "focus_mode", max_len=32, required=True)
+    fb_count = _require_int_in_range(focus_bracket_count, "focus_bracket_count", min_val=1, max_val=5)
+    clean_notes = _clean_flip_str(notes, "notes", max_len=500, required=False)
+
+    payload: Dict[str, Any] = {
+        "zoom_factor": _require_prescan_zoom(zoom_factor, "zoom_factor"),
+        "focus_mode": clean_focus,
+        "focus_bracket_count": fb_count,
+        "torch": _require_bool(torch, "torch"),
+        "auto_torch": _require_bool(auto_torch, "auto_torch"),
+        "ev_bias": _require_finite_float(ev_bias, "ev_bias", min_val=-2.0, max_val=2.0),
+        "calibration_overridden": _require_bool(calibration_overridden, "calibration_overridden"),
+        "notes": clean_notes,
+        "start_queued_scan": _require_bool(start_queued_scan, "start_queued_scan"),
+    }
+    if focus_position is not None:
+        payload["focus_position"] = _require_finite_float(focus_position, "focus_position", min_val=0.0, max_val=1.0)
+    if focus_bracket_positions is not None:
+        if not isinstance(focus_bracket_positions, list) or len(focus_bracket_positions) > 5:
+            raise ValueError("focus_bracket_positions must be a list of up to 5 focus positions in [0.0, 1.0]")
+        if fb_count > 1 and len(focus_bracket_positions) < 2:
+            raise ValueError("focus_bracket_positions must contain 2 to 5 positions when focus_bracket_count > 1")
+        payload["focus_bracket_positions"] = [
+            round(_require_finite_float(pos, f"focus_bracket_positions[{idx}]", min_val=0.0, max_val=1.0), 4)
+            for idx, pos in enumerate(focus_bracket_positions)
+        ]
+    if capture_profile is not None:
+        payload["capture_profile"] = _clean_flip_str(capture_profile, "capture_profile", max_len=64, required=True)
+
+    return _active_vision_http_request(
+        "POST",
+        f"/api/sessions/{sid}/prescan-setup/apply",
+        payload=payload,
+    )
+
+
 def overlay_cad_on_closeup(
     cad_mesh_path: str,
     photo_path: str,
@@ -4601,6 +4755,11 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "triangulate_photo_feature": triangulate_photo_feature,
     "list_scan_photos": list_scan_photos,
     "fetch_scan_photo": fetch_scan_photo,
+    "prescan_setup_status": prescan_setup_status,
+    "probe_prescan_view": probe_prescan_view,
+    "run_prescan_optics_analysis": run_prescan_optics_analysis,
+    "request_part_removal_calibration": request_part_removal_calibration,
+    "apply_prescan_optics": apply_prescan_optics,
 }
 
 MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
@@ -5047,6 +5206,121 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
             "required": ["session_id"],
         },
     },
+    {
+        "name": "prescan_setup_status",
+        "description": "Query AI-Assisted Pre-Scan Setup status, phone camera capabilities, captured probes, calibration lock, and active setup plan for a scan session via loopback OrbitScan Studio.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "probe_prescan_view",
+        "description": (
+            "Capture a pre-scan probe view at a chosen turntable/arm pose and optics setting to inspect framing, "
+            "sharpness, exposure/glare, and ArUco visibility. Supports fine continuous zoom control at 0.01 "
+            "precision across 0.50..8.00 (e.g. 1.35, 1.75, 2.40 — NOT restricted to coarse 0.5/1/2/4 stops)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "turntable_deg": {"type": "number", "minimum": -720.0, "maximum": 720.0, "description": "Optional turntable angle in degrees."},
+                "arm_deg": {"type": "number", "minimum": 15.0, "maximum": 65.0, "description": "Optional elevation arm angle in degrees (15..65)."},
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 8.0,
+                    "description": "Fine continuous optical/digital zoom factor in [0.50, 8.00] at 0.01 precision (e.g. 1.35, 1.75, 2.40 — never snapped to 0.5/1/2/4 stops).",
+                },
+                "focus_mode": {"type": "string", "description": "Optional focus mode (e.g. 'auto' or 'manual')."},
+                "focus_position": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Optional normalized lens focus position (0.0..1.0)."},
+                "torch": {"type": "boolean", "description": "Optional camera torch on/off override."},
+                "ev_bias": {"type": "number", "minimum": -2.0, "maximum": 2.0, "description": "Optional exposure bias in EV (-2.0..2.0)."},
+                "keep_optics": {"type": "boolean", "description": "If true, retain probe optics on the camera instead of resetting after the shot."},
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "run_prescan_optics_analysis",
+        "description": "Run deterministic pre-scan CV/optics analysis over captured probe views to compute the optimal continuous zoom, focus/bracketing, torch/EV, and empty-platter calibration requirement.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "probe_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 64,
+                    "description": "Optional subset of probe IDs to analyze (omit to analyze all session probes).",
+                },
+                "camera_capabilities": {
+                    "type": "object",
+                    "description": "Optional normalized phone camera capabilities dict (available_zooms, min_zoom, max_zoom, supports_manual_focus, supports_torch, focal_lengths_mm).",
+                },
+            },
+            "required": ["session_id"],
+        },
+    },
+    {
+        "name": "request_part_removal_calibration",
+        "description": "Ask the user to temporarily remove the part from the platter so OrbitScan can lock an empty-platter metric calibration before a zoomed-in scan (user-overridable when allow_override=true).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "reason": {"type": "string", "description": "Why empty-platter calibration is recommended (max 500 chars)."},
+                "allow_override": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Allow the user to skip/override calibration and proceed anyway.",
+                },
+            },
+            "required": ["session_id", "reason"],
+        },
+    },
+    {
+        "name": "apply_prescan_optics",
+        "description": (
+            "Apply the finalized pre-scan optics plan (zoom, focus mode/position/bracketing, torch, EV bias, "
+            "capture profile) to the scan session and optionally start a queued Auto-Scan. Supports fine "
+            "continuous zoom control at 0.01 precision across 0.50..8.00 (e.g. 1.35, 1.75, 2.40 — NOT restricted "
+            "to coarse 0.5/1/2/4 stops)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "OrbitScan scan session ID."},
+                "zoom_factor": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 8.0,
+                    "description": "Fine continuous zoom factor in [0.50, 8.00] at 0.01 precision (e.g. 1.35, 1.75, 2.40 — never snapped to 0.5/1/2/4 stops).",
+                },
+                "focus_mode": {"type": "string", "default": "auto", "description": "Focus mode ('auto' or 'manual')."},
+                "focus_position": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Optional manual lens focus position (0.0..1.0)."},
+                "focus_bracket_count": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1, "description": "Number of focus bracket planes (1..5)."},
+                "focus_bracket_positions": {
+                    "type": "array",
+                    "items": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                    "maxItems": 5,
+                    "description": "Optional normalized focus bracket positions in [0.0, 1.0].",
+                },
+                "torch": {"type": "boolean", "default": False, "description": "Enable continuous camera torch fill."},
+                "auto_torch": {"type": "boolean", "default": False, "description": "Enable elevation-gated automatic torch."},
+                "ev_bias": {"type": "number", "minimum": -2.0, "maximum": 2.0, "default": 0.0, "description": "Exposure bias in EV (-2.0..2.0)."},
+                "capture_profile": {"type": "string", "description": "Optional capture profile ('standard_rear_1x' or 'close_2x_telephoto')."},
+                "calibration_overridden": {"type": "boolean", "default": False, "description": "True if user explicitly overrode empty-platter calibration."},
+                "notes": {"type": "string", "default": "", "description": "Optional human-readable setup summary notes (max 500 chars)."},
+                "start_queued_scan": {"type": "boolean", "default": False, "description": "If true, immediately start the queued Auto-Scan after applying optics."},
+            },
+            "required": ["session_id", "zoom_factor"],
+        },
+    },
 ]
 
 
@@ -5194,6 +5468,20 @@ def _mcp_trace_summarize_args(tool_name: str, args: Dict[str, Any], sdir: Option
     elif tool_name == "request_part_flip":
         if args.get("reason"):
             parts.append(_mcp_trace_redact_text(str(args["reason"]), sdir=sdir, max_len=70))
+    elif tool_name in ("probe_prescan_view", "apply_prescan_optics"):
+        if args.get("arm_deg") is not None:
+            parts.append(f"arm {args['arm_deg']}°")
+        if args.get("turntable_deg") is not None:
+            parts.append(f"pan {args['turntable_deg']}°")
+        if args.get("zoom_factor") is not None:
+            parts.append(f"{args['zoom_factor']}×")
+        if args.get("focus_mode"):
+            parts.append(f"focus={args['focus_mode']}")
+        if args.get("torch"):
+            parts.append("torch")
+    elif tool_name == "request_part_removal_calibration":
+        if args.get("reason"):
+            parts.append(_mcp_trace_redact_text(str(args["reason"]), sdir=sdir, max_len=70))
     else:
         for k in ("mesh_path", "cad_mesh_path", "axis", "source", "scan_pass", "verdict", "max_views", "job_id"):
             if args.get(k) is not None and args.get(k) != "":
@@ -5249,6 +5537,14 @@ def _mcp_trace_summarize_result(tool_name: str, result: Any, *, ok: bool, error:
         return f"Captured {zf}× closeup" if zf else "Captured closeup"
     if tool_name == "request_part_flip":
         return "Flip requested · user notified"
+    if tool_name == "probe_prescan_view":
+        zf = result.get("zoom_factor")
+        return f"Probed {zf}× view" if zf is not None else "Probed view"
+    if tool_name == "apply_prescan_optics":
+        zf = result.get("zoom_factor")
+        return f"Applied {zf}× optics" if zf is not None else "Applied pre-scan optics"
+    if tool_name == "request_part_removal_calibration":
+        return "Calibration requested"
     if result.get("ok") is True and result.get("message"):
         return _mcp_trace_redact_text(str(result["message"]), sdir=sdir, max_len=140)
     if result.get("grade"):
