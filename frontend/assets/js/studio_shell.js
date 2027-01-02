@@ -517,6 +517,31 @@ export function createStudioShell({
 
   const DEFAULT_PIP_ZOOM_STOPS = [1, 1.5, 2, 4];
 
+  function formatLiveZoom(rawZoom) {
+    const n = Number(rawZoom);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    const rounded = Math.round(n * 100) / 100;
+    const hundredths = Math.round(rounded * 100) % 10;
+    return `${hundredths !== 0 ? rounded.toFixed(2) : rounded.toFixed(1)}×`;
+  }
+
+  function resolveLiveZoomValue(phone) {
+    const phoneZoom = phone && phone.zoom_factor != null && Number.isFinite(Number(phone.zoom_factor))
+      ? Number(phone.zoom_factor)
+      : null;
+    const fallbackZoom = lastState.remoteZoomFactor != null && Number.isFinite(Number(lastState.remoteZoomFactor))
+      ? Number(lastState.remoteZoomFactor)
+      : null;
+    return phoneZoom !== null ? phoneZoom : (fallbackZoom !== null ? fallbackZoom : (phone ? null : 1));
+  }
+
+  function isAiZoomActive() {
+    const src = String(lastState.remoteZoomSource || "");
+    if (src.startsWith("ai_")) return true;
+    const psSt = String(lastState.session?.prescan_setup?.status || "").toLowerCase();
+    return ["probing", "calibrating", "awaiting_agent"].includes(psSt);
+  }
+
   function handlePipZoomClick(zoom) {
     if (!Number.isFinite(zoom)) return;
     if (callbacks.sendRemoteZoom?.(zoom) === false) return;
@@ -524,13 +549,17 @@ export function createStudioShell({
     const buttons = group
       ? (typeof group.querySelectorAll === "function"
         ? Array.from(group.querySelectorAll("button[data-zoom]"))
-        : Array.from(group.children || []))
+        : Array.from(group.children || []).filter((el) => el.tagName === "BUTTON"))
       : Array.from(doc?.querySelectorAll?.("#pipZoomGroup button[data-zoom]") || []);
     buttons.forEach((b) => {
       const on = Math.abs(Number(b.dataset?.zoom) - zoom) < 0.01;
       b.setAttribute("aria-pressed", String(on));
       b.classList?.toggle?.("active", on);
     });
+    const customPill = group
+      ? Array.from(group.children || []).find((el) => el.getAttribute?.("data-testid") === "pip-zoom-live-readout")
+      : null;
+    if (customPill) customPill.remove?.();
   }
 
   function syncPipZoomGroup(phone) {
@@ -563,24 +592,39 @@ export function createStudioShell({
         }));
       }
     }
-    const phoneZoom = phone && phone.zoom_factor != null && Number.isFinite(Number(phone.zoom_factor))
-      ? Number(phone.zoom_factor)
-      : null;
-    const fallbackZoom = lastState.remoteZoomFactor != null && Number.isFinite(Number(lastState.remoteZoomFactor))
-      ? Number(lastState.remoteZoomFactor)
-      : null;
-    const activeZoom = phoneZoom !== null ? phoneZoom : (fallbackZoom !== null ? fallbackZoom : (phone ? null : 1));
-    const current = activeZoom !== null && stops.length
-      ? stops.reduce((best, z) => (Math.abs(z - activeZoom) < Math.abs(best - activeZoom) ? z : best))
+    const activeZoom = resolveLiveZoomValue(phone);
+    const matchedStop = activeZoom !== null && stops.length
+      ? stops.find((z) => Math.abs(z - activeZoom) <= 0.03) ?? null
       : null;
     const buttons = typeof group.querySelectorAll === "function"
       ? Array.from(group.querySelectorAll("button[data-zoom]"))
-      : Array.from(group.children || []);
+      : Array.from(group.children || []).filter((el) => el.tagName === "BUTTON");
     buttons.forEach((b) => {
-      const on = current !== null && Number(b.dataset?.zoom) === current;
+      const on = matchedStop !== null && Math.abs(Number(b.dataset?.zoom) - matchedStop) <= 0.03;
       b.setAttribute("aria-pressed", String(on));
       b.classList?.toggle?.("active", on);
     });
+    const existingPill = Array.from(group.children || []).find(
+      (el) => el.getAttribute?.("data-testid") === "pip-zoom-live-readout"
+    ) || null;
+    if (activeZoom !== null && matchedStop === null) {
+      const label = formatLiveZoom(activeZoom);
+      if (existingPill) {
+        existingPill.textContent = label;
+      } else if (typeof doc?.createElement === "function" && typeof group.appendChild === "function") {
+        const pill = doc.createElement("span");
+        pill.className = "pip-zoom-custom-pill";
+        pill.setAttribute("data-testid", "pip-zoom-live-readout");
+        pill.textContent = label;
+        group.appendChild(pill);
+      }
+    } else if (existingPill) {
+      if (typeof existingPill.remove === "function") {
+        existingPill.remove();
+      } else if (typeof group.removeChild === "function") {
+        group.removeChild(existingPill);
+      }
+    }
   }
 
   function syncPhonePipControls() {
@@ -588,17 +632,31 @@ export function createStudioShell({
     if (dot) dot.className = `studio-dot ${connectedPhone() ? "ok" : "off"}`;
     const metaEl = $("studioPhonePipMeta");
     const phone = connectedPhone();
+    const activeZoom = resolveLiveZoomValue(phone);
+    const zoomLabel = activeZoom !== null ? formatLiveZoom(activeZoom) : "";
     if (metaEl) {
       if (phone) {
         const parts = [];
         if (phone.transport) parts.push(String(phone.transport).toUpperCase());
         else parts.push("iPhone Live");
+        if (zoomLabel) parts.push(zoomLabel);
         if (phone.battery_pct != null && Number.isFinite(Number(phone.battery_pct))) {
           parts.push(`🔋 ${Math.round(Number(phone.battery_pct))}%`);
         }
         metaEl.textContent = parts.join(" · ");
       } else {
         metaEl.textContent = "Waiting for iPhone…";
+      }
+    }
+    const zoomBadge = $("studioPhonePipZoomBadge");
+    if (zoomBadge) {
+      if (activeZoom !== null && (phone || lastState.remoteZoomFactor != null)) {
+        const aiActive = isAiZoomActive();
+        zoomBadge.textContent = aiActive ? `AI ${zoomLabel}` : zoomLabel;
+        if (zoomBadge.dataset) zoomBadge.dataset.source = aiActive ? "ai" : "manual";
+        zoomBadge.hidden = false;
+      } else {
+        zoomBadge.hidden = true;
       }
     }
     const torchBtn = $("btnPipTorch");

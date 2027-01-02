@@ -605,3 +605,241 @@ def test_external_agent_writes_mcp_bundle_and_waits(
         assert client.get(f"/api/sessions/{sid}/prescan-setup/status").json()["status"] == "completed"
         assert len(launched) == 1
         assert launched[0]["payload"]["skip_prescan_setup"] is True
+
+
+def test_direct_vlm_streams_reasoning_and_injects_live_steering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans_dir, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
+    _write_agent_config(
+        scans_dir,
+        {
+            "ai_provider": "google_gemini",
+            "model": "gemini-4-neon",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+            "api_key": "fake-gem-steer",
+            "provider_credentials": {
+                "google_gemini": {
+                    "api_key": "fake-gem-steer",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                }
+            },
+        },
+    )
+    _install_auto_probe_upload_broadcast(monkeypatch, ws_events)
+
+    seen_steer = False
+    recorded: List[Dict[str, Any]] = []
+
+    def _handler(turn: int, _url: str, _headers: Dict[str, str], body: Dict[str, Any]) -> httpx.Response:
+        nonlocal seen_steer
+        if turn == 0:
+            # Queue a live operator message during round 1 before tool execution finishes
+            sess_files = list(scans_dir.glob("*/session.json"))
+            assert sess_files
+            sd = json.loads(sess_files[0].read_text(encoding="utf-8"))
+            ps = sd["prescan_setup"]
+            ps.setdefault("pending_user_messages", []).append(
+                {"id": "usr_steer_1", "text": "Keep torch OFF on the glossy cowl", "ts": 1.0, "delivered": False}
+            )
+            ps.setdefault("chat_events", []).append(
+                {
+                    "id": "usr_steer_1",
+                    "type": "user",
+                    "sender": "You",
+                    "text": "Keep torch OFF on the glossy cowl",
+                    "delivery_mode": "queued_next_round",
+                    "delivery_tag": "Queued for agent (next turn)",
+                }
+            )
+            sess_files[0].write_text(json.dumps(sd), encoding="utf-8")
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"text": "Checking initial framing at 1.0×."},
+                                    {"functionCall": {"name": "prescan_setup_status", "args": {}}},
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        last_parts = body["contents"][-1]["parts"]
+        if any("Keep torch OFF on the glossy cowl" in str(p.get("text") or "") for p in last_parts):
+            seen_steer = True
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": "Got it — keeping torch OFF and locking 0.50×."},
+                                {
+                                    "functionCall": {
+                                        "name": "apply_prescan_optics",
+                                        "args": {"zoom_factor": 0.5, "focus_mode": "auto", "torch": False, "auto_torch": False},
+                                    }
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        prescan_agent,
+        "build_hardened_async_client",
+        lambda timeout=None: _MockAsyncClient(_handler, recorded),
+    )
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Steer Part", "auto_pipeline": {"ai_prescan_setup": True}}).json()["id"]
+        assert client.post(f"/api/sessions/{sid}/auto-scan/start", json={"settle_ms": 0}).status_code == 200
+        _wait_prescan_done(sid)
+
+        assert seen_steer is True
+        st = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
+        evs = st["prescan_setup"]["chat_events"]
+        assert any("Checking initial framing" in str(e.get("text") or "") for e in evs if e.get("type") == "assistant")
+        assert any("keeping torch OFF" in str(e.get("text") or "") for e in evs if e.get("type") == "assistant")
+        usr_ev = next(e for e in evs if e.get("id") == "usr_steer_1")
+        assert usr_ev["delivery_tag"] == "Delivered to agent"
+
+
+def test_t3_code_streams_messages_and_extends_timeout_on_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans_dir, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "1")
+    monkeypatch.delenv("ORBITSCAN_PRESCAN_AGENT_TIMEOUT_S", raising=False)
+    _write_agent_config(scans_dir, {"ai_provider": "t3_code", "model": "antigravity:gemini-4-neon"})
+    _install_auto_probe_upload_broadcast(monkeypatch, ws_events)
+    monkeypatch.setattr("backend.cad_agent.providers._find_t3_bin", lambda: "/usr/local/bin/t3")
+
+    # Verify deadline extension math directly
+    soft, hard = prescan_agent._resolve_prescan_deadlines(100.0)
+    assert soft == 100.0 + prescan_agent.DEFAULT_PRESCAN_AGENT_TIMEOUT_S
+    assert hard == 100.0 + prescan_agent.MAX_PRESCAN_AGENT_TIMEOUT_S
+    monkeypatch.setenv("ORBITSCAN_PRESCAN_AGENT_TIMEOUT_S", "5")
+    s_short, h_short = prescan_agent._resolve_prescan_deadlines(100.0)
+    assert s_short == 105.0 and h_short == 105.0
+    monkeypatch.delenv("ORBITSCAN_PRESCAN_AGENT_TIMEOUT_S", raising=False)
+
+    show_calls = 0
+
+    class _FakeProc:
+        def __init__(self, rc: int, stdout: str, stderr: str = "") -> None:
+            self.returncode = rc
+            self.stdout = stdout
+            self.stderr = stderr
+
+    def _fake_run_cmd(cmd: List[str], **_kw: Any) -> _FakeProc:
+        nonlocal show_calls
+        if cmd[1:3] == ["thread", "start"]:
+            return _FakeProc(0, json.dumps({"threadId": "thr_stream_1", "link": "t3-thread://demo/thr_stream_1"}))
+        if cmd[1:3] == ["thread", "show"]:
+            show_calls += 1
+            msgs = [
+                {"role": "user", "text": "Initial prompt (ignored)"},
+                {"role": "assistant", "text": "Probing 0.65× first to check cowl margins."},
+                {"role": "user", "text": "Also watch the top nose tip."},
+            ]
+            return _FakeProc(
+                0,
+                json.dumps(
+                    {
+                        "thread": {"status": "running", "activeRunId": "run_1", "itemCount": show_calls + 2},
+                        "messages": msgs,
+                    }
+                ),
+            )
+        return _FakeProc(0, "{}")
+
+    monkeypatch.setattr(prescan_agent, "_run_cmd", _fake_run_cmd)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "T3 Stream", "auto_pipeline": {"ai_prescan_setup": True}}).json()["id"]
+        assert client.post(f"/api/sessions/{sid}/auto-scan/start", json={"settle_ms": 0}).status_code == 200
+        _wait_until(
+            lambda: any(
+                "Probing 0.65×" in str(e.get("text") or "")
+                for e in client.get(f"/api/sessions/{sid}/prescan-setup/status").json()["prescan_setup"]["chat_events"]
+            ),
+            timeout_s=8.0,
+        )
+        evs = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()["prescan_setup"]["chat_events"]
+        assert any(e.get("type") == "user" and "top nose tip" in str(e.get("text") or "") for e in evs)
+        assert not any("Initial prompt" in str(e.get("text") or "") for e in evs)
+        assert client.post(f"/api/sessions/{sid}/prescan-setup/apply", json={"zoom_factor": 0.5, "focus_mode": "auto"}).status_code == 200
+        _wait_prescan_done(sid)
+
+
+def test_claude_code_stream_json_emits_assistant_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scans_dir, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "1")
+    _write_agent_config(scans_dir, {"ai_provider": "claude_code", "model": "sonnet"})
+    _install_auto_probe_upload_broadcast(monkeypatch, ws_events)
+    monkeypatch.setattr("backend.cad_agent.providers._find_claude_bin", lambda: "/usr/local/bin/claude")
+
+    class _FakeStream:
+        def __init__(self, lines: List[bytes]) -> None:
+            self._lines = list(lines)
+
+        async def readline(self) -> bytes:
+            if not self._lines:
+                return b""
+            await asyncio.sleep(0)
+            return self._lines.pop(0)
+
+    class _FakeSubproc:
+        def __init__(self, sid_ref: str) -> None:
+            self._sid = sid_ref
+            self.returncode: Optional[int] = None
+            self.stdout = _FakeStream(
+                [
+                    (json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "Inspecting probe frame via Claude Code."}]}}) + "\n").encode("utf-8"),
+                    (json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu_r1", "name": "Read", "input": {"file_path": "/tmp/probe.jpg"}}]}} ) + "\n").encode("utf-8"),
+                    (json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu_p1", "name": "mcp__orbitscan-mesh__probe_prescan_view", "input": {"zoom_factor": 1.0}}]}}) + "\n").encode("utf-8"),
+                ]
+            )
+            self.stderr = _FakeStream([])
+
+        async def wait(self) -> int:
+            self.returncode = 0
+            return 0
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+    async def _fake_create_subproc(*_a: Any, **_kw: Any) -> _FakeSubproc:
+        return _FakeSubproc("x")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_create_subproc)
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Claude Stream", "auto_pipeline": {"ai_prescan_setup": True}}).json()["id"]
+        assert client.post(f"/api/sessions/{sid}/auto-scan/start", json={"settle_ms": 0}).status_code == 200
+        _wait_until(
+            lambda: any(
+                "Inspecting probe frame" in str(e.get("text") or "")
+                for e in client.get(f"/api/sessions/{sid}/prescan-setup/status").json()["prescan_setup"]["chat_events"]
+            ),
+            timeout_s=8.0,
+        )
+        evs = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()["prescan_setup"]["chat_events"]
+        assert any(e.get("type") == "tool_call" and e.get("tool") == "Read" for e in evs)
+        # Mutating pre-scan tool is skipped from CLI duplicate stream emission
+        assert not any(e.get("id") == "tu_p1" for e in evs)
+        assert client.post(f"/api/sessions/{sid}/prescan-setup/apply", json={"zoom_factor": 0.5, "focus_mode": "auto"}).status_code == 200
+        _wait_prescan_done(sid)

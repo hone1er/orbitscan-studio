@@ -22,13 +22,24 @@ import { markAsPlainNote } from "./pin_manager.js";
 const SCROLL_BOTTOM_THRESHOLD_PX = 56;
 const MAX_CHAT_EVENTS = 320;
 const READ_ONLY_BURST_RE = /^(?:list_|get_|read_|Read$|Glob$|Grep$)/;
-const NEVER_FOLD_TOOL_RE = /(?:capture_|execute_|request_part_flip|sc_run|sc_eval|sc_stl|render_|photo_reproject|photo_sheet|qa_|compare_|verify_|review_|submit_|claim_|slice_|detect_|raycast_|Bash$|bash$|shell$)/i;
+const NEVER_FOLD_TOOL_RE = /(?:capture_|probe_prescan_view|apply_prescan_optics|request_part_removal_calibration|run_prescan_optics_analysis|execute_|request_part_flip|sc_run|sc_eval|sc_stl|render_|photo_reproject|photo_sheet|qa_|compare_|verify_|review_|submit_|claim_|slice_|detect_|raycast_|Bash$|bash$|shell$)/i;
+const PRESCAN_ACTIVE_STATUSES = new Set(["probing", "calibrating", "awaiting_agent", "awaiting_part_removal"]);
+const PRESCAN_WAITING_STATUSES = new Set(["awaiting_part_removal", "awaiting_part_replace"]);
+
+function isCadJobActive(job) {
+  return Boolean(job?.id && ["queued", "running", "waiting_input"].includes(String(job.status || "").toLowerCase()));
+}
+
+function isPrescanSetupActive(ps) {
+  return Boolean(ps && PRESCAN_ACTIVE_STATUSES.has(String(ps.status || "").toLowerCase()));
+}
 
 /**
  * Decide where an outgoing composer message routes based on current workspace state.
  */
 export function resolveChatRoute({
   cadJob = null,
+  prescanSetup = null,
   pipelineRun = null,
   activeStage = 1,
   pinCount = 0,
@@ -54,6 +65,29 @@ export function resolveChatRoute({
       placeholder: "Add optional guidance for this paused step, or Approve / Reject…",
       runId: pipeRunId,
       tone: "waiting",
+    };
+  }
+  const psStatus = String(prescanSetup?.status || "").toLowerCase();
+  if (PRESCAN_WAITING_STATUSES.has(psStatus)) {
+    return {
+      kind: "prescan_steer",
+      label: "Pre-Scan · Waiting",
+      placeholder: "Message the Pre-Scan Agent, or click a calibration action above…",
+      tone: "waiting",
+    };
+  }
+  if (["probing", "calibrating", "awaiting_agent"].includes(psStatus)) {
+    const isT3 = Boolean(
+      prescanSetup?.agent_thread_id
+      || String(prescanSetup?.ai_provider || "").toLowerCase() === "t3_code"
+    );
+    return {
+      kind: isT3 ? "prescan_live_steer" : "prescan_queue_steer",
+      label: isT3 ? "Pre-Scan · Live Steer" : "Pre-Scan · Queue Steer",
+      placeholder: isT3
+        ? "Message the Pre-Scan Agent (delivered next turn — won't interrupt)…"
+        : "Send guidance to the Pre-Scan Agent (picked up next round)…",
+      tone: "live",
     };
   }
   if (cadJob?.id && (cadStatus === "running" || cadStatus === "queued")) {
@@ -135,7 +169,15 @@ export function classifyChatEventServer(toolName = "", explicitServer = "") {
   const tn = String(toolName || "").trim();
   const lowExp = exp.toLowerCase();
   const lowTn = tn.toLowerCase();
-  if (lowExp.includes("orbitscan") || lowTn.startsWith("mcp__orbitscan-mesh__")) {
+  if (
+    lowExp.includes("orbitscan")
+    || lowTn.startsWith("mcp__orbitscan-mesh__")
+    || lowTn.startsWith("prescan_")
+    || lowTn.startsWith("probe_prescan_")
+    || lowTn.startsWith("apply_prescan_")
+    || lowTn.startsWith("run_prescan_")
+    || lowTn === "request_part_removal_calibration"
+  ) {
     return { server: "OrbitScan MCP", badgeCls: "b-mcp-orbit" };
   }
   if (lowExp.includes("solidcraft") || lowTn.startsWith("sc_") || lowTn.includes("solidcraft")) {
@@ -710,6 +752,7 @@ export function createAgentChatPanel({
     const ctx = getContext() || {};
     const route = resolveChatRoute({
       cadJob: ctx.cadJob,
+      prescanSetup: ctx.prescanSetup,
       pipelineRun: ctx.pipelineRun,
       activeStage: ctx.activeStage,
       pinCount: pinManager ? pinManager.getPins().length : 0,
@@ -1105,14 +1148,20 @@ export function createAgentChatPanel({
 
   function syncFromCadJob(job) {
     if (!job?.id) {
-      setLiveBusy(false);
+      if (!isPrescanSetupActive(getContext()?.prescanSetup)) {
+        setLiveBusy(false);
+      }
       syncRouteUi();
       return;
     }
     const st = String(job.status || "").toLowerCase();
-    const active = ["queued", "running", "waiting_input"].includes(st);
+    const active = isCadJobActive(job);
     const liveHint = job.latest_activity || (job.latest_tool ? `Running ${job.latest_tool}` : `Stage: ${job.stage || "rebuild"}`);
-    setLiveBusy(active, active ? `Agent working… · ${liveHint}` : "");
+    if (active) {
+      setLiveBusy(true, `Agent working… · ${liveHint}`);
+    } else if (!isPrescanSetupActive(getContext()?.prescanSetup)) {
+      setLiveBusy(false);
+    }
 
     const sourceEvents = Array.isArray(job.chat_events) && job.chat_events.length
       ? job.chat_events
@@ -1156,6 +1205,65 @@ export function createAgentChatPanel({
           timeLabel: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
         }, { markUnread: true, render: false });
         changed = true;
+      }
+    }
+
+    if (changed) {
+      renderFeed();
+    }
+    syncToggleUi();
+    syncRouteUi();
+  }
+
+  function syncFromPrescanSetup(ps) {
+    const st = String(ps?.status || "idle").toLowerCase();
+    if (!ps || st === "idle") {
+      if (!isCadJobActive(getContext()?.cadJob)) {
+        setLiveBusy(false);
+      }
+      syncRouteUi();
+      return;
+    }
+    const active = isPrescanSetupActive(ps);
+    if (active) {
+      setLiveBusy(true, ps.latest_activity || ps.message || "AI Pre-Scan Setup running…");
+    } else if (!isCadJobActive(getContext()?.cadJob)) {
+      setLiveBusy(false);
+    }
+
+    const sourceEvents = Array.isArray(ps.chat_events) ? ps.chat_events : [];
+    let changed = false;
+    if (sourceEvents.length) {
+      for (const rawEv of sourceEvents) {
+        if (!rawEv || typeof rawEv !== "object") continue;
+        const evId = String(rawEv.id || "");
+        if (!evId) continue;
+        const had = eventIndexById.has(evId);
+        const prevSig = had ? JSON.stringify(events[eventIndexById.get(evId)]) : "";
+        const next = upsertEvent(rawEv, { markUnread: !had && rawEv.type !== "user", render: false });
+        if (!had || JSON.stringify(next) !== prevSig) {
+          changed = true;
+        }
+      }
+    } else {
+      const fbText = String(ps.agent_summary || ps.error || ps.message || "").trim();
+      if (fbText) {
+        const fbId = `ps_fallback_${ps.run_id || "run"}_${st}`;
+        const prevSig = eventIndexById.has(fbId) ? JSON.stringify(events[eventIndexById.get(fbId)]) : "";
+        const tone = st === "failed" || st === "cancelled" || st === "awaiting_part_removal"
+          ? "warn"
+          : (st === "ready" || st === "completed" ? "ok" : "");
+        const next = upsertEvent({
+          id: fbId,
+          type: "assistant",
+          sender: "Pre-Scan Agent",
+          tone,
+          text: fbText,
+          timeLabel: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+        }, { markUnread: !prevSig, render: false });
+        if (JSON.stringify(next) !== prevSig) {
+          changed = true;
+        }
       }
     }
 
@@ -1241,7 +1349,13 @@ export function createAgentChatPanel({
       sender: "You",
       text: rawText || `Revise using ${attachedPins.length} pinned 3D location${attachedPins.length === 1 ? "" : "s"}.`,
       pins: pinPayload.pins,
-      delivery_tag: route.kind === "cad_live_steer" ? "Sending to live thread…" : (route.kind === "cad_queue_steer" ? "Queueing…" : ""),
+      delivery_tag: (route.kind === "cad_live_steer" || route.kind === "prescan_live_steer")
+        ? "Sending to live thread…"
+        : (route.kind === "cad_queue_steer"
+          ? "Queueing…"
+          : (route.kind === "prescan_queue_steer" || route.kind === "prescan_steer"
+            ? "Sending to Pre-Scan Agent…"
+            : "")),
       markUnread: false,
     });
 
@@ -1279,6 +1393,7 @@ export function createAgentChatPanel({
     syncPins,
     syncRouteUi,
     syncFromCadJob,
+    syncFromPrescanSetup,
     syncFromPipelineRun,
     scrollToLatest,
     focusComposer: (prefill = null) => {

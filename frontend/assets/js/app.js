@@ -204,6 +204,7 @@ import {
         devices: currentSession?.connected_devices || [],
         remoteZoomFactor,
         remoteZoomStops,
+        remoteZoomSource,
         activePrinterId,
         printerFilaments: {
           printerName: activePrinterConn?.name || "",
@@ -2356,6 +2357,7 @@ import {
     let remoteTorchAvailable = false;
     let remoteZoomFactor = null;
     let remoteZoomStops = [];
+    let remoteZoomSource = "manual";
     let remoteTorchReported = false;
     let remoteZoomReported = false;
     let remoteFocusSupported = false;
@@ -2415,6 +2417,13 @@ import {
       btnTorch.setAttribute("aria-pressed", String(remoteTorchOn));
       btnTorch.textContent = `🔦 Light: ${remoteTorchOn ? "On" : "Off"}`;
 
+      const formatZoomNum = (rawZ) => {
+        const n = Number(rawZ);
+        if (!Number.isFinite(n) || n <= 0) return "";
+        const rounded = Math.round(n * 100) / 100;
+        const hundredths = Math.round(rounded * 100) % 10;
+        return `${hundredths !== 0 ? rounded.toFixed(2) : rounded.toFixed(1)}×`;
+      };
       const group = document.getElementById("remoteZoomGroup");
       group.hidden = remoteZoomStops.length <= 1;
       // Phones report often: keep the same buttons, so keyboard focus and a click in progress survive
@@ -2428,18 +2437,38 @@ import {
           btn.textContent = `${Number(zoom.toFixed(1))}×`;
           btn.addEventListener("click", () => {
             if (!sendStudioCommand({ type: "set_zoom", zoom }, "the zoom")) return;
+            remoteZoomSource = "manual";
             if (!remoteZoomReported) {
               remoteZoomFactor = zoom;
               renderRemoteCamera();
+              syncStudioShellState();
             }
           });
           return btn;
         }));
       }
-      const off = (zoom) => Math.abs(zoom - remoteZoomFactor);
-      const current = remoteZoomFactor !== null && remoteZoomStops.length
-        ? remoteZoomStops.reduce((best, zoom) => (off(zoom) < off(best) ? zoom : best)) : null;
-      for (const btn of group.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === current));
+      const matchedStop = remoteZoomFactor !== null && remoteZoomStops.length
+        ? remoteZoomStops.find((zoom) => Math.abs(zoom - remoteZoomFactor) <= 0.03) ?? null
+        : null;
+      for (const btn of group.querySelectorAll("button[data-zoom]")) {
+        btn.setAttribute("aria-pressed", String(matchedStop !== null && Math.abs(Number(btn.dataset.zoom) - matchedStop) <= 0.03));
+      }
+      const existingCustomBadge = group.querySelector(".remote-zoom-custom-badge");
+      if (remoteZoomFactor !== null && matchedStop === null) {
+        const isAi = String(remoteZoomSource || "").startsWith("ai_");
+        const badgeText = `${isAi ? "AI " : ""}${formatZoomNum(remoteZoomFactor)}`;
+        if (existingCustomBadge) {
+          existingCustomBadge.textContent = badgeText;
+        } else {
+          const badge = document.createElement("span");
+          badge.className = "remote-zoom-custom-badge";
+          badge.setAttribute("data-testid", "remote-zoom-live-readout");
+          badge.textContent = badgeText;
+          group.appendChild(badge);
+        }
+      } else if (existingCustomBadge) {
+        existingCustomBadge.remove();
+      }
 
       const focusLabel = remoteFocusBusy
         ? "Focusing…"
@@ -2743,6 +2772,10 @@ import {
         resetReconMonitor();
       }
       currentSession = s;
+      if (switchedSession) {
+        lastAutoOpenedPrescanKey = null;
+        remoteZoomSource = "manual";
+      }
       pinManagerRef?.setSession(s.id);
       agentChatRef?.setSession(s.id);
       if (switchedSession) {
@@ -3074,21 +3107,38 @@ import {
     let checkpointBlockedGates = [];
     let checkpointBlockedSessionId = null;
     let prescanSetupBusy = false;
+    let lastAutoOpenedPrescanKey = null;
 
     function renderPrescanSetupUI(sessionArg = currentSession) {
       const bannerEl = document.getElementById("prescanSetupBanner");
-      if (!bannerEl) return;
       const ps = sessionArg?.prescan_setup || null;
       const opticsPlan = sessionArg?.auto_pipeline?.prescan_optics_plan || null;
-      renderPrescanSetupBanner(document, bannerEl, {
-        prescanSetup: ps,
-        opticsPlan,
-        busy: prescanSetupBusy,
-        onPartRemoved: () => { void sendPrescanCalibrationAck("part_removed"); },
-        onOverrideSkip: () => { void sendPrescanCalibrationAck("override_skip"); },
-        onPartReplaced: () => { void sendPrescanCalibrationAck("part_replaced"); },
-        onCancel: () => { void cancelPrescanSetupFlow(); },
-      });
+      if (bannerEl) {
+        renderPrescanSetupBanner(document, bannerEl, {
+          prescanSetup: ps,
+          opticsPlan,
+          busy: prescanSetupBusy,
+          onPartRemoved: () => { void sendPrescanCalibrationAck("part_removed"); },
+          onOverrideSkip: () => { void sendPrescanCalibrationAck("override_skip"); },
+          onPartReplaced: () => { void sendPrescanCalibrationAck("part_replaced"); },
+          onCancel: () => { void cancelPrescanSetupFlow(); },
+          onOpenChat: () => { agentChatRef?.setOpen?.(true, { focusInput: true }); },
+        });
+      }
+      agentChatRef?.syncFromPrescanSetup?.(ps);
+      const psStatus = String(ps?.status || "").toLowerCase();
+      if (sessionArg?.id && (psStatus === "probing" || psStatus === "awaiting_agent")) {
+        const autoKey = `${sessionArg.id}:${ps.run_id || ps.updated_at || "active"}`;
+        if (lastAutoOpenedPrescanKey !== autoKey) {
+          lastAutoOpenedPrescanKey = autoKey;
+          if (typeof announceRunBrief === "function") {
+            announceRunBrief("AI Pre-Scan Setup", { runKey: ps.run_id || "" });
+          }
+          if (typeof window !== "undefined" && Number(window.innerWidth || 0) >= 900) {
+            agentChatRef?.setOpen?.(true);
+          }
+        }
+      }
     }
 
     async function sendPrescanCalibrationAck(action) {
@@ -5468,6 +5518,35 @@ import {
             fetchActiveVisionStatus(avSid);
             renderAutopilotUI(currentSession);
           }
+        } else if (msg.type === "camera_optics_updated") {
+          const optSid = msg.session_id || sid;
+          if (currentSession?.id === optSid) {
+            if (Number.isFinite(Number(msg.zoom_factor)) && Number(msg.zoom_factor) > 0) {
+              const zVal = Number(msg.zoom_factor);
+              remoteZoomFactor = zVal;
+              if (Array.isArray(currentSession.connected_devices)) {
+                currentSession.connected_devices = currentSession.connected_devices.map((d) => (
+                  d && d.role !== "studio" ? { ...d, zoom_factor: zVal } : d
+                ));
+              }
+            }
+            const src = String(msg.source || "ai_prescan");
+            remoteZoomSource = (src === "ai_prescan_reset" || src === "auto_scan_reset") ? "manual" : src;
+            if (typeof msg.torch_enabled === "boolean") {
+              remoteTorchOn = msg.torch_enabled;
+            }
+            if (msg.focus_position === "auto" || msg.focus_mode === "auto") {
+              remoteFocusLocked = false;
+              remoteFocusPosition = null;
+              remoteFocusSource = "auto";
+            } else if (Number.isFinite(Number(msg.focus_position))) {
+              remoteFocusLocked = true;
+              remoteFocusPosition = Number(msg.focus_position);
+              remoteFocusSource = "manual";
+            }
+            renderRemoteCamera();
+            syncStudioShellState();
+          }
         } else if (msg.type === "prescan_setup_updated" && msg.prescan_setup) {
           const psSid = msg.session_id || sid;
           if (currentSession?.id === psSid) {
@@ -5606,6 +5685,8 @@ import {
       if (typeof setProjectNotes === "function") setProjectNotes("");
       document.getElementById("cadConfirmScale1to1").checked = false;
       renderAiFlipRequestBanner(null);
+      lastAutoOpenedPrescanKey = null;
+      remoteZoomSource = "manual";
       renderPrescanSetupUI(null);
       if (!preserveCadContext && typeof resetCadContextForm === "function") {
         resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
@@ -18384,6 +18465,7 @@ import {
       pinManager: pinManagerRef,
       getContext: () => ({
         cadJob: activeCadJobObj || lastDisplayedCadJob,
+        prescanSetup: currentSession?.prescan_setup || null,
         pipelineRun: lastPipelineRunObj,
         activeStage: studioShellRef?.getStage?.() || 1,
         hasScanMesh: Boolean(currentSession?.metrology || scanViewport?.hasMesh?.()),
@@ -18402,12 +18484,49 @@ import {
         } else if (act?.id === "pipe_reject") {
           if (act.runId) activePipelineRunId = act.runId;
           resumePipelineWithPayload({ decision: "reject", reply_message: "reject" }, null, "Rejecting…");
+        } else if (act?.id === "prescan_part_removed") {
+          void sendPrescanCalibrationAck("part_removed");
+        } else if (act?.id === "prescan_override_skip") {
+          void sendPrescanCalibrationAck("override_skip");
+        } else if (act?.id === "prescan_part_replaced") {
+          void sendPrescanCalibrationAck("part_replaced");
+        } else if (act?.id === "prescan_cancel") {
+          void cancelPrescanSetupFlow();
         } else if (act?.id === "start_cad_build") {
           switchTab("cad-agent");
           document.getElementById("btnRunCadAgent")?.click();
         }
       },
       onSendMessage: async ({ text, instructions, pins, route, messageId, updateMessage }) => {
+        if (
+          (route.kind === "prescan_live_steer" || route.kind === "prescan_queue_steer" || route.kind === "prescan_steer")
+          && currentSession?.id
+        ) {
+          const res = await projectFetch(
+            `/api/sessions/${encodeURIComponent(currentSession.id)}/prescan-setup/reply`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ message: instructions || text, client_message_id: messageId }),
+            }
+          );
+          if (res.ok) {
+            const out = await res.json().catch(() => ({}));
+            const fallbackTag = route.kind === "prescan_live_steer"
+              ? "Sent to live thread (next turn)"
+              : "Queued for agent (next turn)";
+            updateMessage?.({ delivery_tag: out.delivery_tag || fallbackTag });
+            if (currentSession && out.prescan_setup) {
+              currentSession.prescan_setup = out.prescan_setup;
+              renderPrescanSetupUI(currentSession);
+            }
+          } else {
+            const err = await res.json().catch(() => ({ detail: res.statusText }));
+            updateMessage?.({ tone: "warn", delivery_tag: "Delivery failed" });
+            agentChatRef?.addMessage({ role: "assistant", sender: "System", tone: "warn", text: `Pre-scan message failed: ${err.detail || res.statusText}` });
+          }
+          return;
+        }
         if (
           (route.kind === "cad_reply" || route.kind === "cad_live_steer" || route.kind === "cad_queue_steer")
           && route.jobId
@@ -18525,10 +18644,12 @@ import {
         },
         sendRemoteZoom: (zoom) => {
           if (!sendStudioCommand({ type: "set_zoom", zoom }, "Zoom")) return false;
+          remoteZoomSource = "manual";
           if (!remoteZoomReported) {
             remoteZoomFactor = zoom;
             renderRemoteCamera();
           }
+          syncStudioShellState();
           return true;
         },
         emergencyStopRig: () => {

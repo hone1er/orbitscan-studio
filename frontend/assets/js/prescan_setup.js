@@ -119,6 +119,7 @@ function makeEl(doc, tag, className = "", text = "") {
  * @param {() => void} [options.onOverrideSkip]
  * @param {() => void} [options.onPartReplaced]
  * @param {() => void} [options.onCancel]
+ * @param {() => void} [options.onOpenChat]
  */
 export function renderPrescanSetupBanner(
   doc,
@@ -131,13 +132,20 @@ export function renderPrescanSetupBanner(
     onOverrideSkip = null,
     onPartReplaced = null,
     onCancel = null,
+    onOpenChat = null,
   } = {}
 ) {
   if (!doc || !bannerEl) return;
 
   const ps = prescanSetup && typeof prescanSetup === "object" ? prescanSetup : null;
   const status = String(ps?.status || "idle").toLowerCase();
-  const plan = ps?.applied_plan || opticsPlan || ps?.recommended_plan || null;
+  const lastProbeOptics = Array.isArray(ps?.probes) && ps.probes.length
+    ? (ps.probes[ps.probes.length - 1]?.optics || null)
+    : null;
+  const liveFallback = ["probing", "calibrating", "awaiting_agent"].includes(status)
+    ? (ps?.live_optics || lastProbeOptics)
+    : null;
+  const plan = ps?.applied_plan || opticsPlan || ps?.recommended_plan || liveFallback || null;
 
   // Hide cleanly when idle or cancelled (unless an optics plan is locked and status is ready/completed)
   if (!ps || status === "idle" || status === "cancelled") {
@@ -247,6 +255,9 @@ export function renderPrescanSetupBanner(
     addBtn("Cancel", "ghost", "prescan-cancel-btn", onCancel);
   } else if (status === "failed") {
     addBtn("Dismiss", "ghost", "prescan-cancel-btn", onCancel);
+  }
+  if (typeof onOpenChat === "function") {
+    addBtn("💬 Agent Chat", "ghost", "prescan-open-chat-btn", onOpenChat);
   }
 
   const nodes = actionsCol.children.length > 0 ? [leftCol, actionsCol] : [leftCol];

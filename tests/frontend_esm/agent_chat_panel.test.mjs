@@ -133,6 +133,25 @@ describe("resolveChatRoute", () => {
 
     assert.equal(resolveChatRoute({ activeStage: 1, hasScanMesh: true, meshEditOpen: true }).kind, "mesh_edit");
     assert.equal(resolveChatRoute({ activeStage: 4 }).kind, "extensions_note");
+
+    const psT3 = resolveChatRoute({
+      prescanSetup: { status: "probing", ai_provider: "t3_code", agent_thread_id: "thr_ps_1" },
+    });
+    assert.equal(psT3.kind, "prescan_live_steer");
+    assert.equal(psT3.tone, "live");
+    assert.match(psT3.label, /Pre-Scan/i);
+
+    const psVlm = resolveChatRoute({
+      prescanSetup: { status: "probing", ai_provider: "google_gemini" },
+    });
+    assert.equal(psVlm.kind, "prescan_queue_steer");
+    assert.equal(psVlm.tone, "live");
+
+    const psWait = resolveChatRoute({
+      prescanSetup: { status: "awaiting_part_removal", ai_provider: "t3_code" },
+    });
+    assert.equal(psWait.kind, "prescan_steer");
+    assert.equal(psWait.tone, "waiting");
   });
 });
 
@@ -157,6 +176,18 @@ describe("classifyChatEventServer", () => {
     assert.deepEqual(classifyChatEventServer("Bash", ""), {
       server: "Tool",
       badgeCls: "b-mcp-tool",
+    });
+    assert.deepEqual(classifyChatEventServer("probe_prescan_view", ""), {
+      server: "OrbitScan MCP",
+      badgeCls: "b-mcp-orbit",
+    });
+    assert.deepEqual(classifyChatEventServer("apply_prescan_optics", ""), {
+      server: "OrbitScan MCP",
+      badgeCls: "b-mcp-orbit",
+    });
+    assert.deepEqual(classifyChatEventServer("request_part_removal_calibration", ""), {
+      server: "OrbitScan MCP",
+      badgeCls: "b-mcp-orbit",
     });
   });
 });
@@ -322,5 +353,85 @@ describe("createAgentChatPanel streaming updates", () => {
     const doneMsg = chat.getMessages().find((m) => String(m.text || "").includes("completed"));
     assert.ok(doneMsg);
     assert.deepEqual(doneMsg.toolSteps, ["dfm-inspector: completed", "cost-estimator: completed"]);
+  });
+
+  it("syncs Pre-Scan Setup chat_events (milestone, running->ok probe thumbnail, assistant, actions) and coordinates live busy with CAD job", () => {
+    const { doc, panel, btn, dot, unread } = fakeDoc();
+    let activePs = {
+      run_id: "ps_1",
+      status: "probing",
+      ai_provider: "t3_code",
+      agent_thread_id: "thr_ps_1",
+      latest_activity: "Probing 0.65×…",
+      chat_events: [
+        { id: "ps:ps_1:start", type: "milestone", label: "Pre-Scan Setup · t3_code" },
+        { id: "ps_probe:p1", type: "mcp_call", server: "OrbitScan MCP", tool: "probe_prescan_view", status: "running", ok: null, args_summary: "0.65×" },
+      ],
+    };
+    let activeCad = null;
+    const chat = createAgentChatPanel({
+      doc,
+      panelEl: panel,
+      toggleBtnEl: btn,
+      liveDotEl: dot,
+      unreadBadgeEl: unread,
+      getContext: () => ({ prescanSetup: activePs, cadJob: activeCad }),
+    });
+    chat.setOpen(true);
+    chat.syncFromPrescanSetup(activePs);
+
+    assert.equal(panel.findTestId("agent-chat-live-footer").hidden, false);
+    assert.equal(panel.findTestId("agent-chat-route").textContent, "Pre-Scan · Live Steer");
+    assert.equal(panel.findAllTestId("chat-stage-divider").length, 1);
+    assert.match(panel.findTestId("chat-mcp-card").textContent, /Running/);
+
+    // Finishing CAD job does NOT clear live busy while pre-scan is active
+    activeCad = { id: "cad_done", status: "completed", chat_events: [] };
+    chat.syncFromCadJob(activeCad);
+    assert.equal(panel.findTestId("agent-chat-live-footer").hidden, false);
+
+    // Probe completes in-place with thumbnail + assistant bubble + inline calibration actions
+    activePs = {
+      ...activePs,
+      status: "awaiting_part_removal",
+      chat_events: [
+        ...activePs.chat_events.slice(0, 1),
+        {
+          id: "ps_probe:p1",
+          type: "mcp_call",
+          server: "OrbitScan MCP",
+          tool: "probe_prescan_view",
+          status: "ok",
+          ok: true,
+          duration_ms: 920,
+          args_summary: "0.65×",
+          result_summary: "0.65× ultra_wide · 12 ArUco",
+          thumbnail_url: "/api/sessions/s1/files/prescan_probes/p1.jpg",
+        },
+        {
+          id: "ps_cal_msg:c1",
+          type: "assistant",
+          sender: "Pre-Scan Agent",
+          tone: "warn",
+          text: "Remove part for calibration.",
+          actions: [{ id: "prescan_part_removed", label: "Part Removed — Calibrate", cls: "emerald" }],
+        },
+      ],
+    };
+    chat.syncFromPrescanSetup(activePs);
+    assert.equal(panel.findAllTestId("chat-mcp-card").length, 1);
+    assert.match(panel.findTestId("chat-mcp-card").textContent, /0\.65× ultra_wide/);
+    assert.equal(panel.findTestId("agent-chat-route").textContent, "Pre-Scan · Waiting");
+    assert.ok(chat.getMessages().find((m) => m.id === "ps_cal_msg:c1")?.actions?.length === 1);
+
+    // Non-fold check: 3 consecutive pre-scan probe calls must NOT fold
+    const threeProbes = [1, 2, 3].map((i) => ({
+      id: `pp_${i}`,
+      type: "mcp_call",
+      tool: "probe_prescan_view",
+      ok: true,
+      status: "ok",
+    }));
+    assert.equal(groupReadOnlyBursts(threeProbes).length, 3);
   });
 });

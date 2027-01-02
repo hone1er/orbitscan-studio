@@ -253,4 +253,26 @@ describe("renderPrescanSetupBanner states & callbacks", () => {
     banner.byTestId("prescan-cancel-btn").click();
     assert.equal(cancelled, 1);
   });
+
+  it("renders Agent Chat button callback and live continuous optics chips while probing", () => {
+    const doc = createStrictFakeDom();
+    const banner = doc.createElement("div");
+    let opened = 0;
+
+    renderPrescanSetupBanner(doc, banner, {
+      prescanSetup: {
+        status: "probing",
+        message: "Probing 0.65×…",
+        live_optics: { zoom_factor: 0.65, focus_mode: "auto", torch: false },
+      },
+      onOpenChat: () => { opened += 1; },
+      onCancel: () => {},
+    });
+
+    assert.ok(banner.byTestId("prescan-optics-chips").textContent.includes("Zoom 0.65×"));
+    const chatBtn = banner.byTestId("prescan-open-chat-btn");
+    assert.ok(chatBtn);
+    chatBtn.click();
+    assert.equal(opened, 1);
+  });
 });

@@ -197,6 +197,7 @@ ROUTE_AUTH_MATRIX: Tuple[RoutePolicy, ...] = (
     RoutePolicy("POST", "/api/sessions/{session_id}/prescan-setup/calibration-ack", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/prescan-setup/apply", TIER_PAIRED_DEVICE),
     RoutePolicy("POST", "/api/sessions/{session_id}/prescan-setup/cancel", TIER_PAIRED_DEVICE),
+    RoutePolicy("POST", "/api/sessions/{session_id}/prescan-setup/reply", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/artifacts/{filename}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/files/{rel_path:path}", TIER_PAIRED_DEVICE),
     RoutePolicy("GET", "/api/sessions/{session_id}/export-zip", TIER_PAIRED_DEVICE),

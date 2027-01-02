@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -50,9 +51,19 @@ from backend.security import ensure_within_dir
 logger = logging.getLogger(__name__)
 
 MAX_PRESCAN_AGENT_ROUNDS = 12
-DEFAULT_PRESCAN_AGENT_TIMEOUT_S = 240.0
+DEFAULT_PRESCAN_AGENT_TIMEOUT_S = 420.0
+MAX_PRESCAN_AGENT_TIMEOUT_S = 900.0
+PRESCAN_PROGRESS_EXTEND_S = 180.0
 DEFAULT_PRESCAN_IMAGE_MAX_DIM = 1024
 DEFAULT_PRESCAN_IMAGE_QUALITY = 82
+_PRESCAN_HTTP_MUTATING_TOOLS = frozenset(
+    {
+        "probe_prescan_view",
+        "run_prescan_optics_analysis",
+        "request_part_removal_calibration",
+        "apply_prescan_optics",
+    }
+)
 
 PRESCAN_TOOL_NAMES: Tuple[str, ...] = (
     "prescan_setup_status",
@@ -88,6 +99,16 @@ def _parse_timeout_s() -> float:
         except ValueError:
             pass
     return DEFAULT_PRESCAN_AGENT_TIMEOUT_S
+
+
+def _resolve_prescan_deadlines(start_mono: float) -> Tuple[float, float]:
+    """Return `(soft_deadline, hard_deadline)` keeping explicit short test overrides fast."""
+    base_s = _parse_timeout_s()
+    env_override = os.environ.get("ORBITSCAN_PRESCAN_AGENT_TIMEOUT_S", "").strip()
+    if env_override and base_s < 60.0:
+        return start_mono + base_s, start_mono + base_s
+    hard_s = max(base_s, min(MAX_PRESCAN_AGENT_TIMEOUT_S, base_s * 2.5))
+    return start_mono + base_s, start_mono + hard_s
 
 
 def _load_config_from_scans_dir(scans_dir: Optional[Path]) -> Dict[str, Any]:
@@ -272,7 +293,8 @@ def build_prescan_agent_prompt(
         "   - Always inspect `actual_camera_zoom`, `actual_lens`, and `zoom_mismatch_warning` on every `probe_prescan_view` response! If a requested zoom `< 1.0` (e.g. `0.86`) stayed on `1.0×` `wide`, request the exact `0.50` ultra-wide stop (`zoom_factor: 0.5`) so the iPhone actually switches to its ultra-wide lens.",
         "3. Visually inspect every returned probe image: find the part, ensure it stays fully inside the frame with comfortable margin across ALL scan angles/elevations, maximize sensor fill without clipping edges, check exposure & specular glare before enabling `torch`, and evaluate focus sharpness ON THE PART's own raised/near edges (not the platter or ArUco markers behind it). For deep/tall parts, prefer `focus_mode=\"auto\"` or multi-plane focus bracketing (`focus_bracket_count` 1..5) over locking manual focus on the platter.",
         "4. `run_prescan_optics_analysis` is available as an OPTIONAL deterministic CV helper tool if you want OpenCV bounding-box, margin, sharpness, glare, or suggested-zoom measurements to complement your visual judgment — it is strictly optional; you decide.",
-        "5. Keep probing practical (typically 3–10 probes total). Immediately stop if an E-stop or hardware error occurs.",
+        "5. Keep probing fast and practical (typically 3–5 strategic probes total; only take extra boundary probes if a part edge looks close to clipping). Immediately stop if an E-stop or hardware error occurs.",
+        "   - Your messages and probe cards stream LIVE into OrbitScan's Agent Chat; the operator may send live steering notes during setup — acknowledge and follow them.",
         "6. Decide whether empty-platter metric calibration is needed:",
         "   - Skip calibration if `has_rig_calibration` or `has_prescan_scale_reference` is already true, OR if sufficient ArUco markers remain clearly visible at your chosen zoom.",
         "   - Otherwise call `request_part_removal_calibration` with a clear `reason`, `allow_override=true`, AND your chosen `planned_optics` object (`zoom_factor`, `focus_mode`, `focus_position`, `focus_bracket_count`, `focus_bracket_positions`, `torch`, `auto_torch`, `ev_bias`, `capture_profile`, `notes`) so the user can either calibrate or override and launch with your exact optics.",
@@ -295,7 +317,8 @@ def build_prescan_agent_prompt(
                 "## Tool Access (MCP + CLI)",
                 "- Prefer the `orbitscan-mesh` MCP server tools directly (`prescan_setup_status`, `probe_prescan_view`, `run_prescan_optics_analysis`, `request_part_removal_calibration`, `apply_prescan_optics`).",
                 "- CLI fallback if MCP tools are unavailable: `./bin/orbitscan-mcp --cli <tool_name> --args '<json>'`.",
-                f"- Each `probe_prescan_view` returns a repo-relative `image_path` (under `scans/{session_id}/prescan_probes/`); inspect it visually with `Read` before choosing your next probe or final optics.",
+                f"- Each `probe_prescan_view` returns a repo-relative `image_path` (sibling JPEG preview under `scans/{session_id}/prescan_probes/`); inspect it visually with `Read` (use `medium` resolution for speed) before choosing your next probe or final optics.",
+                f"- Check `scans/{session_id}/prescan_probes/user_messages.md` if present for live operator steering messages sent via Agent Chat.",
                 "- Once you call `apply_prescan_optics(start_queued_scan=true)` or `request_part_removal_calibration(...)`, summarize your decision briefly and end your turn immediately (do NOT poll or sleep).",
             ]
         )
@@ -433,6 +456,91 @@ def _current_prescan_status(session_id: str) -> str:
     data = psr._require_ctx("load_session")(session_id)
     ps = psr._normalize_prescan_setup_state(data.get("prescan_setup"))
     return str(ps.get("status") or "idle")
+
+
+async def _append_prescan_chat_events(
+    session_id: str,
+    events: List[Dict[str, Any]],
+    *,
+    latest_activity: Optional[str] = None,
+    agent_rounds: Optional[int] = None,
+    agent_summary: Optional[str] = None,
+    agent_thread_id: Optional[str] = None,
+    agent_thread_link: Optional[str] = None,
+) -> Dict[str, Any]:
+    from backend import prescan_setup_routes as psr
+
+    hub = psr._require_ctx("get_hub")()
+    load_session = psr._require_ctx("load_session")
+    save_session = psr._require_ctx("save_session")
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        ps = psr._normalize_prescan_setup_state(data.get("prescan_setup"))
+        for ev in events:
+            psr.append_prescan_chat_event(ps, ev)
+        if latest_activity is not None:
+            ps["latest_activity"] = _scrub_text(latest_activity, max_len=220)
+        if agent_rounds is not None:
+            ps["agent_rounds"] = int(max(0, agent_rounds))
+        if agent_summary is not None:
+            ps["agent_summary"] = _scrub_text(agent_summary, max_len=800)
+        if agent_thread_id is not None:
+            ps["agent_thread_id"] = _scrub_text(agent_thread_id, max_len=160)
+        if agent_thread_link is not None:
+            ps["agent_thread_link"] = _scrub_text(agent_thread_link, max_len=400)
+        ps["updated_at"] = _now_iso()
+        data["prescan_setup"] = ps
+        save_session(session_id, data)
+    await psr._broadcast_prescan_setup(session_id, ps)
+    return ps
+
+
+async def _drain_prescan_user_messages(session_id: str) -> str:
+    """Drain undelivered operator steering messages queued from Agent Chat and mark them delivered."""
+    from backend import prescan_setup_routes as psr
+
+    hub = psr._require_ctx("get_hub")()
+    load_session = psr._require_ctx("load_session")
+    save_session = psr._require_ctx("save_session")
+    texts: List[str] = []
+    ps_snap: Optional[Dict[str, Any]] = None
+    async with hub.session_lock(session_id):
+        data = load_session(session_id)
+        ps = psr._normalize_prescan_setup_state(data.get("prescan_setup"))
+        pending = list(ps.get("pending_user_messages") or [])
+        delivered_ids = set()
+        for item in pending:
+            if not isinstance(item, dict) or item.get("delivered") is True:
+                continue
+            txt = str(item.get("text") or "").strip()
+            if txt:
+                texts.append(txt)
+            item["delivered"] = True
+            if item.get("id"):
+                delivered_ids.add(str(item["id"]))
+        if not texts and not delivered_ids:
+            return ""
+        ps["pending_user_messages"] = pending
+        for ev in (ps.get("chat_events") or []):
+            if (
+                isinstance(ev, dict)
+                and ev.get("delivery_mode") == "queued_next_round"
+                and (str(ev.get("id") or "") in delivered_ids or not delivered_ids)
+            ):
+                ev["delivery_tag"] = "Delivered to agent"
+        ps["updated_at"] = _now_iso()
+        data["prescan_setup"] = ps
+        save_session(session_id, data)
+        ps_snap = ps
+    if ps_snap is not None:
+        await psr._broadcast_prescan_setup(session_id, ps_snap)
+    if not texts:
+        return ""
+    return (
+        "\n\nLIVE OPERATOR MESSAGE FROM AGENT CHAT:\n"
+        + "\n".join(f"- {t}" for t in texts)
+        + "\nAcknowledge and follow this guidance."
+    )
 
 
 async def _execute_prescan_tool_inprocess(
@@ -586,6 +694,8 @@ async def _execute_prescan_tool_inprocess(
         ps_snap = dict(compact["prescan_setup"])
         ps_snap["probe_count"] = len(ps_snap.get("probes") or [])
         ps_snap.pop("probes", None)
+        ps_snap.pop("chat_events", None)
+        ps_snap.pop("pending_user_messages", None)
         ps_snap.pop("pending_scan_payload", None)
         compact["prescan_setup"] = ps_snap
     return compact, img_tuple
@@ -610,6 +720,10 @@ async def _run_direct_vlm_prescan_agent(
         raise RuntimeError(f"API key is required for pre-scan AI provider '{provider_id}'.")
 
     provider_label = f"{provider_id} ({model})"
+    from backend import prescan_setup_routes as _psr_vlm
+
+    _ps_vlm = _psr_vlm._normalize_prescan_setup_state(session_data.get("prescan_setup"))
+    run_id = str(_ps_vlm.get("run_id") or f"vlm_{int(time.time())}")
     norm_tools = _prescan_tool_schemas()
     system_prompt = (
         "You are OrbitScan Studio's multimodal AI Pre-Scan Setup agent. "
@@ -659,9 +773,30 @@ async def _run_direct_vlm_prescan_agent(
                 blocks = data.get("content") or []
                 txt_parts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
                 if txt_parts:
-                    last_assistant_text = "\n".join(txt_parts).strip()
+                    round_txt = "\n".join(txt_parts).strip()
+                    if round_txt:
+                        last_assistant_text = round_txt
+                        await _append_prescan_chat_events(
+                            session_id,
+                            [
+                                {
+                                    "id": f"ps_vlm_{run_id}_r{round_idx + 1}",
+                                    "type": "assistant",
+                                    "sender": f"Pre-Scan Agent ({provider_id})",
+                                    "text": _scrub_text(round_txt, max_len=4000),
+                                }
+                            ],
+                            agent_rounds=round_idx + 1,
+                            agent_summary=round_txt,
+                            latest_activity=round_txt.splitlines()[0],
+                        )
                 tool_uses = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_use"]
                 if not tool_uses:
+                    steer_txt = await _drain_prescan_user_messages(session_id)
+                    if steer_txt and _current_prescan_status(session_id) not in TERMINAL_AGENT_STATUSES:
+                        messages.append({"role": "assistant", "content": blocks})
+                        messages.append({"role": "user", "content": steer_txt})
+                        continue
                     break
 
                 messages.append({"role": "assistant", "content": blocks})
@@ -693,6 +828,9 @@ async def _run_direct_vlm_prescan_agent(
                             "content": content_items,
                         }
                     )
+                steer_txt = await _drain_prescan_user_messages(session_id)
+                if steer_txt:
+                    result_blocks.append({"type": "text", "text": steer_txt})
                 messages.append({"role": "user", "content": result_blocks})
                 if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                     await _update_prescan_progress(
@@ -741,13 +879,34 @@ async def _run_direct_vlm_prescan_agent(
                 out_parts = ((cands[0].get("content") or {}).get("parts")) or []
                 txt_parts = [str(p.get("text") or "") for p in out_parts if isinstance(p, dict) and "text" in p]
                 if txt_parts:
-                    last_assistant_text = "\n".join(txt_parts).strip()
+                    round_txt = "\n".join(txt_parts).strip()
+                    if round_txt:
+                        last_assistant_text = round_txt
+                        await _append_prescan_chat_events(
+                            session_id,
+                            [
+                                {
+                                    "id": f"ps_vlm_{run_id}_r{round_idx + 1}",
+                                    "type": "assistant",
+                                    "sender": f"Pre-Scan Agent ({provider_id})",
+                                    "text": _scrub_text(round_txt, max_len=4000),
+                                }
+                            ],
+                            agent_rounds=round_idx + 1,
+                            agent_summary=round_txt,
+                            latest_activity=round_txt.splitlines()[0],
+                        )
                 fn_calls = [
                     p["functionCall"]
                     for p in out_parts
                     if isinstance(p, dict) and isinstance(p.get("functionCall"), dict)
                 ]
                 if not fn_calls:
+                    steer_txt = await _drain_prescan_user_messages(session_id)
+                    if steer_txt and _current_prescan_status(session_id) not in TERMINAL_AGENT_STATUSES:
+                        contents.append({"role": "model", "parts": out_parts})
+                        contents.append({"role": "user", "parts": [{"text": steer_txt}]})
+                        continue
                     break
 
                 contents.append({"role": "model", "parts": out_parts})
@@ -772,6 +931,9 @@ async def _run_direct_vlm_prescan_agent(
                     if img_tup is not None:
                         mime, b64 = img_tup
                         resp_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+                steer_txt = await _drain_prescan_user_messages(session_id)
+                if steer_txt:
+                    resp_parts.append({"text": steer_txt})
                 contents.append({"role": "user", "parts": resp_parts})
                 if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                     await _update_prescan_progress(
@@ -819,9 +981,29 @@ async def _run_direct_vlm_prescan_agent(
                 )
                 msg = data.get("message") if isinstance(data.get("message"), dict) else {}
                 if str(msg.get("content") or "").strip():
-                    last_assistant_text = str(msg["content"]).strip()
+                    round_txt = str(msg["content"]).strip()
+                    last_assistant_text = round_txt
+                    await _append_prescan_chat_events(
+                        session_id,
+                        [
+                            {
+                                "id": f"ps_vlm_{run_id}_r{round_idx + 1}",
+                                "type": "assistant",
+                                "sender": f"Pre-Scan Agent ({provider_id})",
+                                "text": _scrub_text(round_txt, max_len=4000),
+                            }
+                        ],
+                        agent_rounds=round_idx + 1,
+                        agent_summary=round_txt,
+                        latest_activity=round_txt.splitlines()[0],
+                    )
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
+                    steer_txt = await _drain_prescan_user_messages(session_id)
+                    if steer_txt and _current_prescan_status(session_id) not in TERMINAL_AGENT_STATUSES:
+                        ollama_messages.append({"role": "assistant", "content": str(msg.get("content") or "")})
+                        ollama_messages.append({"role": "user", "content": steer_txt})
+                        continue
                     break
 
                 ollama_messages.append(
@@ -844,14 +1026,16 @@ async def _run_direct_vlm_prescan_agent(
                     ollama_messages.append({"role": "tool", "content": _safe_json_compact(res_obj)})
                     if img_tup is not None:
                         followup_images.append(img_tup[1])
+                steer_txt = await _drain_prescan_user_messages(session_id)
                 if followup_images:
-                    ollama_messages.append(
-                        {
-                            "role": "user",
-                            "content": "Inspect the attached probe image(s) visually and continue setting up optics.",
-                            "images": followup_images,
-                        }
-                    )
+                    user_followup: Dict[str, Any] = {
+                        "role": "user",
+                        "content": "Inspect the attached probe image(s) visually and continue setting up optics." + steer_txt,
+                        "images": followup_images,
+                    }
+                    ollama_messages.append(user_followup)
+                elif steer_txt:
+                    ollama_messages.append({"role": "user", "content": steer_txt})
                 if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                     await _update_prescan_progress(
                         session_id,
@@ -908,9 +1092,29 @@ async def _run_direct_vlm_prescan_agent(
                     break
                 msg = choices[0].get("message") if isinstance(choices[0].get("message"), dict) else {}
                 if str(msg.get("content") or "").strip():
-                    last_assistant_text = str(msg["content"]).strip()
+                    round_txt = str(msg["content"]).strip()
+                    last_assistant_text = round_txt
+                    await _append_prescan_chat_events(
+                        session_id,
+                        [
+                            {
+                                "id": f"ps_vlm_{run_id}_r{round_idx + 1}",
+                                "type": "assistant",
+                                "sender": f"Pre-Scan Agent ({provider_id})",
+                                "text": _scrub_text(round_txt, max_len=4000),
+                            }
+                        ],
+                        agent_rounds=round_idx + 1,
+                        agent_summary=round_txt,
+                        latest_activity=round_txt.splitlines()[0],
+                    )
                 tool_calls = msg.get("tool_calls") or []
                 if not tool_calls:
+                    steer_txt = await _drain_prescan_user_messages(session_id)
+                    if steer_txt and _current_prescan_status(session_id) not in TERMINAL_AGENT_STATUSES:
+                        oai_messages.append({"role": "assistant", "content": msg.get("content") or ""})
+                        oai_messages.append({"role": "user", "content": steer_txt})
+                        continue
                     break
 
                 oai_messages.append(
@@ -945,16 +1149,23 @@ async def _run_direct_vlm_prescan_agent(
                                 "image_url": {"url": f"data:{mime};base64,{b64}"},
                             }
                         )
+                steer_txt = await _drain_prescan_user_messages(session_id)
                 if followup_content:
                     oai_messages.append(
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": "Inspect the attached probe image(s) visually and continue setting up optics."}
+                                {
+                                    "type": "text",
+                                    "text": "Inspect the attached probe image(s) visually and continue setting up optics."
+                                    + steer_txt,
+                                }
                             ]
                             + followup_content,
                         }
                     )
+                elif steer_txt:
+                    oai_messages.append({"role": "user", "content": steer_txt})
                 if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                     await _update_prescan_progress(
                         session_id,
@@ -1076,11 +1287,29 @@ async def _run_t3_prescan_agent(
             "(no deterministic fallback used)."
         )
 
-    deadline = time.monotonic() + _parse_timeout_s()
+    start_mono = time.monotonic()
+    deadline, hard_deadline = _resolve_prescan_deadlines(start_mono)
+    last_progress_mono = start_mono
     poll_errors = 0
     last_summary = ""
+    seen_msg_keys: set[str] = set()
+    last_probe_count = 0
+    last_item_count = 0
+    assistant_rounds = 0
+    load_session = psr._require_ctx("load_session")
     try:
-        while time.monotonic() < deadline:
+        while True:
+            now_m = time.monotonic()
+            if now_m >= deadline:
+                if now_m < hard_deadline and (now_m - last_progress_mono) <= PRESCAN_PROGRESS_EXTEND_S:
+                    deadline = min(now_m + PRESCAN_PROGRESS_EXTEND_S, hard_deadline)
+                    await _append_prescan_chat_events(
+                        session_id,
+                        [],
+                        latest_activity="AI Pre-Scan actively probing — extending timeout window…",
+                    )
+                else:
+                    break
             if getattr(hub.rig, "_stop_requested", False):
                 raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
             if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
@@ -1095,9 +1324,16 @@ async def _run_t3_prescan_agent(
                     await _update_prescan_progress(session_id, agent_summary=last_summary)
                 return
 
+            sess_snap = load_session(session_id)
+            ps_snap = psr._normalize_prescan_setup_state(sess_snap.get("prescan_setup"))
+            cur_probe_count = len(ps_snap.get("probes") or [])
+            if cur_probe_count > last_probe_count:
+                last_probe_count = cur_probe_count
+                last_progress_mono = time.monotonic()
+
             show_proc = await asyncio.to_thread(
                 _run_cmd,
-                [t3_bin, "thread", "show", thread_id, "--messages", "20", "--json"],
+                [t3_bin, "thread", "show", thread_id, "--messages", "40", "--json"],
                 cwd=str(root_dir),
                 env=t3_env,
                 capture_output=True,
@@ -1112,20 +1348,87 @@ async def _run_t3_prescan_agent(
             poll_errors = 0
             show_data = _parse_json_stdout(show_proc.stdout or "")
             t_info = show_data.get("thread") if isinstance(show_data.get("thread"), dict) else {}
-            msgs = show_data.get("messages") if isinstance(show_data.get("messages"), list) else []
-            for m in reversed(msgs):
-                if isinstance(m, dict) and str(m.get("role") or "").lower() == "assistant":
-                    txt = str(m.get("text") or m.get("content") or "").strip()
-                    if txt:
-                        last_summary = _scrub_text(txt, max_len=800)
-                        break
+            if t_info.get("itemCount") is not None:
+                try:
+                    cur_item_count = int(t_info.get("itemCount") or 0)
+                    if cur_item_count > last_item_count:
+                        last_item_count = cur_item_count
+                        last_progress_mono = time.monotonic()
+                except (TypeError, ValueError):
+                    pass
 
-            if t_info.get("link") and not thread_link:
-                thread_link = str(t_info["link"])
-                await _update_prescan_progress(session_id, agent_thread_link=thread_link)
+            msgs = show_data.get("messages") if isinstance(show_data.get("messages"), list) else []
+            existing_user_texts = {
+                str(ev.get("text") or "").strip()[:160]
+                for ev in (ps_snap.get("chat_events") or [])
+                if isinstance(ev, dict) and ev.get("type") == "user"
+            }
+            new_events: List[Dict[str, Any]] = []
+            new_latest_activity: Optional[str] = None
+            for idx, m in enumerate(msgs):
+                if not isinstance(m, dict):
+                    continue
+                role = str(m.get("role") or "").lower()
+                txt = str(m.get("text") or m.get("content") or "").strip()
+                if role == "assistant" and txt:
+                    msg_hash = hashlib.sha1(
+                        f"{len(txt)}:{txt[:200]}:{txt[-80:]}".encode("utf-8", errors="replace")
+                    ).hexdigest()[:12]
+                    key = f"a:{idx}:{msg_hash}"
+                    if key not in seen_msg_keys:
+                        seen_msg_keys.add(key)
+                        last_progress_mono = time.monotonic()
+                        assistant_rounds += 1
+                        scrubbed = _scrub_text(txt, max_len=4000)
+                        last_summary = _scrub_text(txt, max_len=800)
+                        new_latest_activity = scrubbed.splitlines()[0][:220]
+                        new_events.append(
+                            {
+                                "id": f"ps_t3_asst_{idx}_{msg_hash}",
+                                "type": "assistant",
+                                "sender": "Pre-Scan Agent",
+                                "text": scrubbed,
+                            }
+                        )
+                elif role == "user" and txt and idx > 0:
+                    short_key = txt[:160]
+                    if short_key not in existing_user_texts:
+                        msg_hash = hashlib.sha1(short_key.encode("utf-8", errors="replace")).hexdigest()[:10]
+                        key = f"u:{idx}:{msg_hash}"
+                        if key not in seen_msg_keys:
+                            seen_msg_keys.add(key)
+                            existing_user_texts.add(short_key)
+                            last_progress_mono = time.monotonic()
+                            new_events.append(
+                                {
+                                    "id": f"ps_t3_usr_{idx}_{msg_hash}",
+                                    "type": "user",
+                                    "sender": "You",
+                                    "text": _scrub_text(txt, max_len=3000),
+                                    "delivery_tag": "Sent in T3 thread",
+                                }
+                            )
+
+            new_link = str(t_info["link"]) if (t_info.get("link") and not thread_link) else None
+            if new_link:
+                thread_link = new_link
 
             t_status = str(t_info.get("status") or "").lower()
             active_run = t_info.get("activeRunId")
+            pending_req = int(t_info.get("pendingRequestCount") or 0)
+            if pending_req > 0 or (t_status == "waiting" and not active_run):
+                new_latest_activity = "Waiting for your reply in Agent Chat…"
+
+            if new_events or new_link or (pending_req > 0 and ps_snap.get("latest_activity") != new_latest_activity):
+                await _append_prescan_chat_events(
+                    session_id,
+                    new_events,
+                    latest_activity=new_latest_activity,
+                    agent_rounds=assistant_rounds if new_events else None,
+                    agent_summary=last_summary if new_events else None,
+                    agent_thread_link=new_link,
+                )
+
             if not active_run and t_status in ("completed", "idle", "failed", "error", "errored", "cancelled"):
                 if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                     if last_summary:
@@ -1224,32 +1527,149 @@ async def _run_cli_prescan_agent(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    deadline = time.monotonic() + _parse_timeout_s()
+    start_mono = time.monotonic()
+    deadline, hard_deadline = _resolve_prescan_deadlines(start_mono)
+    last_progress_mono = start_mono
+    last_probe_count = 0
+    cli_seq = 0
     tail_lines: List[str] = []
+    is_claude = provider_id == "claude_code"
+    is_opencode = provider_id == "opencode"
+    load_session = psr._require_ctx("load_session")
 
-    async def _drain_stream(stream: Optional[asyncio.StreamReader]) -> None:
+    async def _handle_cli_json_line(line: str) -> None:
+        nonlocal last_progress_mono, cli_seq
+        if not line.startswith("{"):
+            return
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(ev, dict):
+            return
+        new_events: List[Dict[str, Any]] = []
+        latest_act: Optional[str] = None
+        if is_claude and ev.get("type") == "assistant":
+            msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
+            content = msg.get("content") if isinstance(msg.get("content"), list) else []
+            for idx_b, block in enumerate(content):
+                if not isinstance(block, dict):
+                    continue
+                btype = block.get("type")
+                if btype == "text" and str(block.get("text") or "").strip():
+                    txt = _scrub_text(str(block["text"]).strip(), max_len=4000)
+                    cli_seq += 1
+                    sig = hashlib.sha1(txt[:200].encode("utf-8", errors="replace")).hexdigest()[:10]
+                    new_events.append(
+                        {
+                            "id": f"ps_cli_asst_{cli_seq}_{idx_b}_{sig}",
+                            "type": "assistant",
+                            "sender": f"Pre-Scan Agent ({label})",
+                            "text": txt,
+                        }
+                    )
+                    latest_act = txt.splitlines()[0][:220]
+                elif btype == "tool_use" and block.get("name"):
+                    raw_name = str(block["name"]).strip()
+                    short_name = raw_name.split("__", 2)[-1] if raw_name.startswith("mcp__") else raw_name
+                    if short_name in _PRESCAN_HTTP_MUTATING_TOOLS:
+                        last_progress_mono = time.monotonic()
+                        continue
+                    cli_seq += 1
+                    is_mcp = raw_name.startswith("mcp__") or short_name.startswith("prescan_")
+                    tid = str(block.get("id") or f"ps_cli_tool_{cli_seq}_{idx_b}")
+                    inp = block.get("input") if isinstance(block.get("input"), dict) else {}
+                    arg_sum = ""
+                    if inp.get("file_path") or inp.get("path"):
+                        arg_sum = Path(str(inp.get("file_path") or inp.get("path"))).name
+                    new_events.append(
+                        {
+                            "id": tid,
+                            "type": "mcp_call" if is_mcp else "tool_call",
+                            "server": "OrbitScan MCP" if is_mcp else "Tool",
+                            "tool": short_name,
+                            "status": "ok",
+                            "ok": True,
+                            "args_summary": arg_sum,
+                        }
+                    )
+                    latest_act = f"Running {short_name}"
+        elif is_opencode:
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if ev.get("type") == "text" and str(part.get("text") or "").strip():
+                txt = _scrub_text(str(part["text"]).strip(), max_len=4000)
+                cli_seq += 1
+                sig = hashlib.sha1(txt[:200].encode("utf-8", errors="replace")).hexdigest()[:10]
+                new_events.append(
+                    {
+                        "id": f"ps_oc_asst_{cli_seq}_{sig}",
+                        "type": "assistant",
+                        "sender": f"Pre-Scan Agent ({label})",
+                        "text": txt,
+                    }
+                )
+                latest_act = txt.splitlines()[0][:220]
+            elif ev.get("type") == "tool_use" and part.get("tool"):
+                raw_name = str(part["tool"]).strip()
+                short_name = raw_name.split("__", 2)[-1] if raw_name.startswith("mcp__") else raw_name
+                if short_name in _PRESCAN_HTTP_MUTATING_TOOLS:
+                    last_progress_mono = time.monotonic()
+                else:
+                    cli_seq += 1
+                    is_mcp = raw_name.startswith("mcp__") or short_name.startswith("prescan_")
+                    new_events.append(
+                        {
+                            "id": str(part.get("callID") or f"ps_oc_tool_{cli_seq}"),
+                            "type": "mcp_call" if is_mcp else "tool_call",
+                            "server": "OrbitScan MCP" if is_mcp else "Tool",
+                            "tool": short_name,
+                            "status": "ok",
+                            "ok": True,
+                        }
+                    )
+                    latest_act = f"Running {short_name}"
+        if new_events:
+            last_progress_mono = time.monotonic()
+            await _append_prescan_chat_events(session_id, new_events, latest_activity=latest_act)
+
+    async def _drain_stream(stream: Optional[asyncio.StreamReader], *, parse_json: bool = False) -> None:
         if stream is None:
             return
         while True:
             raw_line = await stream.readline()
             if not raw_line:
                 break
-            line = _scrub_text(raw_line.decode("utf-8", errors="replace"), max_len=240)
+            full_line = raw_line.decode("utf-8", errors="replace").strip()
+            if parse_json and full_line:
+                await _handle_cli_json_line(full_line)
+            line = _scrub_text(full_line, max_len=240)
             if line:
                 tail_lines.append(line)
                 if len(tail_lines) > 20:
                     del tail_lines[:-20]
 
-    stdout_task = asyncio.create_task(_drain_stream(proc.stdout))
-    stderr_task = asyncio.create_task(_drain_stream(proc.stderr))
+    stdout_task = asyncio.create_task(_drain_stream(proc.stdout, parse_json=True))
+    stderr_task = asyncio.create_task(_drain_stream(proc.stderr, parse_json=False))
     try:
         while proc.returncode is None:
             if getattr(hub.rig, "_stop_requested", False):
                 raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
             if _current_prescan_status(session_id) in TERMINAL_AGENT_STATUSES:
                 break
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f"{label} timed out before applying pre-scan optics.")
+            try:
+                ps_snap = psr._normalize_prescan_setup_state(load_session(session_id).get("prescan_setup"))
+                cur_probes = len(ps_snap.get("probes") or [])
+                if cur_probes > last_probe_count:
+                    last_probe_count = cur_probes
+                    last_progress_mono = time.monotonic()
+            except Exception:
+                pass
+            now_m = time.monotonic()
+            if now_m >= deadline:
+                if now_m < hard_deadline and (now_m - last_progress_mono) <= PRESCAN_PROGRESS_EXTEND_S:
+                    deadline = min(now_m + PRESCAN_PROGRESS_EXTEND_S, hard_deadline)
+                else:
+                    raise RuntimeError(f"{label} timed out before applying pre-scan optics.")
             await asyncio.sleep(0.5)
     except (asyncio.CancelledError, HTTPException, Exception):
         if proc.returncode is None:
@@ -1311,7 +1731,19 @@ async def run_prescan_ai_agent(
                 ps_cur["status"] = "cancelled"
                 ps_cur["phase"] = "cancelled"
                 ps_cur["pending_scan_payload"] = None
+                ps_cur["live_optics"] = None
+                ps_cur["latest_activity"] = ""
                 ps_cur["message"] = "AI pre-scan setup cancelled."
+                psr.append_prescan_chat_event(
+                    ps_cur,
+                    {
+                        "id": f"ps_cancel:{int(time.time() * 1000)}",
+                        "type": "assistant",
+                        "sender": "Pre-Scan Agent",
+                        "tone": "warn",
+                        "text": ps_cur["message"],
+                    },
+                )
                 ps_cur["updated_at"] = _now_iso()
                 d["prescan_setup"] = ps_cur
                 save_session(session_id, d)
@@ -1330,11 +1762,23 @@ async def run_prescan_ai_agent(
                 ps_cur["status"] = term_status
                 ps_cur["phase"] = term_status
                 ps_cur["pending_scan_payload"] = None
+                ps_cur["live_optics"] = None
+                ps_cur["latest_activity"] = ""
                 ps_cur["error"] = None if is_estop else str(exc.detail)
                 ps_cur["message"] = (
                     "AI pre-scan setup halted by Emergency Stop."
                     if is_estop
                     else f"AI pre-scan setup failed: {exc.detail}"
+                )
+                psr.append_prescan_chat_event(
+                    ps_cur,
+                    {
+                        "id": f"ps_term:{term_status}:{int(time.time() * 1000)}",
+                        "type": "assistant",
+                        "sender": "Pre-Scan Agent",
+                        "tone": "warn",
+                        "text": ps_cur["message"],
+                    },
                 )
                 ps_cur["updated_at"] = _now_iso()
                 d["prescan_setup"] = ps_cur
@@ -1355,11 +1799,23 @@ async def run_prescan_ai_agent(
                 ps_cur["status"] = term_status
                 ps_cur["phase"] = term_status
                 ps_cur["pending_scan_payload"] = None
+                ps_cur["live_optics"] = None
+                ps_cur["latest_activity"] = ""
                 ps_cur["error"] = None if is_estop else _scrub_text(exc, max_len=400)
                 ps_cur["message"] = (
                     "AI pre-scan setup halted by Emergency Stop."
                     if is_estop
                     else f"AI pre-scan setup failed: {_scrub_text(exc, max_len=360)}"
+                )
+                psr.append_prescan_chat_event(
+                    ps_cur,
+                    {
+                        "id": f"ps_term:{term_status}:{int(time.time() * 1000)}",
+                        "type": "assistant",
+                        "sender": "Pre-Scan Agent",
+                        "tone": "warn",
+                        "text": ps_cur["message"],
+                    },
                 )
                 ps_cur["updated_at"] = _now_iso()
                 d["prescan_setup"] = ps_cur

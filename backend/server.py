@@ -6710,7 +6710,7 @@ async def serve_artifact(
     raise HTTPException(status_code=404, detail="Artifact not found")
 
 
-_SESSION_PREVIEW_FILE_ROOTS = frozenset({"cad_job", "frames", "thumbs", "output", "reference_photos"})
+_SESSION_PREVIEW_FILE_ROOTS = frozenset({"cad_job", "frames", "thumbs", "output", "reference_photos", "prescan_probes"})
 _SESSION_PREVIEW_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
 
 
@@ -12021,16 +12021,39 @@ async def _apply_prescan_optics_plan_to_phone(
             roles={"single"},
         )
         applied["manual_focus"] = True
-    raw_ev = plan.get("ev_bias")
-    if isinstance(raw_ev, (int, float)) and not isinstance(raw_ev, bool) and math.isfinite(float(raw_ev)):
+    else:
         await hub.broadcast(
             session_id,
-            {"type": "set_exposure_bias", "ev_bias": round(float(raw_ev), 3)},
+            {"type": "set_focus", "focus_position": "auto"},
             roles={"single"},
         )
-    if plan.get("torch") is True and not is_photometric:
-        await hub.broadcast(session_id, {"type": "set_torch", "enabled": True}, roles={"single"})
-        applied["torch_on"] = True
+    raw_ev = plan.get("ev_bias")
+    ev_out = 0.0
+    if isinstance(raw_ev, (int, float)) and not isinstance(raw_ev, bool) and math.isfinite(float(raw_ev)):
+        ev_out = round(float(raw_ev), 3)
+        await hub.broadcast(
+            session_id,
+            {"type": "set_exposure_bias", "ev_bias": ev_out},
+            roles={"single"},
+        )
+    if not is_photometric:
+        want_torch = bool(plan.get("torch") is True)
+        await hub.broadcast(session_id, {"type": "set_torch", "enabled": want_torch}, roles={"single"})
+        applied["torch_on"] = want_torch
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "camera_optics_updated",
+            "session_id": session_id,
+            "zoom_factor": applied.get("zoom_factor"),
+            "focus_mode": focus_mode,
+            "focus_position": round(float(raw_fp), 4) if applied["manual_focus"] else "auto",
+            "torch_enabled": bool(applied["torch_on"]),
+            "ev_bias": ev_out,
+            "source": "auto_scan",
+        },
+        roles={"studio"},
+    )
     return applied
 
 
@@ -12046,6 +12069,23 @@ async def _reset_prescan_optics_after_scan(session_id: str) -> None:
             await hub.broadcast(session_id, msg, roles={"single"})
         except Exception as exc:
             logger.warning("Failed to reset optics (%s) in Auto-Scan finally for %s: %s", msg["type"], session_id, exc)
+    try:
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "camera_optics_updated",
+                "session_id": session_id,
+                "zoom_factor": 1.0,
+                "focus_mode": "auto",
+                "focus_position": "auto",
+                "torch_enabled": False,
+                "ev_bias": 0.0,
+                "source": "auto_scan_reset",
+            },
+            roles={"studio"},
+        )
+    except Exception as exc:
+        logger.debug("Failed to broadcast optics reset to studio for %s: %s", session_id, exc)
 
 
 async def _run_manual_arm_ring_loop(
@@ -12062,13 +12102,7 @@ async def _run_manual_arm_ring_loop(
     upload_timeout_s = float(state.get("upload_timeout_s") or 12.0)
     dry_run = bool(state.get("dry_run", False))
     prescan_plan = state.get("prescan_optics_plan") if isinstance(state.get("prescan_optics_plan"), dict) else None
-    prescan_manual_focus = bool(
-        prescan_plan is not None
-        and prescan_plan.get("focus_mode") == "manual"
-        and isinstance(prescan_plan.get("focus_position"), (int, float))
-        and not isinstance(prescan_plan.get("focus_position"), bool)
-    )
-    auto_focus_platter = bool(state.get("auto_focus_platter", True)) and not prescan_manual_focus
+    auto_focus_platter = bool(state.get("auto_focus_platter", True)) and prescan_plan is None
     capture_profile = str(state.get("capture_profile") or "standard_rear_1x")
     zoom_hint = _capture_profile_zoom_hint(capture_profile)
     plan_zoom: Optional[float] = (
@@ -12601,14 +12635,10 @@ async def _run_auto_scan_loop(
         strict=False,
     )
     prescan_plan = state.get("prescan_optics_plan") if isinstance(state.get("prescan_optics_plan"), dict) else None
-    prescan_manual_focus = bool(
-        prescan_plan is not None
-        and prescan_plan.get("focus_mode") == "manual"
-        and isinstance(prescan_plan.get("focus_position"), (int, float))
-        and not isinstance(prescan_plan.get("focus_position"), bool)
-    )
-    if prescan_manual_focus:
+    if prescan_plan is not None:
         auto_focus_platter = False
+        if isinstance(prescan_plan.get("auto_torch"), bool):
+            auto_torch = prescan_plan["auto_torch"]
     plan_zoom: Optional[float] = (
         round(float(prescan_plan["zoom_factor"]), 2)
         if (

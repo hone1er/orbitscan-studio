@@ -3994,10 +3994,26 @@ def _require_prescan_zoom(value: Any, name: str = "zoom_factor") -> float:
     return round(_require_finite_float(value, name, min_val=0.5, max_val=8.0), 2)
 
 
+def _trim_prescan_mcp_response(res: Any) -> Any:
+    """Trim chat_events / pending_scan_payload from MCP responses to keep context lean."""
+    if not isinstance(res, dict):
+        return res
+    ps = res.get("prescan_setup")
+    if not isinstance(ps, dict):
+        return res
+    ps_copy = dict(ps)
+    ps_copy["chat_event_count"] = len(ps_copy.get("chat_events") or [])
+    ps_copy.pop("chat_events", None)
+    ps_copy.pop("pending_scan_payload", None)
+    out = dict(res)
+    out["prescan_setup"] = ps_copy
+    return out
+
+
 def prescan_setup_status(session_id: str) -> Dict[str, Any]:
     """Query AI-Assisted Pre-Scan Setup status, camera capabilities, probes, and calibration lock."""
     sid = _validate_active_vision_session_id(session_id)
-    return _active_vision_http_request("GET", f"/api/sessions/{sid}/prescan-setup/status")
+    return _trim_prescan_mcp_response(_active_vision_http_request("GET", f"/api/sessions/{sid}/prescan-setup/status"))
 
 
 def probe_prescan_view(
@@ -4066,7 +4082,7 @@ def probe_prescan_view(
                         "data": _b64.b64encode(buf.getvalue()).decode("ascii"),
                         "mimeType": "image/jpeg",
                     }
-    return res
+    return _trim_prescan_mcp_response(res)
 
 
 def run_prescan_optics_analysis(
@@ -4089,10 +4105,12 @@ def run_prescan_optics_analysis(
             raise ValueError("camera_capabilities must be a JSON object")
         payload["camera_capabilities"] = camera_capabilities
 
-    return _active_vision_http_request(
-        "POST",
-        f"/api/sessions/{sid}/prescan-setup/analyze",
-        payload=payload,
+    return _trim_prescan_mcp_response(
+        _active_vision_http_request(
+            "POST",
+            f"/api/sessions/{sid}/prescan-setup/analyze",
+            payload=payload,
+        )
     )
 
 
@@ -4113,10 +4131,12 @@ def request_part_removal_calibration(
         if not isinstance(planned_optics, dict):
             raise ValueError("planned_optics must be a JSON object")
         payload["planned_optics"] = dict(planned_optics)
-    return _active_vision_http_request(
-        "POST",
-        f"/api/sessions/{sid}/prescan-setup/request-calibration",
-        payload=payload,
+    return _trim_prescan_mcp_response(
+        _active_vision_http_request(
+            "POST",
+            f"/api/sessions/{sid}/prescan-setup/request-calibration",
+            payload=payload,
+        )
     )
 
 
@@ -4166,10 +4186,12 @@ def apply_prescan_optics(
     if capture_profile is not None:
         payload["capture_profile"] = _clean_flip_str(capture_profile, "capture_profile", max_len=64, required=True)
 
-    return _active_vision_http_request(
-        "POST",
-        f"/api/sessions/{sid}/prescan-setup/apply",
-        payload=payload,
+    return _trim_prescan_mcp_response(
+        _active_vision_http_request(
+            "POST",
+            f"/api/sessions/{sid}/prescan-setup/apply",
+            payload=payload,
+        )
     )
 
 
@@ -5610,7 +5632,11 @@ def _mcp_trace_extract_thumbnail_rel(result: Any, sdir: Optional[Path]) -> Optio
     ]
     probe_obj = result.get("probe")
     if isinstance(probe_obj, dict):
-        candidates.append(probe_obj.get("saved_path"))
+        candidates.extend([
+            probe_obj.get("preview_path"),
+            probe_obj.get("jpg_saved_path"),
+            probe_obj.get("saved_path"),
+        ])
     for raw in candidates:
         if not isinstance(raw, str) or not raw.strip():
             continue

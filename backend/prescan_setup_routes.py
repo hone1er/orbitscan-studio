@@ -40,8 +40,10 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
+import urllib.parse
 import uuid
 
 from fastapi import APIRouter, Body, HTTPException
@@ -936,17 +938,137 @@ def _invoke_optics(fn_name: str, candidate_kwargs: Dict[str, Any]) -> Dict[str, 
 # ---------------------------------------------------------------------------
 
 
+_HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+/")
+_SECRET_KEY_RE = re.compile(r"(key|token|secret|password|auth|header)", re.IGNORECASE)
+_PREVIEW_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_CLIENT_MSG_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+ACTIVE_PRESCAN_REPLY_STATUSES = frozenset(
+    {
+        "probing",
+        "awaiting_agent",
+        "awaiting_part_removal",
+        "calibrating",
+        "awaiting_part_replace",
+    }
+)
+
+
+def _compact_prescan_detail(val: Any, *, max_chars: int = 800, depth: int = 0) -> Any:
+    if depth > 3:
+        return "…"
+    try:
+        if val is None or isinstance(val, (bool, int)):
+            return val
+        if isinstance(val, float):
+            return round(val, 4) if math.isfinite(val) else str(val)
+        if isinstance(val, str):
+            scrubbed = _HOME_PATH_RE.sub("~/", val.replace("\x00", "")).strip()
+            return scrubbed[:max_chars] + ("…" if len(scrubbed) > max_chars else "")
+        if isinstance(val, (list, tuple)):
+            return [_compact_prescan_detail(x, max_chars=240, depth=depth + 1) for x in val[:10]]
+        if isinstance(val, dict):
+            cleaned: Dict[str, Any] = {}
+            for k, v in list(val.items())[:16]:
+                sk = str(k)
+                if sk == "_mcp_image_content" or _SECRET_KEY_RE.search(sk):
+                    continue
+                cleaned[sk] = _compact_prescan_detail(v, max_chars=240, depth=depth + 1)
+            raw = json.dumps(cleaned, default=str)
+            if len(raw) > max_chars:
+                return {"preview": _HOME_PATH_RE.sub("~/", raw)[: max_chars - 1] + "…"}
+            return cleaned
+        return _HOME_PATH_RE.sub("~/", str(val))[:max_chars]
+    except Exception:
+        return ""
+
+
+def append_prescan_chat_event(
+    ps: Dict[str, Any],
+    event: Dict[str, Any],
+    *,
+    max_events: int = 150,
+) -> Dict[str, Any]:
+    """Append or update in-place a structured `ps['chat_events']` item keyed strictly by `event['id']`."""
+    if not isinstance(ps, dict) or not isinstance(event, dict):
+        return {}
+    ev_id = str(event.get("id") or "").strip() or f"ps_ev_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    cleaned: Dict[str, Any] = dict(event)
+    cleaned["id"] = ev_id
+    cleaned.setdefault("type", "assistant")
+    cleaned.setdefault("ts", round(time.time(), 3))
+    for tk in ("text", "args_summary", "result_summary", "label"):
+        if isinstance(cleaned.get(tk), str):
+            cleaned[tk] = _HOME_PATH_RE.sub("~/", cleaned[tk])
+
+    events = ps.get("chat_events")
+    if not isinstance(events, list):
+        events = []
+        ps["chat_events"] = events
+    for idx in range(len(events) - 1, -1, -1):
+        existing = events[idx]
+        if isinstance(existing, dict) and existing.get("id") == ev_id:
+            merged = dict(existing)
+            merged.update(cleaned)
+            events[idx] = merged
+            return merged
+    events.append(cleaned)
+    if len(events) > max_events:
+        del events[: len(events) - max_events]
+    return cleaned
+
+
+def _probe_preview_rel(rec: Dict[str, Any]) -> Optional[str]:
+    jpg_fn = rec.get("jpg_filename")
+    if isinstance(jpg_fn, str) and jpg_fn.strip():
+        clean_jpg = jpg_fn.strip()
+        if "/" not in clean_jpg and "\\" not in clean_jpg and not clean_jpg.startswith("."):
+            if Path(clean_jpg).suffix.lower() in _PREVIEW_IMAGE_EXTS:
+                return f"prescan_probes/{clean_jpg}"
+    saved_rel = rec.get("saved_path")
+    if isinstance(saved_rel, str) and saved_rel.strip():
+        clean_saved = saved_rel.strip()
+        if clean_saved.startswith("prescan_probes/") and "\\" not in clean_saved and ".." not in clean_saved.split("/"):
+            if Path(clean_saved).suffix.lower() in _PREVIEW_IMAGE_EXTS:
+                return clean_saved
+    return None
+
+
+def _probe_thumbnail_url(session_id: str, preview_rel: Optional[str]) -> Optional[str]:
+    if not preview_rel or not isinstance(preview_rel, str):
+        return None
+    clean_rel = preview_rel.strip().lstrip("/")
+    parts = clean_rel.split("/")
+    if (
+        len(parts) < 2
+        or parts[0] != "prescan_probes"
+        or "\\" in clean_rel
+        or "\x00" in clean_rel
+        or any((not p or p in (".", "..") or p.startswith(".")) for p in parts)
+    ):
+        return None
+    if Path(parts[-1]).suffix.lower() not in _PREVIEW_IMAGE_EXTS:
+        return None
+    safe_sid = urllib.parse.quote(str(session_id), safe="")
+    safe_rel = urllib.parse.quote(clean_rel, safe="/")
+    return f"/api/sessions/{safe_sid}/files/{safe_rel}"
+
+
 def _default_prescan_setup() -> Dict[str, Any]:
     return {
         "status": "idle",
         "phase": "idle",
+        "run_id": None,
         "message": "",
+        "latest_activity": "",
+        "live_optics": None,
         "ai_provider": None,
         "ai_model": None,
         "agent_thread_id": None,
         "agent_thread_link": None,
         "agent_rounds": 0,
         "agent_summary": "",
+        "chat_events": [],
+        "pending_user_messages": [],
         "probes": [],
         "focus_samples": [],
         "recommended_plan": None,
@@ -970,6 +1092,14 @@ def _normalize_prescan_setup_state(raw: Any) -> Dict[str, Any]:
         out["probes"] = []
     if not isinstance(out.get("focus_samples"), list):
         out["focus_samples"] = []
+    if not isinstance(out.get("chat_events"), list):
+        out["chat_events"] = []
+    if not isinstance(out.get("pending_user_messages"), list):
+        out["pending_user_messages"] = []
+    if not isinstance(out.get("latest_activity"), str):
+        out["latest_activity"] = ""
+    if not isinstance(out.get("live_optics"), dict):
+        out["live_optics"] = None
     try:
         out["agent_rounds"] = max(0, int(out.get("agent_rounds") or 0))
     except (TypeError, ValueError):
@@ -1203,21 +1333,41 @@ async def _apply_prescan_optics(
     focus_position: Union[str, float],
     torch: bool,
     ev_bias: float,
+    source: str = "ai_prescan",
 ) -> None:
     hub = _require_ctx("get_hub")()
     exact_zoom = _clamp_zoom_continuous(float(zoom_factor))
+    eff_focus = "auto" if focus_mode == "auto" else focus_position
+    eff_ev = round(float(ev_bias), 3)
     await hub.broadcast(session_id, {"type": "set_zoom", "zoom": exact_zoom}, roles={"single"})
     await hub.broadcast(
         session_id,
-        {"type": "set_focus", "focus_position": "auto" if focus_mode == "auto" else focus_position},
+        {"type": "set_focus", "focus_position": eff_focus},
         roles={"single"},
     )
     await hub.broadcast(session_id, {"type": "set_torch", "enabled": bool(torch)}, roles={"single"})
     await hub.broadcast(
         session_id,
-        {"type": "set_exposure_bias", "ev_bias": round(float(ev_bias), 3)},
+        {"type": "set_exposure_bias", "ev_bias": eff_ev},
         roles={"single"},
     )
+    try:
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "camera_optics_updated",
+                "session_id": session_id,
+                "zoom_factor": exact_zoom,
+                "focus_mode": focus_mode,
+                "focus_position": eff_focus,
+                "torch_enabled": bool(torch),
+                "ev_bias": eff_ev,
+                "source": source,
+            },
+            roles={"studio"},
+        )
+    except Exception as exc:
+        logger.debug("Pre-scan studio optics broadcast skipped for session=%s: %s", session_id, exc)
 
 
 async def _reset_prescan_optics(session_id: str) -> None:
@@ -1239,6 +1389,23 @@ async def _reset_prescan_optics(session_id: str) -> None:
                 msg["type"],
                 exc,
             )
+    try:
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "camera_optics_updated",
+                "session_id": session_id,
+                "zoom_factor": 1.0,
+                "focus_mode": "auto",
+                "focus_position": "auto",
+                "torch_enabled": False,
+                "ev_bias": 0.0,
+                "source": "ai_prescan_reset",
+            },
+            roles={"studio"},
+        )
+    except Exception as exc:
+        logger.debug("Pre-scan studio optics reset broadcast skipped for session=%s: %s", session_id, exc)
 
 
 async def _sleep_with_estop(hub: Any, duration_s: float) -> None:
@@ -1428,6 +1595,57 @@ async def _capture_and_analyze_probe(
         "ev_bias": round(float(ev_bias), 3),
     }
 
+    pair_id = f"prescan_{uuid.uuid4().hex[:8]}"
+    probe_ev_id = f"ps_probe:{pair_id}"
+    t_probe_start = time.monotonic()
+    arg_parts: List[str] = []
+    if arm_deg is not None and not manual_arm:
+        arg_parts.append(f"arm {_clamp_arm_deg(float(arm_deg)):.0f}°")
+    if turntable_deg is not None:
+        arg_parts.append(f"pan {float(turntable_deg):.0f}°")
+    arg_parts.append(f"{exact_zoom:.2f}×")
+    arg_parts.append(f"focus={focus_mode}" if focus_mode == "auto" else f"focus={float(focus_position):.2f}")
+    if torch:
+        arg_parts.append("torch")
+    if abs(float(ev_bias)) >= 0.05:
+        arg_parts.append(f"EV {float(ev_bias):+.1f}")
+    probe_args_summary = " · ".join(arg_parts)
+    probe_args_detail = _compact_prescan_detail(
+        {
+            "arm_deg": arm_deg,
+            "turntable_deg": turntable_deg,
+            "zoom_factor": exact_zoom,
+            "focus_mode": focus_mode,
+            "focus_position": focus_position,
+            "torch": bool(torch),
+            "ev_bias": round(float(ev_bias), 3),
+            "purpose": purpose,
+        }
+    )
+
+    async with hub.session_lock(session_id):
+        d_start = load_session(session_id)
+        ps_start = _normalize_prescan_setup_state(d_start.get("prescan_setup"))
+        ps_start["live_optics"] = dict(optics_dict)
+        ps_start["latest_activity"] = f"Probing {probe_args_summary}…"
+        append_prescan_chat_event(
+            ps_start,
+            {
+                "id": probe_ev_id,
+                "type": "mcp_call",
+                "server": "OrbitScan MCP",
+                "tool": "probe_prescan_view",
+                "status": "running",
+                "ok": None,
+                "args_summary": probe_args_summary,
+                "args_detail": probe_args_detail,
+            },
+        )
+        ps_start["updated_at"] = _now_iso()
+        d_start["prescan_setup"] = ps_start
+        save_session(session_id, d_start)
+    await _broadcast_prescan_setup(session_id, ps_start)
+
     error_or_estop = False
     try:
         if getattr(hub.rig, "_stop_requested", False):
@@ -1464,6 +1682,7 @@ async def _capture_and_analyze_probe(
             focus_position=focus_position,
             torch=torch,
             ev_bias=ev_bias,
+            source="ai_prescan_probe",
         )
 
         await _sleep_with_estop(hub, settle_ms / 1000.0)
@@ -1472,7 +1691,6 @@ async def _capture_and_analyze_probe(
             error_or_estop = True
             raise HTTPException(status_code=409, detail="Rig emergency stop requested before shutter.")
 
-        pair_id = f"prescan_{uuid.uuid4().hex[:8]}"
         upload_ev = asyncio.Event()
         received: List[Dict[str, Any]] = []
         waiters = _get_probe_waiters(hub)
@@ -1580,13 +1798,17 @@ async def _capture_and_analyze_probe(
                 f"{hint_note}"
             )
 
+        preview_rel = _probe_preview_rel(rec)
+        thumb_url = _probe_thumbnail_url(session_id, preview_rel)
         probe_entry: Dict[str, Any] = {
             "id": rec["id"],
             "pair_id": pair_id,
             "purpose": purpose,
             "filename": rec["filename"],
             "saved_path": rec["saved_path"],
-            "image_path": f"scans/{session_id}/{rec['saved_path']}",
+            "preview_path": preview_rel,
+            "thumbnail_url": thumb_url,
+            "image_path": f"scans/{session_id}/{preview_rel or rec['saved_path']}",
             "meta_path": rec.get("meta_path"),
             "pose": actual_pose,
             "optics": probe_optics,
@@ -1596,6 +1818,25 @@ async def _capture_and_analyze_probe(
         }
         if zoom_mismatch_warning:
             probe_entry["zoom_mismatch_warning"] = zoom_mismatch_warning
+
+        res_bits: List[str] = []
+        if actual_cam_zoom is not None:
+            lens_suf = f" {actual_lens}" if actual_lens else ""
+            res_bits.append(f"{actual_cam_zoom:.2f}×{lens_suf}")
+        else:
+            res_bits.append(f"{exact_zoom:.2f}×")
+        fill_pct = analysis.get("part_fill_pct")
+        if isinstance(fill_pct, (int, float)) and not isinstance(fill_pct, bool):
+            res_bits.append(f"fill {fill_pct:.0f}%")
+        elif isinstance(analysis.get("fill_ratio"), (int, float)) and not isinstance(analysis.get("fill_ratio"), bool):
+            res_bits.append(f"fill {float(analysis['fill_ratio']) * 100.0:.0f}%")
+        aruco_cnt = analysis.get("aruco_markers_visible", analysis.get("detected_markers"))
+        if isinstance(aruco_cnt, int) and not isinstance(aruco_cnt, bool):
+            res_bits.append(f"{aruco_cnt} ArUco")
+        if zoom_mismatch_warning:
+            res_bits.append(f"⚠ {zoom_mismatch_warning}")
+        probe_dur_ms = int(max(0.0, (time.monotonic() - t_probe_start) * 1000))
+        probe_res_summary = " · ".join(res_bits)
 
         async with hub.session_lock(session_id):
             data = load_session(session_id)
@@ -1615,14 +1856,61 @@ async def _capture_and_analyze_probe(
                     }
                 )
                 ps["focus_samples"] = fs_list[-24:]
+            ps["live_optics"] = dict(probe_optics)
+            ps["latest_activity"] = f"Probed {probe_res_summary}"[:220]
+            append_prescan_chat_event(
+                ps,
+                {
+                    "id": probe_ev_id,
+                    "type": "mcp_call",
+                    "server": "OrbitScan MCP",
+                    "tool": "probe_prescan_view",
+                    "status": "ok",
+                    "ok": True,
+                    "duration_ms": probe_dur_ms,
+                    "args_summary": probe_args_summary,
+                    "args_detail": probe_args_detail,
+                    "result_summary": probe_res_summary,
+                    "result_detail": _compact_prescan_detail({"optics": probe_optics, "pose": actual_pose, "analysis": analysis}),
+                    "thumbnail_url": thumb_url,
+                },
+            )
             ps["updated_at"] = _now_iso()
             data["prescan_setup"] = ps
             save_session(session_id, data)
 
         await _broadcast_prescan_setup(session_id, ps)
         return probe_entry, analysis, ps
-    except Exception:
+    except Exception as exc:
         error_or_estop = True
+        probe_dur_ms = int(max(0.0, (time.monotonic() - t_probe_start) * 1000))
+        err_detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        try:
+            async with hub.session_lock(session_id):
+                d_err = load_session(session_id)
+                ps_err = _normalize_prescan_setup_state(d_err.get("prescan_setup"))
+                ps_err["live_optics"] = None
+                ps_err["latest_activity"] = ""
+                append_prescan_chat_event(
+                    ps_err,
+                    {
+                        "id": probe_ev_id,
+                        "type": "mcp_call",
+                        "server": "OrbitScan MCP",
+                        "tool": "probe_prescan_view",
+                        "status": "error",
+                        "ok": False,
+                        "duration_ms": probe_dur_ms,
+                        "args_summary": probe_args_summary,
+                        "result_summary": f"Error: {_strip_ctrl_chars(err_detail, max_len=160)}",
+                    },
+                )
+                ps_err["updated_at"] = _now_iso()
+                d_err["prescan_setup"] = ps_err
+                save_session(session_id, d_err)
+            await _broadcast_prescan_setup(session_id, ps_err)
+        except Exception:
+            pass
         raise
     finally:
         if error_or_estop or not keep_optics or getattr(hub.rig, "_stop_requested", False):
@@ -1663,7 +1951,38 @@ async def _transition_to_awaiting_part_removal(
         ps["status"] = "awaiting_part_removal"
         ps["phase"] = "awaiting_part_removal"
         ps["message"] = clean_reason
+        ps["latest_activity"] = "Waiting for calibration decision…"
         ps["calibration_request"] = cal_req
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps_cal_req:{cal_req['id']}",
+                "type": "mcp_call",
+                "server": "OrbitScan MCP",
+                "tool": "request_part_removal_calibration",
+                "status": "ok",
+                "ok": True,
+                "args_summary": clean_reason[:80],
+                "result_summary": "Calibration requested",
+            },
+        )
+        cal_actions: List[Dict[str, str]] = [
+            {"id": "prescan_part_removed", "label": "Part Removed — Calibrate", "cls": "emerald"}
+        ]
+        if allow_override:
+            cal_actions.append({"id": "prescan_override_skip", "label": "Skip & Keep Part (Override)", "cls": "amber"})
+        cal_actions.append({"id": "prescan_cancel", "label": "Cancel", "cls": "ghost"})
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps_cal_msg:{cal_req['id']}",
+                "type": "assistant",
+                "sender": "Pre-Scan Agent",
+                "tone": "warn",
+                "text": clean_reason,
+                "actions": cal_actions,
+            },
+        )
         ps["updated_at"] = _now_iso()
         data["prescan_setup"] = ps
         save_session(session_id, data)
@@ -1723,10 +2042,49 @@ async def _lock_plan_and_maybe_launch(
 
         ps["status"] = "completed" if pending_payload is not None else "ready"
         ps["phase"] = ps["status"]
+        ps["live_optics"] = dict(plan)
+        ps["latest_activity"] = ""
         ps["message"] = (
             f"Locked optics ({plan['zoom_factor']:.2f}×) — starting Auto-Scan."
             if pending_payload is not None
             else f"Locked optics ({plan['zoom_factor']:.2f}×) ready for Auto-Scan."
+        )
+        optics_bits = [
+            f"{plan['zoom_factor']:.2f}×",
+            f"focus={plan['focus_mode']}" if plan["focus_mode"] == "auto" else f"focus={float(plan['focus_position']):.2f}",
+            "torch ON" if plan.get("torch") else ("auto-torch" if plan.get("auto_torch") else "torch OFF"),
+        ]
+        if abs(float(plan.get("ev_bias") or 0.0)) >= 0.05:
+            optics_bits.append(f"EV {float(plan['ev_bias']):+.1f}")
+        apply_summary = " · ".join(optics_bits) + (" · starting scan" if pending_payload is not None else " · applied to camera")
+        apply_ts_ms = int(time.time() * 1000)
+        run_tag = str(ps.get("run_id") or "manual")
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps_apply:{run_tag}:{apply_ts_ms}",
+                "type": "mcp_call",
+                "server": "OrbitScan MCP",
+                "tool": "apply_prescan_optics",
+                "status": "ok",
+                "ok": True,
+                "args_summary": " · ".join(optics_bits),
+                "args_detail": _compact_prescan_detail(plan),
+                "result_summary": apply_summary,
+            },
+        )
+        msg_lines = [ps["message"], f"**Applied:** {apply_summary}"]
+        if plan.get("notes"):
+            msg_lines.append(str(plan["notes"]))
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps_apply_msg:{run_tag}:{apply_ts_ms}",
+                "type": "assistant",
+                "sender": "Pre-Scan Agent",
+                "tone": "ok",
+                "text": "\n\n".join(msg_lines),
+            },
         )
         ps["error"] = None
         ps["updated_at"] = _now_iso()
@@ -1737,6 +2095,20 @@ async def _lock_plan_and_maybe_launch(
         if data.get("calibration_scale_mm_per_unit") is not None:
             scale_val_carry = data.get("calibration_scale_mm_per_unit")
         save_session(session_id, data)
+
+    # Always push locked optics straight to the live phone & Studio UI even when no scan is queued.
+    try:
+        await _apply_prescan_optics(
+            session_id,
+            zoom_factor=plan["zoom_factor"],
+            focus_mode=plan["focus_mode"],
+            focus_position=plan["focus_position"],
+            torch=bool(plan.get("torch", False)),
+            ev_bias=float(plan.get("ev_bias", 0.0)),
+            source="ai_prescan_locked",
+        )
+    except Exception as exc:
+        logger.warning("Failed to push locked pre-scan optics to phone for %s: %s", session_id, exc)
 
     await _broadcast_prescan_setup(session_id, ps, session_data=data)
 
@@ -1789,16 +2161,29 @@ async def start_prescan_setup_then_scan(
     model = str(ai_cfg["model"])
     kind = str(ai_cfg["kind"])
 
+    run_id = f"ps_{uuid.uuid4().hex[:8]}"
+
     async def _fail_closed(detail: str, status_code: int) -> None:
         async with hub.session_lock(session_id):
             d_fail = load_session(session_id)
             ps_fail = _default_prescan_setup()
+            ps_fail["run_id"] = run_id
             ps_fail["status"] = "failed"
             ps_fail["phase"] = "failed"
             ps_fail["ai_provider"] = provider_id
             ps_fail["ai_model"] = model
             ps_fail["error"] = detail
             ps_fail["message"] = detail
+            append_prescan_chat_event(
+                ps_fail,
+                {
+                    "id": f"ps:{run_id}:fail_closed",
+                    "type": "assistant",
+                    "sender": "Pre-Scan Agent",
+                    "tone": "warn",
+                    "text": detail,
+                },
+            )
             ps_fail["updated_at"] = _now_iso()
             d_fail["prescan_setup"] = ps_fail
             save_session(session_id, d_fail)
@@ -1831,13 +2216,33 @@ async def start_prescan_setup_then_scan(
         async with hub.session_lock(session_id):
             data = load_session(session_id)
             ps = _default_prescan_setup()
+            ps["run_id"] = run_id
             ps["status"] = "awaiting_agent"
             ps["phase"] = "awaiting_agent"
             ps["ai_provider"] = provider_id
             ps["ai_model"] = model
+            ps["latest_activity"] = "Waiting for External MCP Agent…"
             ps["message"] = (
                 "Waiting for your External MCP Agent to inspect probe views and apply optics "
                 f"(MCP bundle ready in scans/{session_id}/prescan_probes/mcp.json)."
+            )
+            append_prescan_chat_event(
+                ps,
+                {
+                    "id": f"ps:{run_id}:start",
+                    "type": "milestone",
+                    "stage": "prescan",
+                    "label": f"Pre-Scan Setup · {provider_id} ({model})",
+                },
+            )
+            append_prescan_chat_event(
+                ps,
+                {
+                    "id": f"ps:{run_id}:kickoff",
+                    "type": "assistant",
+                    "sender": "Pre-Scan Agent",
+                    "text": ps["message"],
+                },
             )
             ps["pending_scan_payload"] = payload_copy
             ps["updated_at"] = _now_iso()
@@ -1858,11 +2263,31 @@ async def start_prescan_setup_then_scan(
     async with hub.session_lock(session_id):
         data = load_session(session_id)
         ps = _default_prescan_setup()
+        ps["run_id"] = run_id
         ps["status"] = "probing"
         ps["phase"] = "ai_agent_running"
         ps["ai_provider"] = provider_id
         ps["ai_model"] = model
+        ps["latest_activity"] = f"Starting {provider_id} ({model})…"
         ps["message"] = f"AI Pre-Scan Setup running via {provider_id} ({model})…"
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps:{run_id}:start",
+                "type": "milestone",
+                "stage": "prescan",
+                "label": f"Pre-Scan Setup · {provider_id} ({model})",
+            },
+        )
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps:{run_id}:kickoff",
+                "type": "assistant",
+                "sender": "Pre-Scan Agent",
+                "text": ps["message"],
+            },
+        )
         ps["pending_scan_payload"] = payload_copy
         ps["updated_at"] = _now_iso()
         data["prescan_setup"] = ps
@@ -1940,6 +2365,10 @@ async def get_prescan_setup_status(session_id: str) -> Dict[str, Any]:
         "ai_provider": ai_provider,
         "ai_model": ai_model,
         "camera_capabilities": prescan_agent._format_camera_caps(hub, session_id),
+        "pending_user_messages": [
+            m for m in (ps.get("pending_user_messages") or [])
+            if isinstance(m, dict) and m.get("delivered") is not True
+        ],
         "prescan_setup": ps,
         "prescan_optics_plan": (data.get("auto_pipeline") or {}).get("prescan_optics_plan"),
         "rig_connected": bool(getattr(hub.rig, "connected", False)),
@@ -2107,6 +2536,27 @@ async def analyze_prescan_setup(
         latest = load_session(session_id)
         ps_latest = _normalize_prescan_setup_state(latest.get("prescan_setup"))
         ps_latest["recommended_plan"] = recommended_plan
+        an_bits = [
+            f"zoom {recommended_plan['zoom_factor']:.2f}×",
+            f"focus={recommended_plan['focus_mode']}" if recommended_plan["focus_mode"] == "auto" else f"focus={float(recommended_plan['focus_position']):.2f}",
+            "torch ON" if recommended_plan.get("torch") else "torch OFF",
+        ]
+        if recommended_plan.get("calibration_needed"):
+            an_bits.append("cal needed")
+        append_prescan_chat_event(
+            ps_latest,
+            {
+                "id": f"ps_analyze:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                "type": "mcp_call",
+                "server": "OrbitScan MCP",
+                "tool": "run_prescan_optics_analysis",
+                "status": "ok",
+                "ok": True,
+                "args_summary": f"{len(flat_probes)} probe{'s' if len(flat_probes) != 1 else ''}",
+                "result_summary": " · ".join(an_bits),
+                "result_detail": _compact_prescan_detail(recommended_plan),
+            },
+        )
         ps_latest["updated_at"] = _now_iso()
         latest["prescan_setup"] = ps_latest
         save_session(session_id, latest)
@@ -2231,6 +2681,18 @@ async def acknowledge_prescan_calibration(
             ps_cal["status"] = "calibrating"
             ps_cal["phase"] = "calibrating"
             ps_cal["message"] = "Capturing 1.00× empty-platter mat scale calibration…"
+            ps_cal["latest_activity"] = "Calibrating empty platter at 1.00×…"
+            usr_txt = "Part removed — calibrate empty platter" + (f": {user_note}" if user_note else "")
+            append_prescan_chat_event(
+                ps_cal,
+                {
+                    "id": f"ps_ack_rem:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                    "type": "user",
+                    "sender": "You",
+                    "text": usr_txt,
+                    "delivery_tag": "Calibration confirmed",
+                },
+            )
             ps_cal["updated_at"] = _now_iso()
             d_cal["prescan_setup"] = ps_cal
             save_session(session_id, d_cal)
@@ -2289,6 +2751,21 @@ async def acknowledge_prescan_calibration(
             ps_done["status"] = "awaiting_part_replace"
             ps_done["phase"] = "awaiting_part_replace"
             ps_done["message"] = "Scale calibrated — place the part back on the platter and click Start Scan."
+            ps_done["latest_activity"] = "Waiting for part replacement…"
+            append_prescan_chat_event(
+                ps_done,
+                {
+                    "id": f"ps_cal_done:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                    "type": "assistant",
+                    "sender": "Pre-Scan Agent",
+                    "tone": "ok",
+                    "text": ps_done["message"],
+                    "actions": [
+                        {"id": "prescan_part_replaced", "label": "Part Placed Back — Start Scan", "cls": "primary"},
+                        {"id": "prescan_cancel", "label": "Cancel", "cls": "ghost"},
+                    ],
+                },
+            )
             ps_done["updated_at"] = _now_iso()
             d_done["prescan_setup"] = ps_done
             save_session(session_id, d_done)
@@ -2311,6 +2788,22 @@ async def acknowledge_prescan_calibration(
                 status_code=400,
                 detail="Calibration override is disabled for this request.",
             )
+        async with hub.session_lock(session_id):
+            d_ov = load_session(session_id)
+            ps_ov = _normalize_prescan_setup_state(d_ov.get("prescan_setup"))
+            append_prescan_chat_event(
+                ps_ov,
+                {
+                    "id": f"ps_ack_ov:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                    "type": "user",
+                    "sender": "You",
+                    "text": "Skipped empty-platter calibration (override)" + (f": {user_note}" if user_note else ""),
+                    "delivery_tag": "Override applied",
+                },
+            )
+            ps_ov["updated_at"] = _now_iso()
+            d_ov["prescan_setup"] = ps_ov
+            save_session(session_id, d_ov)
         base_plan = (
             ps.get("applied_plan")
             or ps.get("recommended_plan")
@@ -2337,6 +2830,22 @@ async def acknowledge_prescan_calibration(
         }
 
     # action == "part_replaced"
+    async with hub.session_lock(session_id):
+        d_rp = load_session(session_id)
+        ps_rp = _normalize_prescan_setup_state(d_rp.get("prescan_setup"))
+        append_prescan_chat_event(
+            ps_rp,
+            {
+                "id": f"ps_ack_rep:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                "type": "user",
+                "sender": "You",
+                "text": "Part placed back on turntable — start scan" + (f": {user_note}" if user_note else ""),
+                "delivery_tag": "Starting scan",
+            },
+        )
+        ps_rp["updated_at"] = _now_iso()
+        d_rp["prescan_setup"] = ps_rp
+        save_session(session_id, d_rp)
     base_plan = (
         ps.get("applied_plan")
         or ps.get("recommended_plan")
@@ -2444,7 +2953,19 @@ async def cancel_prescan_setup(session_id: str) -> Dict[str, Any]:
         ps["status"] = "cancelled"
         ps["phase"] = "cancelled"
         ps["pending_scan_payload"] = None
+        ps["live_optics"] = None
+        ps["latest_activity"] = ""
         ps["message"] = "AI pre-scan setup cancelled."
+        append_prescan_chat_event(
+            ps,
+            {
+                "id": f"ps_cancel:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                "type": "assistant",
+                "sender": "Pre-Scan Agent",
+                "tone": "warn",
+                "text": "AI pre-scan setup cancelled. Camera optics reset to 1.0× default.",
+            },
+        )
         ps["updated_at"] = _now_iso()
         data["prescan_setup"] = ps
         save_session(session_id, data)
@@ -2456,4 +2977,106 @@ async def cancel_prescan_setup(session_id: str) -> Dict[str, Any]:
         "status": "cancelled",
         "was_running": was_running,
         "prescan_setup": ps,
+    }
+
+
+@router.post("/api/sessions/{session_id}/prescan-setup/reply")
+async def reply_to_prescan_setup(
+    session_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    """Send a live user steering message or reply to the active AI Pre-Scan Setup agent."""
+    from backend.cad_agent.providers import _find_t3_bin, _t3_subprocess_env
+
+    body = payload if isinstance(payload, dict) else {}
+    raw_msg = body.get("message")
+    if not isinstance(raw_msg, str):
+        raise HTTPException(status_code=400, detail="message must be a non-empty string")
+    clean_msg = raw_msg.replace("\x00", "").strip()
+    if not clean_msg or len(clean_msg) > 3000:
+        raise HTTPException(status_code=400, detail="message must be 1 to 3000 characters")
+
+    raw_cid = str(body.get("client_message_id") or "").strip()
+    ev_id = raw_cid if _CLIENT_MSG_ID_RE.match(raw_cid) else f"ps_usr_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+
+    hub = _require_ctx("get_hub")()
+    load_session = _require_ctx("load_session")
+    save_session = _require_ctx("save_session")
+    sdir = Path(_require_ctx("session_dir")(session_id))
+    data = load_session(session_id)
+    ps_snap = _normalize_prescan_setup_state(data.get("prescan_setup"))
+    if str(ps_snap.get("status") or "").lower() not in ACTIVE_PRESCAN_REPLY_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail="AI Pre-Scan Setup is not currently active for this session.",
+        )
+
+    thread_id = str(ps_snap.get("agent_thread_id") or "").strip()
+    queue_entry: Optional[Dict[str, Any]] = None
+    if thread_id:
+        t3_bin = _find_t3_bin()
+        if not t3_bin:
+            raise HTTPException(status_code=400, detail="T3 Code CLI ('t3') not found.")
+        root_dir = Path(__file__).resolve().parent.parent
+        proc = await asyncio.to_thread(
+            _run_cmd,
+            [t3_bin, "thread", "send", "--", thread_id, clean_msg],
+            cwd=str(root_dir),
+            env=_t3_subprocess_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            err_txt = _strip_ctrl_chars(proc.stderr or proc.stdout or f"exit {proc.returncode}", max_len=240)
+            raise HTTPException(status_code=500, detail=f"Failed to send reply to T3 thread: {err_txt}")
+        delivery_mode = "live_thread"
+        delivery_tag = "Sent to live thread (next turn)"
+    else:
+        queue_entry = {
+            "id": ev_id,
+            "text": clean_msg,
+            "ts": round(time.time(), 3),
+            "delivered": False,
+        }
+        try:
+            probes_dir = _resolve_prescan_probes_dir(sdir, create=True)
+            um_path = _reject_symlink_chain(probes_dir / "user_messages.md", probes_dir, "prescan user_messages.md")
+            existing = um_path.read_text(encoding="utf-8") if um_path.is_file() else "# Live Operator Steering Messages\n\n"
+            block = f"## {_now_iso()}\n{clean_msg}\n\n"
+            await asyncio.to_thread(_atomic_write_text_safe, um_path, probes_dir, existing + block, "prescan user_messages.md")
+        except Exception as exc:
+            logger.debug("Could not write prescan user_messages.md for %s: %s", session_id, exc)
+        delivery_mode = "queued_next_round"
+        delivery_tag = "Queued for agent (next turn)"
+
+    async with hub.session_lock(session_id):
+        latest = load_session(session_id)
+        ps_out = _normalize_prescan_setup_state(latest.get("prescan_setup"))
+        if queue_entry is not None:
+            pending_list = list(ps_out.get("pending_user_messages") or [])
+            pending_list.append(queue_entry)
+            ps_out["pending_user_messages"] = pending_list[-50:]
+        append_prescan_chat_event(
+            ps_out,
+            {
+                "id": ev_id,
+                "type": "user",
+                "sender": "You",
+                "text": clean_msg,
+                "delivery_mode": delivery_mode,
+                "delivery_tag": delivery_tag,
+            },
+        )
+        ps_out["updated_at"] = _now_iso()
+        latest["prescan_setup"] = ps_out
+        save_session(session_id, latest)
+
+    await _broadcast_prescan_setup(session_id, ps_out)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "delivery_mode": delivery_mode,
+        "delivery_tag": delivery_tag,
+        "prescan_setup": ps_out,
     }

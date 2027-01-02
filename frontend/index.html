@@ -2666,6 +2666,22 @@
       font-size: 10.5px; font-weight: 800;
     }
     .studio-phone-pip-lock[hidden] { display: none; }
+    .studio-phone-pip-zoom {
+      position: absolute; top: 6px; right: 6px; z-index: 3;
+      padding: 2px 7px; border-radius: 6px;
+      background: rgba(7, 11, 18, 0.78); border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #f8fafc; font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums;
+      pointer-events: none;
+    }
+    .studio-phone-pip-zoom[data-source="ai"] {
+      background: rgba(6, 78, 99, 0.88); border-color: var(--cyan); color: #cffafe;
+    }
+    .studio-phone-pip-zoom[hidden] { display: none; }
+    .pip-zoom-custom-pill, .remote-zoom-custom-badge {
+      display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 6px;
+      background: rgba(34, 211, 238, 0.2); border: 1px solid var(--cyan); color: var(--cyan);
+      font-size: 10.5px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
     .studio-phone-pip-controls {
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; padding: 8px;
     }
@@ -3827,6 +3843,7 @@
           <div id="studioPhonePipStage" class="studio-phone-pip-stage">
             <div id="studioLiveFrame" class="studio-live-frame">
               <span id="studioPhonePipLockBadge" class="studio-phone-pip-lock" hidden>AE/AF Lock</span>
+              <span id="studioPhonePipZoomBadge" class="studio-phone-pip-zoom" data-testid="phone-pip-zoom-badge" hidden>1.0×</span>
               <div id="studioPlatterReticle" class="platter-reticle" data-testid="stage-platter-reticle" aria-hidden="true" hidden>
                 <i class="ring r1"></i><i class="ring r2"></i><i class="ring r3"></i><i class="line h"></i><i class="line v"></i>
               </div>

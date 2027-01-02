@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
@@ -192,6 +193,7 @@ def test_prescan_routes_auth_matrix_100_percent_coverage() -> None:
         ("POST", "/api/sessions/{session_id}/prescan-setup/calibration-ack"),
         ("POST", "/api/sessions/{session_id}/prescan-setup/apply"),
         ("POST", "/api/sessions/{session_id}/prescan-setup/cancel"),
+        ("POST", "/api/sessions/{session_id}/prescan-setup/reply"),
     ]
     for method, template in expected:
         concrete = template.replace("{session_id}", "scan_demo_123")
@@ -583,3 +585,151 @@ def test_probe_records_camera_meta_and_flags_zoom_mismatch(
         assert probe["optics"]["actual_lens"] == "wide"
         assert probe["optics"]["zoom_mismatch"] is True
         assert "0.50 ultra-wide stop" in probe["zoom_mismatch_warning"]
+
+
+def test_prescan_chat_events_thumbnails_camera_optics_ws_locked_apply_and_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end route checks: preview file allowlist, camera_optics_updated WS, locked optics push, chat_events, and /reply."""
+    scans_dir, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
+    _install_auto_probe_upload_broadcast(monkeypatch, ws_events, also_handle_scan_shots=True)
+    monkeypatch.setattr(notifier, "notify_event", lambda *a, **kw: asyncio.sleep(0, result={"ok": True}))
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Derbi Cowl Live Test"}).json()["id"]
+
+        # 1. Probe emits running -> ok mcp_call with thumbnail_url + camera_optics_updated to studio
+        ws_events.clear()
+        r_p = client.post(
+            f"/api/sessions/{sid}/prescan-setup/probe",
+            json={"zoom_factor": 0.65, "settle_ms": 0},
+        )
+        assert r_p.status_code == 200, r_p.text
+        probe = r_p.json()["probe"]
+        assert probe["preview_path"].startswith("prescan_probes/")
+        assert probe["thumbnail_url"] == f"/api/sessions/{sid}/files/{probe['preview_path']}"
+
+        # Studio WS receives camera_optics_updated for probe (0.65) and reset (1.0)
+        optics_evts = [e["msg"] for e in ws_events if e["msg"].get("type") == "camera_optics_updated"]
+        assert any(m.get("zoom_factor") == 0.65 and m.get("source") == "ai_prescan_probe" for m in optics_evts)
+        assert optics_evts[-1]["zoom_factor"] == 1.0 and optics_evts[-1]["source"] == "ai_prescan_reset"
+
+        # Preview image endpoint serves JPEG bytes and blocks .json / traversal
+        r_img = client.get(probe["thumbnail_url"])
+        assert r_img.status_code == 200
+        assert r_img.headers["content-type"].startswith("image/jpeg")
+        meta_rel = probe["meta_path"]
+        assert client.get(f"/api/sessions/{sid}/files/{meta_rel}").status_code == 404
+        assert client.get(f"/api/sessions/{sid}/files/prescan_probes/../../session.json").status_code in (400, 404)
+
+        # /reply rejects inactive session with 409 and invalid body with 400
+        assert client.post(f"/api/sessions/{sid}/prescan-setup/reply", json={"message": "hi"}).status_code == 409
+        assert client.post(f"/api/sessions/{sid}/prescan-setup/reply", json={"message": "   "}).status_code == 400
+
+        # 2. analyze + request-calibration populate chat_events with inline actions
+        assert client.post(f"/api/sessions/{sid}/prescan-setup/analyze", json={}).status_code == 200
+        r_cal = client.post(
+            f"/api/sessions/{sid}/prescan-setup/request-calibration",
+            json={"reason": "Test cal request", "allow_override": True},
+        )
+        assert r_cal.status_code == 200
+        evs = r_cal.json()["prescan_setup"]["chat_events"]
+        assert any(e["type"] == "mcp_call" and e["tool"] == "probe_prescan_view" and e["thumbnail_url"] == probe["thumbnail_url"] for e in evs)
+        assert any(e["type"] == "mcp_call" and e["tool"] == "run_prescan_optics_analysis" for e in evs)
+        cal_msg = next(e for e in evs if e["type"] == "assistant" and e.get("actions"))
+        assert {a["id"] for a in cal_msg["actions"]} == {"prescan_part_removed", "prescan_override_skip", "prescan_cancel"}
+
+        # 3. /reply queued mode persists user_messages.md & pending_user_messages + client_message_id dedup
+        r_rep = client.post(
+            f"/api/sessions/{sid}/prescan-setup/reply",
+            json={"message": "Watch the upper nose edge", "client_message_id": "cid_test_1"},
+        )
+        assert r_rep.status_code == 200, r_rep.text
+        assert r_rep.json()["delivery_mode"] == "queued_next_round"
+        um_path = scans_dir / sid / "prescan_probes" / "user_messages.md"
+        assert um_path.is_file() and "Watch the upper nose edge" in um_path.read_text(encoding="utf-8")
+        st_rep = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
+        assert len(st_rep["pending_user_messages"]) == 1
+        assert sum(1 for e in st_rep["prescan_setup"]["chat_events"] if e.get("id") == "cid_test_1") == 1
+
+        # 4. /reply T3 live thread mode invokes `t3 thread send`
+        sess_file = scans_dir / sid / "session.json"
+        sd = json.loads(sess_file.read_text(encoding="utf-8"))
+        sd["prescan_setup"]["agent_thread_id"] = "thr_live_99"
+        sess_file.write_text(json.dumps(sd), encoding="utf-8")
+        sent_cmds: List[List[str]] = []
+
+        class _FakeProc:
+            returncode = 0
+            stdout = "{}"
+            stderr = ""
+
+        monkeypatch.setattr("backend.cad_agent.providers._find_t3_bin", lambda: "/usr/local/bin/t3")
+        monkeypatch.setattr(prescan_routes, "_run_cmd", lambda cmd, **_kw: (sent_cmds.append(list(cmd)) or _FakeProc()))
+        r_t3 = client.post(
+            f"/api/sessions/{sid}/prescan-setup/reply",
+            json={"message": "Try 0.50x ultra-wide", "client_message_id": "cid_t3_1"},
+        )
+        assert r_t3.status_code == 200, r_t3.text
+        assert r_t3.json()["delivery_mode"] == "live_thread"
+        assert sent_cmds and sent_cmds[0][1:5] == ["thread", "send", "--", "thr_live_99"]
+
+        # 5. /apply with NO queued scan STILL pushes locked optics immediately to phone & studio UI!
+        ws_events.clear()
+        r_apply = client.post(
+            f"/api/sessions/{sid}/prescan-setup/apply",
+            json={
+                "zoom_factor": 0.5,
+                "focus_mode": "auto",
+                "torch": False,
+                "auto_torch": False,
+                "start_queued_scan": False,
+                "notes": "Native ultra-wide",
+            },
+        )
+        assert r_apply.status_code == 200, r_apply.text
+        assert any(e["msg"] == {"type": "set_zoom", "zoom": 0.5} for e in ws_events)
+        assert any(
+            e["msg"].get("type") == "camera_optics_updated"
+            and e["msg"].get("zoom_factor") == 0.5
+            and e["msg"].get("source") == "ai_prescan_locked"
+            for e in ws_events
+        )
+        apply_evs = r_apply.json()["prescan_setup"]["chat_events"]
+        assert any(e["type"] == "mcp_call" and e["tool"] == "apply_prescan_optics" for e in apply_evs)
+
+        # 6. Auto-Scan honors AI focus_mode='auto' (auto_focus_platter=False) & auto_torch=False
+        ws_events.clear()
+        r_scan = client.post(
+            f"/api/sessions/{sid}/auto-scan/start",
+            json={
+                "elevation_angles": [25.0],
+                "shots_per_ring": 4,
+                "settle_ms": 0,
+                "auto_reconstruct": False,
+                "auto_focus_platter": True,
+                "auto_torch": True,
+                "dry_run": False,
+            },
+        )
+        assert r_scan.status_code == 200, r_scan.text
+        _wait_until(
+            lambda: (
+                server.hub.auto_scan_tasks.get(sid) is None
+                or server.hub.auto_scan_tasks[sid].done()
+            ),
+            timeout_s=8.0,
+        )
+        focus_msgs = [e["msg"]["focus_position"] for e in ws_events if e["msg"].get("type") == "set_focus"]
+        assert "platter" not in focus_msgs, f"AI focus_mode=auto must NOT trigger platter focus lock: {focus_msgs}"
+        assert "auto" in focus_msgs
+        torch_msgs = [e["msg"]["enabled"] for e in ws_events if e["msg"].get("type") == "set_torch"]
+        assert True not in torch_msgs, f"AI auto_torch=False must NOT turn torch ON on low ring: {torch_msgs}"
+
+        # 7. /cancel emits warning assistant message in chat_events
+        r_can = client.post(f"/api/sessions/{sid}/prescan-setup/cancel")
+        assert r_can.status_code == 200
+        assert any(
+            e["type"] == "assistant" and "cancelled" in str(e.get("text") or "").lower()
+            for e in r_can.json()["prescan_setup"]["chat_events"]
+        )
