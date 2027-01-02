@@ -560,12 +560,26 @@ describe("createPreflightModalController", () => {
     assert.equal(modalEl.hidden, true);
     assert.ok(closeCalls >= 3);
 
-    // Studio Defaults mode shows Studio Defaults title, checks pfSaveAsDefaults, hides Launch
-    liveState.providerConfigured = true;
+    // Studio Defaults mode shows Studio Defaults title, checks pfSaveAsDefaults, hides Launch, Part Name & readiness badge
+    liveState.providerConfigured = false;
     ctrl.open({ mode: "studio_defaults" });
     assert.equal(modalEl.byId("preflightTitle").textContent, "Studio Defaults");
     assert.equal(modalEl.byId("pfSaveAsDefaults").checked, true);
     assert.equal(modalEl.byId("btnPreflightLaunch").hidden, true);
+    assert.equal(modalEl.byId("pfPartName"), null);
+    assert.equal(modalEl.byId("pfReadinessBadge").hidden, true);
+
+    // CAD Engineering Brief (edit_brief) narrows to CAD context without duplicating Stage 1 controls
+    liveState.providerConfigured = true;
+    ctrl.open({ mode: "edit_brief" });
+    assert.equal(modalEl.byId("preflightTitle").textContent, "CAD Engineering Brief");
+    assert.equal(modalEl.byId("pfPartName"), null);
+    assert.equal(modalEl.byId("pfMatPreset"), null);
+    assert.equal(modalEl.byId("pfMaterialSelect"), null);
+    assert.equal(modalEl.byId("pfPrinterSelect"), null);
+    assert.ok(modalEl.byId("pfPurpose"));
+    assert.ok(modalEl.byId("pfFeatureFlags"));
+    assert.ok(modalEl.byId("pfCheckpointsGrid"));
 
     // Configure button closes modal and calls onOpenSettings
     modalEl.byId("pfBtnConfigure").click();

@@ -14,7 +14,9 @@ import { normalizeSupportMaterial, supportMaterialSummary } from "./preflight_mo
 import {
   DEFAULT_CHECKPOINTS,
   normalizeCheckpoints,
+  normalizePipelineOverrides,
   renderCheckpointsFieldset,
+  renderPostRunPipelinesSelector,
   resolveCheckpointSummary,
   summarizeEnabledCheckpoints,
 } from "./checkpoints.js";
@@ -71,26 +73,35 @@ function sanitizeHexColor(rawHex) {
 
 export function filamentColorDotEmoji(colorName) {
   const key = String(colorName || "").trim().toLowerCase();
-  return COLOR_DOT_EMOJI[key] || "🔘";
+  if (!key) return "🔘";
+  if (COLOR_DOT_EMOJI[key]) return COLOR_DOT_EMOJI[key];
+  for (const [word, emoji] of Object.entries(COLOR_DOT_EMOJI)) {
+    if (key.includes(word)) return emoji;
+  }
+  return "🔘";
+}
+
+function shortenSlotLabel(rawSlot) {
+  const s = String(rawSlot || "").trim();
+  if (!s) return "Slot";
+  const amsMatch = s.match(/^AMS\s*(\d+)\s*[·•:\-]\s*Slot\s*(\d+)$/i);
+  if (amsMatch) return `AMS ${amsMatch[1]}·${amsMatch[2]}`;
+  return s;
 }
 
 export function formatStage1FilamentOption(tray) {
   if (!tray || typeof tray !== "object") return "Filament";
   const dot = filamentColorDotEmoji(tray.color_name);
-  const slot = String(tray.slot_label || tray.slot_key || "Slot").trim();
-  const name = String(tray.filament_name || tray.material || "Filament").trim();
-  const safeHex = sanitizeHexColor(tray.color_hex);
+  const rawSlot = tray.unit_label && tray.slot_label
+    ? `${tray.unit_label} · ${tray.slot_label}`
+    : (tray.slot_label || tray.slot_key || "Slot");
+  const slot = shortenSlotLabel(rawSlot);
+  const rawName = String(tray.filament_name || tray.material || "Filament").trim();
+  const shortName = rawName.replace(/^Bambu\s+/i, "").trim() || rawName;
   const colorName = String(tray.color_name || "").trim();
-  let colorPart = "";
-  if (colorName && safeHex) colorPart = ` — ${colorName} (${safeHex})`;
-  else if (colorName) colorPart = ` — ${colorName}`;
-  else if (safeHex) colorPart = ` — ${safeHex}`;
-  const remain = Number(tray.remain_pct);
-  const remainPart = (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(remain) && remain >= 0)
-    ? ` · ${Math.max(0, Math.min(100, Math.round(remain)))}%`
-    : "";
-  const activePart = tray.is_active ? " [Active]" : "";
-  return `${dot} ${slot} · ${name}${colorPart}${remainPart}${activePart}`;
+  const colorPart = colorName ? ` (${colorName})` : "";
+  const activePart = tray.is_active ? " ★" : "";
+  return `${dot} ${slot} · ${shortName}${colorPart}${activePart}`;
 }
 
 export function mapTrayMaterialToStudioMaterial(rawMaterial) {
@@ -150,7 +161,8 @@ export function isProjectEmpty(session) {
 }
 
 /** The one-line summary shown while the setup is collapsed. */
-export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false, checkpointsSummary = "", skipAutoPipelines = false } = {}) {
+export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false, checkpointsSummary = "", skipAutoPipelines = false, pipelineOverridesMode = "auto" } = {}) {
+  const effectiveMode = skipAutoPipelines ? "none" : (pipelineOverridesMode || "auto");
   const chips = [
     { key: "name", text: name },
     { key: "quality", text: quality },
@@ -160,7 +172,8 @@ export function summarizeSetup({ name = "", quality = "", dualPass = false, surf
     { key: "goal", text: GOAL_LABELS[goal] || "" },
     { key: "autopilot", text: autopilot ? "Autopilot on" : "" },
     checkpointsSummary && { key: "checkpoints", text: checkpointsSummary },
-    skipAutoPipelines && { key: "skip_auto_pipelines", text: "Auto-pipelines off", warn: true },
+    effectiveMode === "none" && { key: "skip_auto_pipelines", text: "Auto-pipelines off", warn: true },
+    effectiveMode === "custom" && { key: "pipeline_overrides", text: "Custom pipelines" },
     needsArm && { key: "arm", text: "AI rig not armed", warn: true },
     { key: "notes", text: String(notes).trim() ? `Notes: ${String(notes).trim().replace(/\s+/g, " ")}` : "" },
   ];
@@ -333,16 +346,18 @@ export function createSetupPanel({
     dot.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid rgba(255,255,255,0.45);background-color:${safeHex || "#64748b"};flex-shrink:0;`;
 
     const parts = [];
-    if (tray.unit_label && tray.slot_label) parts.push(`${tray.unit_label} · ${tray.slot_label}`);
-    else if (tray.slot_label) parts.push(String(tray.slot_label));
-    parts.push(String(tray.filament_name || tray.material || "Filament"));
     const colorName = String(tray.color_name || "").trim();
-    if (colorName && safeHex) parts.push(`${colorName} (${safeHex})`);
-    else if (colorName) parts.push(colorName);
-    else if (safeHex) parts.push(safeHex);
+    if (colorName) parts.push(colorName);
+    if (safeHex) parts.push(safeHex);
     const remain = Number(tray.remain_pct);
     if (tray.remain_pct !== null && tray.remain_pct !== undefined && Number.isFinite(remain) && remain >= 0) {
-      parts.push(`${Math.max(0, Math.min(100, Math.round(remain)))}%`);
+      parts.push(`${Math.max(0, Math.min(100, Math.round(remain)))}% left`);
+    }
+    if (tray.is_active) parts.push("Active spool");
+    if (!parts.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
     }
     const textEl = doc.createElement("span");
     textEl.textContent = parts.join(" · ");
@@ -390,9 +405,17 @@ export function createSetupPanel({
     return normalizeCheckpoints(saveTimer?.patch?.checkpoints ?? session()?.auto_pipeline?.checkpoints);
   }
 
+  function pipelineOverridesState() {
+    if (draft) {
+      return normalizePipelineOverrides(draft.pipelineOverrides, draft.skipAutoPipelines);
+    }
+    const rawOv = saveTimer?.patch?.pipeline_overrides ?? session()?.auto_pipeline?.pipeline_overrides;
+    const rawSkip = saveTimer?.patch?.skip_auto_pipelines ?? session()?.auto_pipeline?.skip_auto_pipelines;
+    return normalizePipelineOverrides(rawOv, rawSkip);
+  }
+
   function skipAutoPipelinesState() {
-    if (draft) return Boolean(draft.skipAutoPipelines);
-    return Boolean(saveTimer?.patch?.skip_auto_pipelines ?? session()?.auto_pipeline?.skip_auto_pipelines);
+    return pipelineOverridesState().mode === "none";
   }
 
   function isOpen() {
@@ -412,7 +435,8 @@ export function createSetupPanel({
     const s = session();
     const ap = autopilotState();
     const chkValues = checkpointsState();
-    const skipAuto = skipAutoPipelinesState();
+    const pipeOv = pipelineOverridesState();
+    const skipAuto = pipeOv.mode === "none";
     const empty = isProjectEmpty(s);
     const open = isOpen();
 
@@ -431,15 +455,23 @@ export function createSetupPanel({
     }
     $("s1PartName").placeholder = !draft && empty ? (s?.name || UNTITLED_NAME) : "e.g. Clamp Bracket v2";
 
+    const advSummary = $("s1AdvCaptureSummary");
+    if (advSummary) {
+      const scaleText = $("s1ScaleSelect")?.selectedOptions?.[0]?.textContent?.replace(/\s*\([^)]*\)/g, "")?.trim() || "ArUco Standard";
+      const surfText = $("s1SurfaceSelect")?.value === "smooth_plastic" ? "Smooth Plastic" : "Standard";
+      const dualText = $("s1DualPass")?.checked ? "Dual-Pass" : "Single-Pass";
+      advSummary.textContent = `${scaleText} · ${surfText} · ${dualText}`;
+    }
+
     const chkGrid = $("s1CheckpointsGrid");
     if (chkGrid) {
       renderCheckpointsFieldset(doc, chkGrid, {
         idPrefix: "s1Chk",
+        layout: "pills",
         values: chkValues,
         disabled: pendingSession,
         statusByGate: draft ? null : resolveCheckpointSummary(s),
-        showSkipAutoPipelines: true,
-        skipAutoPipelines: skipAuto,
+        showSkipAutoPipelines: false,
         onChange: (next) => {
           if (draft) {
             draft.checkpoints = next;
@@ -448,14 +480,30 @@ export function createSetupPanel({
           }
           sync();
         },
-        onSkipAutoPipelinesChange: (checked) => {
+      });
+    }
+
+    const postRunHost = $("s1PostRunPipelinesHost");
+    if (postRunHost) {
+      renderPostRunPipelinesSelector(doc, postRunHost, {
+        pipelines: Array.isArray(state.pipelines) ? state.pipelines : [],
+        autoPrintArmed: Boolean(state.autoPrintArmed),
+        pipelineOverrides: pipeOv,
+        skipAutoPipelines: skipAuto,
+        disabled: pendingSession,
+        onChange: ({ skip_auto_pipelines, pipeline_overrides }) => {
           if (draft) {
-            draft.skipAutoPipelines = Boolean(checked);
+            draft.skipAutoPipelines = Boolean(skip_auto_pipelines);
+            draft.pipelineOverrides = normalizePipelineOverrides(pipeline_overrides, skip_auto_pipelines);
           } else {
-            saveNow({ skip_auto_pipelines: Boolean(checked) });
+            saveNow({
+              skip_auto_pipelines: Boolean(skip_auto_pipelines),
+              pipeline_overrides: normalizePipelineOverrides(pipeline_overrides, skip_auto_pipelines),
+            });
           }
           sync();
         },
+        onOpenExtensions: () => callbacks.openExtensionsPipelines?.(),
       });
     }
 
@@ -472,6 +520,7 @@ export function createSetupPanel({
       autopilot: ap.enabled,
       checkpointsSummary: summarizeEnabledCheckpoints(chkValues),
       skipAutoPipelines: skipAuto,
+      pipelineOverridesMode: pipeOv.mode,
       needsArm: ap.enabled && (ap.infill || ap.cad) && !armed,
     });
     $("s1SetupChips").replaceChildren(...chips.map((c) => {
@@ -549,8 +598,9 @@ export function createSetupPanel({
         },
         checkpoints: normalizeCheckpoints(defs.default_checkpoints || DEFAULT_CHECKPOINTS),
         skipAutoPipelines: false,
+        pipelineOverrides: normalizePipelineOverrides(null, false),
       };
-      $("s1PartName").value = values.fresh ? "" : displayNameForInput(session()?.name || values.name);
+      $("s1PartName").value = "";
       $("s1AgentNotes").value = "";
       $("s1ScaleSelect").value = MAT_PRESETS.includes(defs.default_mat_preset) ? defs.default_mat_preset : "standard";
       $("s1SurfaceSelect").value = defs.default_surface_mode === "smooth_plastic" ? "smooth_plastic" : "standard";
@@ -600,6 +650,7 @@ export function createSetupPanel({
       supportMaterial: normalizeSupportMaterial($("s1SupportMaterial").value),
       checkpoints: checkpointsState(),
       skipAutoPipelines: skipAutoPipelinesState(),
+      pipelineOverrides: pipelineOverridesState(),
       goal: pressedGoal(),
       notes: $("s1AgentNotes").value.trim(),
       scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",
@@ -666,6 +717,11 @@ export function createSetupPanel({
     on("btnS1CalibrateRig", "click", () => $("btnOpenRigCalWizard")?.click());
     on("btnS1ArmAiRig", "click", (e) => callbacks.toggleArmAiRig?.(e.currentTarget));
     on("btnS1SyncFilaments", "click", (e) => callbacks.syncPrinterFilaments?.(e.currentTarget));
+    on("btnS1JumpPolyBudget", "click", () => {
+      const target = $("reconPolyBudgetRow") || $("reconDetail");
+      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      $("reconPolyBudgetSelect")?.focus?.();
+    });
 
     const handleNameEdit = (e) => {
       if (draft || !session()?.id) return;

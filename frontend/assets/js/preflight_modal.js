@@ -14,6 +14,7 @@ import {
   checkpointsEqual,
   countEnabledCheckpoints,
   normalizeCheckpoints,
+  normalizePipelineOverrides,
   renderCheckpointsFieldset,
 } from "./checkpoints.js";
 
@@ -700,6 +701,9 @@ export function createPreflightModalController({
     const skipAutoPipelines = useDefsDirectly
       ? false
       : Boolean(live.skipAutoPipelines ?? live.autoPipeline?.skip_auto_pipelines);
+    const pipelineOverrides = useDefsDirectly
+      ? normalizePipelineOverrides(null, false)
+      : normalizePipelineOverrides(live.pipelineOverrides ?? live.autoPipeline?.pipeline_overrides, skipAutoPipelines);
 
     initialSkipPreflight = defs.skip_preflight_when_defaults_ready;
     const aiProvider = String(live.provider || "").trim();
@@ -729,7 +733,8 @@ export function createPreflightModalController({
       autopilotAutoCad,
       autopilotNbvInfill,
       checkpoints,
-      skipAutoPipelines,
+      skipAutoPipelines: pipelineOverrides.mode === "none",
+      pipelineOverrides,
       aiProvider,
       model,
       saveAsDefaults: mode === "studio_defaults",
@@ -797,6 +802,10 @@ export function createPreflightModalController({
       supportMaterial: normalizeSupportMaterial(draft.supportMaterial),
       checkpoints: normalizeCheckpoints(draft.checkpoints),
       skipAutoPipelines: Boolean(draft.skipAutoPipelines),
+      pipelineOverrides: normalizePipelineOverrides(
+        draft.skipAutoPipelines ? { ...draft.pipelineOverrides, mode: "none" } : (draft.pipelineOverrides?.mode === "none" ? { ...draft.pipelineOverrides, mode: "auto" } : draft.pipelineOverrides),
+        Boolean(draft.skipAutoPipelines)
+      ),
       goal: draft.goal,
       purpose: draft.purpose.trim().slice(0, 400),
       notes: draft.notes,
@@ -848,16 +857,21 @@ export function createPreflightModalController({
     const live = readLiveState();
     const readiness = computeDraftReadiness(live);
 
-    // Header readiness badge
+    // Header readiness badge (hidden in global studio_defaults mode)
     if (refs.readinessBadge) {
-      if (readiness.blockingCount > 0) {
-        refs.readinessBadge.className = "badge b-fail";
-      } else if (readiness.warningCount > 0) {
-        refs.readinessBadge.className = "badge b-warn";
+      if (currentMode === "studio_defaults") {
+        refs.readinessBadge.hidden = true;
       } else {
-        refs.readinessBadge.className = "badge b-pass";
+        refs.readinessBadge.hidden = false;
+        if (readiness.blockingCount > 0) {
+          refs.readinessBadge.className = "badge b-fail";
+        } else if (readiness.warningCount > 0) {
+          refs.readinessBadge.className = "badge b-warn";
+        } else {
+          refs.readinessBadge.className = "badge b-pass";
+        }
+        refs.readinessBadge.textContent = readiness.readinessText;
       }
-      refs.readinessBadge.textContent = readiness.readinessText;
     }
 
     // Section 1 scale status pill
@@ -917,6 +931,10 @@ export function createPreflightModalController({
         },
         onSkipAutoPipelinesChange: (checked) => {
           draft.skipAutoPipelines = Boolean(checked);
+          draft.pipelineOverrides = normalizePipelineOverrides(
+            { ...(draft.pipelineOverrides || {}), mode: checked ? "none" : "auto" },
+            Boolean(checked)
+          );
           syncDynamicSections();
         },
       });
@@ -1130,18 +1148,23 @@ export function createPreflightModalController({
     const head = makeNode(d, "div", "modal-head preflight-head");
     const headLeft = makeNode(d, "div", "preflight-head-left");
     const titleRow = makeNode(d, "div", "row-auto");
+    const isStudioDefaults = currentMode === "studio_defaults";
+    const isEditBrief = currentMode === "edit_brief";
     const titleEl = makeNode(
       d,
       "h2",
       "preflight-title",
-      currentMode === "studio_defaults"
+      isStudioDefaults
         ? "Studio Defaults"
-        : (currentMode === "new_project" ? "New Project Setup" : "Pre-Flight Check — Scan → Mesh → CAD")
+        : (currentMode === "new_project"
+            ? "New Project Setup"
+            : (isEditBrief ? "CAD Engineering Brief" : "Pre-Flight Check — Scan → Mesh → CAD"))
     );
     titleEl.id = "preflightTitle";
 
     const readinessBadge = makeNode(d, "span", "badge b-pass", "Ready to Launch");
     readinessBadge.id = "pfReadinessBadge";
+    readinessBadge.hidden = isStudioDefaults;
     refs.readinessBadge = readinessBadge;
 
     titleRow.appendChild(titleEl);
@@ -1152,11 +1175,13 @@ export function createPreflightModalController({
       d,
       "div",
       "preflight-subtitle",
-      currentMode === "studio_defaults"
+      isStudioDefaults
         ? "Applied automatically to new projects and pre-flight checks"
         : (currentMode === "new_project"
             ? "Choose crucial scan & CAD settings for this part (pre-filled from your Studio Defaults)."
-            : `Project: ${draft.projectName || "Untitled Project"}`)
+            : (isEditBrief
+                ? `Advanced CAD context for ${draft.projectName || "Untitled Project"} (scan & filament settings live in Stage 1)`
+                : `Project: ${draft.projectName || "Untitled Project"}`))
     );
     subtitleEl.id = "pfProjectSubtitle";
     refs.subtitleEl = subtitleEl;
@@ -1175,84 +1200,104 @@ export function createPreflightModalController({
     // --- Scrollable Body ---
     const body = makeNode(d, "div", "preflight-body");
 
-    // Section 1 — Part, Mat & Surface
-    const sec1 = makeNode(d, "section", "panel-sub preflight-section");
-    sec1.appendChild(makeNode(d, "div", "section-kicker", "1. Part, Mat & Surface"));
+    // Section 1 — Part, Mat & Surface (hidden in edit_brief to avoid duplicating Stage 1; Part Name hidden in studio_defaults)
+    if (!isEditBrief) {
+      const sec1 = makeNode(d, "section", "panel-sub preflight-section");
+      sec1.appendChild(
+        makeNode(d, "div", "section-kicker", isStudioDefaults ? "1. Default Mat & Surface" : "1. Part, Mat & Surface")
+      );
 
-    const sec1Grid = makeNode(d, "div", "field-grid-2");
+      const sec1Grid = makeNode(d, "div", "field-grid-2");
 
-    const nameField = makeNode(d, "div", "field");
-    const nameLbl = makeNode(d, "label", "", "Part Name");
-    nameLbl.setAttribute("for", "pfPartName");
-    const partNameInput = makeNode(d, "input", "pf-input");
-    partNameInput.id = "pfPartName";
-    partNameInput.type = "text";
-    partNameInput.placeholder = "e.g. Mounting Bracket v2";
-    partNameInput.value = draft.projectName;
-    partNameInput.addEventListener("input", () => {
-      draft.projectName = partNameInput.value;
-      if (refs.subtitleEl && currentMode !== "studio_defaults" && currentMode !== "new_project") {
-        refs.subtitleEl.textContent = `Project: ${draft.projectName.trim() || "Untitled Project"}`;
+      if (!isStudioDefaults) {
+        const nameField = makeNode(d, "div", "field");
+        const nameLbl = makeNode(d, "label", "", "Part Name");
+        nameLbl.setAttribute("for", "pfPartName");
+        const partNameInput = makeNode(d, "input", "pf-input");
+        partNameInput.id = "pfPartName";
+        partNameInput.type = "text";
+        partNameInput.placeholder = "e.g. Mounting Bracket v2";
+        partNameInput.value = draft.projectName;
+        partNameInput.addEventListener("input", () => {
+          draft.projectName = partNameInput.value;
+          if (refs.subtitleEl && currentMode !== "studio_defaults" && currentMode !== "new_project") {
+            refs.subtitleEl.textContent = `Project: ${draft.projectName.trim() || "Untitled Project"}`;
+          }
+        });
+        refs.partName = partNameInput;
+        nameField.appendChild(nameLbl);
+        nameField.appendChild(partNameInput);
+        sec1Grid.appendChild(nameField);
+      } else {
+        refs.partName = null;
       }
-    });
-    refs.partName = partNameInput;
-    nameField.appendChild(nameLbl);
-    nameField.appendChild(partNameInput);
 
-    const matPresetField = makeNode(d, "div", "field");
-    const matPresetLbl = makeNode(d, "label", "", "Calibration Mat");
-    matPresetLbl.setAttribute("for", "pfMatPreset");
-    const matPresetSelect = makeNode(d, "select", "pf-select");
-    matPresetSelect.id = "pfMatPreset";
-    MAT_PRESET_CHOICES.forEach(([val, lbl]) => {
-      const opt = makeNode(d, "option", "", lbl);
-      opt.value = val;
-      matPresetSelect.appendChild(opt);
-    });
-    matPresetSelect.value = draft.matPreset;
-    matPresetSelect.addEventListener("change", () => {
-      draft.matPreset = VALID_MAT_PRESETS.has(matPresetSelect.value) ? matPresetSelect.value : "standard";
-      syncDynamicSections();
-    });
-    refs.matPreset = matPresetSelect;
-    matPresetField.appendChild(matPresetLbl);
-    matPresetField.appendChild(matPresetSelect);
+      const matPresetField = makeNode(d, "div", "field");
+      const matPresetLbl = makeNode(d, "label", "", "Calibration Mat");
+      matPresetLbl.setAttribute("for", "pfMatPreset");
+      const matPresetSelect = makeNode(d, "select", "pf-select");
+      matPresetSelect.id = "pfMatPreset";
+      MAT_PRESET_CHOICES.forEach(([val, lbl]) => {
+        const opt = makeNode(d, "option", "", lbl);
+        opt.value = val;
+        matPresetSelect.appendChild(opt);
+      });
+      matPresetSelect.value = draft.matPreset;
+      matPresetSelect.addEventListener("change", () => {
+        draft.matPreset = VALID_MAT_PRESETS.has(matPresetSelect.value) ? matPresetSelect.value : "standard";
+        syncDynamicSections();
+      });
+      refs.matPreset = matPresetSelect;
+      matPresetField.appendChild(matPresetLbl);
+      matPresetField.appendChild(matPresetSelect);
 
-    const surfField = makeNode(d, "div", "field");
-    const surfLbl = makeNode(d, "label", "", "Surface Finish");
-    surfLbl.setAttribute("for", "pfSurfaceMode");
-    const surfSelect = makeNode(d, "select", "pf-select");
-    surfSelect.id = "pfSurfaceMode";
-    const surfOptStd = makeNode(d, "option", "", "Textured / Matte");
-    surfOptStd.value = "standard";
-    const surfOptSmooth = makeNode(d, "option", "", "Smooth / Single-Color Plastic");
-    surfOptSmooth.value = "smooth_plastic";
-    surfSelect.appendChild(surfOptStd);
-    surfSelect.appendChild(surfOptSmooth);
-    surfSelect.value = draft.surfaceMode;
-    surfSelect.addEventListener("change", () => {
-      draft.surfaceMode = surfSelect.value === "smooth_plastic" ? "smooth_plastic" : "standard";
-      syncDynamicSections();
-    });
-    refs.surfaceMode = surfSelect;
-    surfField.appendChild(surfLbl);
-    surfField.appendChild(surfSelect);
+      const surfField = makeNode(d, "div", "field");
+      const surfLbl = makeNode(d, "label", "", "Surface Finish");
+      surfLbl.setAttribute("for", "pfSurfaceMode");
+      const surfSelect = makeNode(d, "select", "pf-select");
+      surfSelect.id = "pfSurfaceMode";
+      const surfOptStd = makeNode(d, "option", "", "Textured / Matte");
+      surfOptStd.value = "standard";
+      const surfOptSmooth = makeNode(d, "option", "", "Smooth / Single-Color Plastic");
+      surfOptSmooth.value = "smooth_plastic";
+      surfSelect.appendChild(surfOptStd);
+      surfSelect.appendChild(surfOptSmooth);
+      surfSelect.value = draft.surfaceMode;
+      surfSelect.addEventListener("change", () => {
+        draft.surfaceMode = surfSelect.value === "smooth_plastic" ? "smooth_plastic" : "standard";
+        syncDynamicSections();
+      });
+      refs.surfaceMode = surfSelect;
+      surfField.appendChild(surfLbl);
+      surfField.appendChild(surfSelect);
 
-    sec1Grid.appendChild(nameField);
-    sec1Grid.appendChild(surfField);
-    sec1.appendChild(sec1Grid);
+      if (isStudioDefaults) {
+        sec1Grid.appendChild(matPresetField);
+        sec1Grid.appendChild(surfField);
+        sec1.appendChild(sec1Grid);
+        refs.scaleStatus = null;
+      } else {
+        sec1Grid.appendChild(surfField);
+        sec1.appendChild(sec1Grid);
 
-    const matRow = makeNode(d, "div", "field-grid-2");
-    matRow.appendChild(matPresetField);
-    const scaleCol = makeNode(d, "div", "field");
-    scaleCol.appendChild(makeNode(d, "label", "", "Scale Status"));
-    const scalePill = makeNode(d, "span", "badge b-pass", "ArUco Mat ✓");
-    scalePill.id = "pfScaleStatus";
-    refs.scaleStatus = scalePill;
-    scaleCol.appendChild(scalePill);
-    matRow.appendChild(scaleCol);
-    sec1.appendChild(matRow);
-    body.appendChild(sec1);
+        const matRow = makeNode(d, "div", "field-grid-2");
+        matRow.appendChild(matPresetField);
+        const scaleCol = makeNode(d, "div", "field");
+        scaleCol.appendChild(makeNode(d, "label", "", "Scale Status"));
+        const scalePill = makeNode(d, "span", "badge b-pass", "ArUco Mat ✓");
+        scalePill.id = "pfScaleStatus";
+        refs.scaleStatus = scalePill;
+        scaleCol.appendChild(scalePill);
+        matRow.appendChild(scaleCol);
+        sec1.appendChild(matRow);
+      }
+      body.appendChild(sec1);
+    } else {
+      refs.partName = null;
+      refs.matPreset = null;
+      refs.surfaceMode = null;
+      refs.scaleStatus = null;
+    }
 
     // Section 2 — Workflow & Autopilot / Rig Readiness
     const sec2 = makeNode(d, "section", "panel-sub preflight-section");
@@ -1309,7 +1354,7 @@ export function createPreflightModalController({
       apRigNote.hidden = true;
       refs.autopilotRigNote = apRigNote;
       sec2.appendChild(apRigNote);
-    } else {
+    } else if (!isEditBrief) {
       sec2.appendChild(makeNode(d, "div", "section-kicker", "2. Capture & Rig Readiness"));
       const sec2Row = makeNode(d, "div", "preflight-between-row");
       const presetSum = makeNode(d, "span", "preflight-preset-text", "");
@@ -1336,6 +1381,10 @@ export function createPreflightModalController({
       sec2Row.appendChild(presetSum);
       sec2Row.appendChild(rigActions);
       sec2.appendChild(sec2Row);
+    } else {
+      refs.presetSummary = null;
+      refs.rigPill = null;
+      refs.btnArmRig = null;
     }
 
     const chkSub = makeNode(d, "div", "pf-checkpoints-section");
@@ -1352,85 +1401,92 @@ export function createPreflightModalController({
     sec2.appendChild(chkSub);
     body.appendChild(sec2);
 
-    // Section 3 — Print & CAD Intent
+    // Section 3 — Print & CAD Intent (in edit_brief, omit Printer/Filament/Support controls that live in Stage 1)
     const sec3 = makeNode(d, "section", "panel-sub preflight-section");
-    sec3.appendChild(makeNode(d, "div", "section-kicker", "3. Print & CAD Intent"));
+    sec3.appendChild(
+      makeNode(d, "div", "section-kicker", isEditBrief ? "1. CAD Engineering Context" : "3. Print & CAD Intent")
+    );
 
-    const sec3Grid = makeNode(d, "div", "field-grid-2");
+    if (!isEditBrief) {
+      const sec3Grid = makeNode(d, "div", "field-grid-2");
 
-    const printerField = makeNode(d, "div", "field");
-    const printerLbl = makeNode(d, "label", "", "Target 3D Printer");
-    printerLbl.setAttribute("for", "pfPrinterSelect");
-    const printerSelect = makeNode(d, "select", "pf-select");
-    printerSelect.id = "pfPrinterSelect";
-    const printersList = Array.isArray(live.printers) ? live.printers : [];
-    if (printersList.length > 0) {
-      printersList.forEach((p) => {
-        if (!p || !p.id) return;
-        const opt = makeNode(d, "option", "", p.name || p.id);
-        opt.value = String(p.id);
+      const printerField = makeNode(d, "div", "field");
+      const printerLbl = makeNode(d, "label", "", "Target 3D Printer");
+      printerLbl.setAttribute("for", "pfPrinterSelect");
+      const printerSelect = makeNode(d, "select", "pf-select");
+      printerSelect.id = "pfPrinterSelect";
+      const printersList = Array.isArray(live.printers) ? live.printers : [];
+      if (printersList.length > 0) {
+        printersList.forEach((p) => {
+          if (!p || !p.id) return;
+          const opt = makeNode(d, "option", "", p.name || p.id);
+          opt.value = String(p.id);
+          printerSelect.appendChild(opt);
+        });
+        printerSelect.value = draft.activePrinterId || String(printersList[0].id);
+      } else {
+        const opt = makeNode(d, "option", "", draft.printerName || "Default Printer");
+        opt.value = draft.activePrinterId || "default";
         printerSelect.appendChild(opt);
+        printerSelect.value = opt.value;
+      }
+      printerSelect.addEventListener("change", () => {
+        draft.activePrinterId = printerSelect.value;
+        const found = printersList.find((p) => p && String(p.id) === printerSelect.value);
+        draft.printerName = found ? String(found.name || found.id) : draft.printerName;
+        if (typeof onPrinterChange === "function") onPrinterChange(draft.activePrinterId);
+        syncDynamicSections();
       });
-      printerSelect.value = draft.activePrinterId || String(printersList[0].id);
+      refs.printerSelect = printerSelect;
+      printerField.appendChild(printerLbl);
+      printerField.appendChild(printerSelect);
+
+      const matField = makeNode(d, "div", "field");
+      const matLbl = makeNode(d, "label", "", "Target Filament");
+      matLbl.setAttribute("for", "pfMaterialSelect");
+      const matSelect = makeNode(d, "select", "pf-select");
+      matSelect.id = "pfMaterialSelect";
+      STUDIO_MATERIALS.forEach((m) => {
+        const opt = makeNode(d, "option", "", m);
+        opt.value = m;
+        matSelect.appendChild(opt);
+      });
+      matSelect.value = draft.material;
+      matSelect.addEventListener("change", () => {
+        draft.material = VALID_MATERIAL_SET.has(matSelect.value) ? matSelect.value : "PETG";
+        syncDynamicSections();
+      });
+      refs.materialSelect = matSelect;
+      matField.appendChild(matLbl);
+      matField.appendChild(matSelect);
+
+      sec3Grid.appendChild(printerField);
+      sec3Grid.appendChild(matField);
+
+      const supField = makeNode(d, "div", "field");
+      const supLbl = makeNode(d, "label", "", "Support Material");
+      supLbl.setAttribute("for", "pfSupportMaterialSelect");
+      const supSelect = makeNode(d, "select", "pf-select");
+      supSelect.id = "pfSupportMaterialSelect";
+      supSelect.title = "The layers of support that touch the part. A second material needs a multi-material printer.";
+      SUPPORT_MATERIAL_CHOICES.forEach(([value, label]) => {
+        const opt = makeNode(d, "option", "", label);
+        opt.value = value;
+        supSelect.appendChild(opt);
+      });
+      supSelect.value = draft.supportMaterial;
+      supSelect.addEventListener("change", () => {
+        draft.supportMaterial = normalizeSupportMaterial(supSelect.value);
+        syncDynamicSections();
+      });
+      supField.appendChild(supLbl);
+      supField.appendChild(supSelect);
+      sec3Grid.appendChild(supField);
+      sec3.appendChild(sec3Grid);
     } else {
-      const opt = makeNode(d, "option", "", draft.printerName || "Default Printer");
-      opt.value = draft.activePrinterId || "default";
-      printerSelect.appendChild(opt);
-      printerSelect.value = opt.value;
+      refs.printerSelect = null;
+      refs.materialSelect = null;
     }
-    printerSelect.addEventListener("change", () => {
-      draft.activePrinterId = printerSelect.value;
-      const found = printersList.find((p) => p && String(p.id) === printerSelect.value);
-      draft.printerName = found ? String(found.name || found.id) : draft.printerName;
-      if (typeof onPrinterChange === "function") onPrinterChange(draft.activePrinterId);
-      syncDynamicSections();
-    });
-    refs.printerSelect = printerSelect;
-    printerField.appendChild(printerLbl);
-    printerField.appendChild(printerSelect);
-
-    const matField = makeNode(d, "div", "field");
-    const matLbl = makeNode(d, "label", "", "Target Filament");
-    matLbl.setAttribute("for", "pfMaterialSelect");
-    const matSelect = makeNode(d, "select", "pf-select");
-    matSelect.id = "pfMaterialSelect";
-    STUDIO_MATERIALS.forEach((m) => {
-      const opt = makeNode(d, "option", "", m);
-      opt.value = m;
-      matSelect.appendChild(opt);
-    });
-    matSelect.value = draft.material;
-    matSelect.addEventListener("change", () => {
-      draft.material = VALID_MATERIAL_SET.has(matSelect.value) ? matSelect.value : "PETG";
-      syncDynamicSections();
-    });
-    refs.materialSelect = matSelect;
-    matField.appendChild(matLbl);
-    matField.appendChild(matSelect);
-
-    sec3Grid.appendChild(printerField);
-    sec3Grid.appendChild(matField);
-
-    const supField = makeNode(d, "div", "field");
-    const supLbl = makeNode(d, "label", "", "Support Material");
-    supLbl.setAttribute("for", "pfSupportMaterialSelect");
-    const supSelect = makeNode(d, "select", "pf-select");
-    supSelect.id = "pfSupportMaterialSelect";
-    supSelect.title = "The layers of support that touch the part. A second material needs a multi-material printer.";
-    SUPPORT_MATERIAL_CHOICES.forEach(([value, label]) => {
-      const opt = makeNode(d, "option", "", label);
-      opt.value = value;
-      supSelect.appendChild(opt);
-    });
-    supSelect.value = draft.supportMaterial;
-    supSelect.addEventListener("change", () => {
-      draft.supportMaterial = normalizeSupportMaterial(supSelect.value);
-      syncDynamicSections();
-    });
-    supField.appendChild(supLbl);
-    supField.appendChild(supSelect);
-    sec3Grid.appendChild(supField);
-    sec3.appendChild(sec3Grid);
 
     // Rebuild Goal radiogroup
     const goalField = makeNode(d, "div", "field");

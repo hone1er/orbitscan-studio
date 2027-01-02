@@ -162,6 +162,7 @@ export function createStudioShell({
   callbacks = {},
 } = {}) {
   let activeStage = 1;
+  let stage4Mode = "extension"; // "extension" | "pipelines"
   let activeLayer = "raw"; // "raw" | "heatmap" | "cad"
   let projectsDrawerOpen = false;
   let rigDrawerOpen = false;
@@ -186,6 +187,8 @@ export function createStudioShell({
     cadJob: null,
     extensions: [],
     selectedExtId: null,
+    pipelines: [],
+    autoPrintArmed: false,
     pipelineRun: null,
     devices: [],
     printers: [],
@@ -229,6 +232,10 @@ export function createStudioShell({
         $("viewScan")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       },
       openPrinters: () => setRigDrawerOpen(true, "printers"),
+      openExtensionsPipelines: () => {
+        setStage(4);
+        setStage4Mode("pipelines");
+      },
     },
     onDraftChange: () => { syncDraftUi(); syncBudgetControls(); },
   });
@@ -1125,12 +1132,71 @@ export function createStudioShell({
   }
 
   // -------------------------------------------------------------------------
-  // Stage 4: Extensions Quick Chip Bar
+  // Stage 4: 2-Mode Extensions Workbench (Run Extension | Pipelines)
   // -------------------------------------------------------------------------
+  function setStage4Mode(mode) {
+    stage4Mode = mode === "pipelines" ? "pipelines" : "extension";
+    if (doc?.body) doc.body.dataset.s4Mode = stage4Mode;
+    const extBtn = $("btnS4ModeExtension");
+    const pipeBtn = $("btnS4ModePipelines");
+    if (extBtn) {
+      const on = stage4Mode === "extension";
+      extBtn.classList.toggle("active", on);
+      extBtn.setAttribute("aria-pressed", String(on));
+    }
+    if (pipeBtn) {
+      const on = stage4Mode === "pipelines";
+      pipeBtn.classList.toggle("active", on);
+      pipeBtn.setAttribute("aria-pressed", String(on));
+    }
+    syncStage4ExtensionsBar();
+  }
+
   function syncStage4ExtensionsBar() {
     const row = $("s5ExtChipsRow");
     if (!row || !doc) return;
+    if (doc.body && !doc.body.dataset.s4Mode) doc.body.dataset.s4Mode = stage4Mode;
     const exts = Array.isArray(lastState.extensions) ? lastState.extensions : [];
+    const pipelines = Array.isArray(lastState.pipelines) ? lastState.pipelines : [];
+    const liveCount = exts.filter((e) => e.connected).length;
+
+    const pipeModeBtn = $("btnS4ModePipelines");
+    if (pipeModeBtn) {
+      pipeModeBtn.textContent = `Pipelines (${pipelines.length})`;
+    }
+    const extModeBtn = $("btnS4ModeExtension");
+    if (extModeBtn) {
+      extModeBtn.classList.toggle("active", stage4Mode === "extension");
+      extModeBtn.setAttribute("aria-pressed", String(stage4Mode === "extension"));
+    }
+    if (pipeModeBtn) {
+      pipeModeBtn.classList.toggle("active", stage4Mode === "pipelines");
+      pipeModeBtn.setAttribute("aria-pressed", String(stage4Mode === "pipelines"));
+    }
+
+    const trigPill = $("s4AutoTriggersPill");
+    if (trigPill) {
+      const armed = pipelines.filter((p) => {
+        const t = String(p?.trigger?.type || "manual").toLowerCase();
+        return t === "on_scan_complete" || t === "on_cad_complete";
+      });
+      if (armed.length === 0) {
+        trigPill.hidden = true;
+      } else {
+        trigPill.hidden = false;
+        if (armed.length === 1) {
+          const t = String(armed[0].trigger?.type || "");
+          const tLbl = t === "on_scan_complete" ? "On Scan" : "On CAD";
+          trigPill.textContent = `⚡ 1 Auto-Trigger: ${tLbl}`;
+        } else {
+          trigPill.textContent = `⚡ ${armed.length} Auto-Triggers`;
+        }
+        trigPill.title = armed
+          .map((p) => `${p.name || p.id} (${p.trigger?.type === "on_scan_complete" ? "On Scan" : "On CAD"})`)
+          .join(" · ");
+      }
+    }
+
     const frag = doc.createDocumentFragment();
     for (const ext of exts) {
       const btn = doc.createElement("button");
@@ -1147,6 +1213,7 @@ export function createStudioShell({
       btn.appendChild(dot);
       btn.appendChild(lbl);
       btn.addEventListener("click", () => {
+        setStage4Mode("extension");
         callbacks.selectExtension?.(ext.id);
       });
       frag.appendChild(btn);
@@ -1158,20 +1225,35 @@ export function createStudioShell({
       frag.appendChild(hint);
     }
     row.replaceChildren(frag);
+    row.hidden = stage4Mode === "pipelines";
 
     const statusBadge = $("s5ExtStatusBadge");
     if (statusBadge) {
-      const liveCount = exts.filter((e) => e.connected).length;
       if (liveCount > 0) {
         statusBadge.className = "badge b-pass";
         statusBadge.textContent = `${liveCount} Connected ✓`;
       } else if (exts.length > 0) {
         statusBadge.className = "badge b-warn";
-        statusBadge.textContent = `${exts.length} Local Manifests`;
+        statusBadge.textContent = `${exts.length} Offline`;
       } else {
         statusBadge.className = "badge b-muted";
         statusBadge.textContent = "0 Connected";
       }
+    }
+
+    const pipePanel = $("extPipelinesPanel");
+    const wsEl = $("extWorkspace");
+    const emptyEl = $("extEmptyState");
+    if (pipePanel) pipePanel.hidden = stage4Mode !== "pipelines";
+    if (wsEl) {
+      const showWs = stage4Mode === "extension" && liveCount > 0;
+      wsEl.style.display = showWs ? "grid" : "none";
+      wsEl.hidden = !showWs;
+    }
+    if (emptyEl) {
+      const showEmpty = stage4Mode === "extension" && liveCount === 0;
+      emptyEl.style.display = showEmpty ? "flex" : "none";
+      emptyEl.hidden = !showEmpty;
     }
   }
 
@@ -1448,7 +1530,7 @@ export function createStudioShell({
       const defs = lastState.studioDefaults || {};
       frag.appendChild(mkSection(
         "Studio Defaults & First-Run Setup",
-        "All 16 Studio Defaults (printer, filament, support material, rebuild goal, surface, capture profile, scan preset, detail, engine, reviewer gate, and autopilot) pre-fill every new project.",
+        "All 17 Studio Defaults (printer, filament, support material, rebuild goal, surface, capture profile, scan preset, detail, engine, reviewer gate, workflow checkpoints, and autopilot) pre-fill every new project.",
         [
           mkActionRow(
             "Edit Full Studio Defaults",
@@ -1739,6 +1821,10 @@ export function createStudioShell({
       if (next) {
         scanViewport?.stopMeasuring?.();
         cadViewport?.stopMeasuring?.();
+        const slot = $("studioStageViewportSlot");
+        if (slot && typeof slot.getBoundingClientRect === "function" && slot.getBoundingClientRect().top < 96) {
+          win?.scrollTo?.(0, 0);
+        }
       }
       syncStageCaliperButton();
     });
@@ -1921,6 +2007,9 @@ export function createStudioShell({
     });
 
     // Stage 4: Extensions bindings
+    $("btnS4ModeExtension")?.addEventListener("click", () => setStage4Mode("extension"));
+    $("btnS4ModePipelines")?.addEventListener("click", () => setStage4Mode("pipelines"));
+    $("s4AutoTriggersPill")?.addEventListener("click", () => setStage4Mode("pipelines"));
     $("btnS5RefreshExt")?.addEventListener("click", () => $("btnRefreshExtensions")?.click());
     $("btnS5OpenStore")?.addEventListener("click", () => $("btnOpenExtStore")?.click());
     $("btnS5DiscussChat")?.addEventListener("click", () => {
@@ -2022,6 +2111,8 @@ export function createStudioShell({
   return {
     init,
     setStage,
+    setStage4Mode,
+    getStage4Mode: () => stage4Mode,
     expandCard: (key) => collapsibleCards?.setCollapsed?.(key, false),
     getStage: () => activeStage,
     setStageLayer,

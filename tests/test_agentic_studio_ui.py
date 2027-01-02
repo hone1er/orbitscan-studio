@@ -524,17 +524,24 @@ def test_agentic_studio_e2e_playwright_desktop(live_studio_url: str, monkeypatch
         ]
         assert not page.locator("#scanNextStepBar").is_visible()
 
-        # 6. Stage 4: Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
+        # 6. Stage 4: 2-Mode Extensions Workbench + Persistent 3D Stage + Discuss in Agent Chat
         page.click('[data-testid="stage-tab-4"]')
         page.wait_for_timeout(400)
         assert page.locator('[data-testid="persistent-3d-stage"]').is_visible()
         assert page.locator('[data-testid="s5-ext-chips"]').is_visible()
+        assert page.locator('[data-testid="s4-mode-extension"]').is_visible()
+        assert page.locator('[data-testid="s4-mode-pipelines"]').is_visible()
         assert page.locator('[data-testid="s5-discuss-chat-btn"]').is_visible()
-        assert page.locator("#extPipelinesPanel").is_visible()
         ext_status_text = (page.locator("#extStatusChip").text_content() or "").strip()
         assert ext_status_text and "Extension Host Unavailable" not in ext_status_text, f"fetchExtensions failed: {ext_status_text}"
         assert page.locator("#extWorkspace").is_visible() or page.locator("#extEmptyState").is_visible()
-        # Verify redundant legacy ribbons stay hidden in unified mode while DOM nodes remain intact
+        assert not page.locator("#extPipelinesPanel").is_visible()
+        page.click('[data-testid="s4-mode-pipelines"]')
+        assert page.locator("#extPipelinesPanel").is_visible()
+        page.click('[data-testid="s4-mode-extension"]')
+        assert not page.locator("#extPipelinesPanel").is_visible()
+        # Verify duplicate sidebar removed and redundant legacy ribbons stay hidden in unified mode
+        assert page.locator("#extListCard").count() == 0
         assert not page.locator("#viewExtensions > .ext-wrap > .ext-ribbon").is_visible()
         # Verify 3D pins suppress overlapping empty-viewport overlay
         assert page.locator("#studioStageHost.has-surface-pins").count() == 1
@@ -1246,6 +1253,8 @@ def test_each_project_setting_has_one_visible_home(live_studio_url: str) -> None
         _wait_for_meshes(page)
         if not page.locator("#s1SetupBody").is_visible():
             page.click('[data-testid="s1-setup-toggle"]')
+        if not page.locator("#s1ScaleSelect").is_visible():
+            page.click('#s1AdvancedCaptureDetails > summary')
         stage1 = page.evaluate(visible_js)
         assert {k: len(v) for k, v in stage1.items()} == dict.fromkeys(stage1, 1), stage1
         assert stage1["surface"] == ["s1SurfaceSelect"]
@@ -1648,6 +1657,7 @@ def test_caliper_edit_mesh_removed_180_recipe_heatmap_below_toolbar_and_collapsi
             assert btn.get_attribute("aria-expanded") == "false"
 
         page.click('[data-testid="stage-tab-4"]')
+        page.click('[data-testid="s4-mode-pipelines"]')
         btn_s4 = page.locator('[data-testid="card-collapse-toggle-s4-pipelines"]')
         btn_s4.click()
         assert btn_s4.get_attribute("aria-expanded") == "false"
@@ -1945,41 +1955,64 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
 
 
 def test_workflow_checkpoints_preflight_tooltip_and_approval_banner(live_studio_url: str) -> None:
-    """Pre-Flight displays Workflow Checkpoints with tooltips, persists CAD gate, and approves banner green."""
+    """Stage 1 Right Card renders compact 4-pill Checkpoints, adaptive Post-Run Pipelines, outside-dismiss tooltips, and banner CTAs."""
     sid = _seed_scanned_project(live_studio_url, "Checkpoint Gate Part")
     with _open_studio(live_studio_url) as page:
         _wait_for_meshes(page)
         if not page.locator("#s1SetupBody").is_visible():
             page.click('[data-testid="s1-setup-toggle"]')
 
-        sec = page.locator('[data-testid="s1-checkpoints-section"]')
+        # Checkpoints now live inside the right-hand Execution card (#s1AutopilotCard)
+        exec_card = page.locator('[data-testid="s1-autopilot-card"]')
+        sec = exec_card.locator('[data-testid="s1-checkpoints-section"]')
         assert sec.is_visible()
-        cad_chk = page.locator('[data-testid="s1Chk-cad_approval"]')
+        cad_chk = sec.locator('[data-testid="s1Chk-cad_approval"]')
         assert cad_chk.is_visible()
         assert not cad_chk.is_checked()
 
-        # Info icon opens tooltip without toggling checkbox
-        cad_row = sec.locator('.checkpoint-item[data-checkpoint="cad_approval"]')
-        cad_row.locator(".os-info-btn").click()
-        tip = cad_row.locator('[role="tooltip"]')
+        # Info icon >=28x28 hit area, no duplicate native title, opens tooltip and dismisses on outside click
+        info_btn = sec.locator(".os-info-btn").first
+        ibox = info_btn.bounding_box()
+        assert ibox and ibox["width"] >= 28 and ibox["height"] >= 28, ibox
+        assert info_btn.get_attribute("title") is None
+        info_btn.click()
+        tip = sec.locator('[role="tooltip"]').first
         tip.wait_for(state="visible", timeout=3000)
         assert "finalized CAD output before any extensions run" in tip.inner_text()
+        assert "both automatic and manual runs" in tip.inner_text()
         assert not cad_chk.is_checked()
+        page.click("#studioTopProjectName")
+        tip.wait_for(state="hidden", timeout=3000)
 
-        # Check CAD checkpoint and wait for the real /settings response
+        # Post-Run Pipelines renders quiet 1-line when 0 armed, and adaptive hybrid selector when >=1 armed
+        pr_host = exec_card.locator('[data-testid="s1-post-run-pipelines-host"]')
+        assert pr_host.is_visible()
+        page.route(
+            "**/api/pipelines*",
+            lambda r: r.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "pipelines": [{ "id": "p_auto_cad", "name": "Print Prep → Bambu", "trigger": { "type": "on_cad_complete" }, "steps": [] }],
+                    "runs": [],
+                }),
+            ),
+        )
+        page.evaluate(
+            """() => {
+              document.getElementById("btnRefreshExtensions")?.click();
+            }"""
+        )
+        mode_sel = pr_host.locator('[data-testid="s1-post-run-mode"]')
+        mode_sel.wait_for(state="visible", timeout=5000)
+        assert "Auto (1 armed)" in mode_sel.inner_text()
+        assert "Print Prep → Bambu" in pr_host.locator('[data-testid="s1-post-run-preview"]').inner_text()
+
+        # Check CAD checkpoint and switch Post-Run Pipelines to None (Manual only)
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/settings") and r.status == 200, timeout=5000):
             cad_chk.check()
-
-        # Check Don't auto-run extensions or pipelines override + verify tooltip
-        ov_row = sec.locator('.checkpoint-override-row[data-override="skip_auto_pipelines"]')
-        ov_chk = page.locator('[data-testid="s1Chk-skip_auto_pipelines"]')
-        assert ov_chk.is_visible()
-        ov_row.locator(".os-info-btn").click()
-        ov_tip = ov_row.locator('[role="tooltip"]')
-        ov_tip.wait_for(state="visible", timeout=3000)
-        assert "skips all automatic and event-triggered extensions" in ov_tip.inner_text()
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/settings") and r.status == 200, timeout=5000):
-            ov_chk.check()
+            mode_sel.select_option("none")
 
         # Reload verifies persistence and compact checkpoint strip visibility
         page.reload(wait_until="domcontentloaded")
@@ -1987,7 +2020,6 @@ def test_workflow_checkpoints_preflight_tooltip_and_approval_banner(live_studio_
         if not page.locator("#s1SetupBody").is_visible():
             page.click('[data-testid="s1-setup-toggle"]')
         assert page.locator('[data-testid="s1Chk-cad_approval"]').is_checked()
-        assert page.locator('[data-testid="s1Chk-skip_auto_pipelines"]').is_checked()
         assert page.locator('[data-testid="workflow-checkpoint-banner"]').is_visible()
 
         # Pause on scan_approval via manual /reconstruct -> 409, reload shows waiting banner with Approve button
@@ -2024,6 +2056,229 @@ def test_workflow_checkpoints_preflight_tooltip_and_approval_banner(live_studio_
             timeout=5000,
         )
         assert "✓" in page.locator('[data-testid="checkpoint-pill-scan_approval"]').inner_text()
+
+        # Clicking approved pill shows inline reset confirmation instead of silent immediate un-approval
+        page.click('[data-testid="checkpoint-pill-scan_approval"]')
+        assert page.locator('[data-testid="checkpoint-reset-confirm-scan_approval"]').is_visible()
+        page.click('[data-testid="checkpoint-reset-cancel-scan_approval"]')
+        assert page.locator('[data-testid="checkpoint-pill-scan_approval"]').is_visible()
+
+
+def test_stage4_workbench_cost_cnc_pipeline_save_and_agent_chat_gate(live_studio_url: str) -> None:
+    """Verifies Stage 4 2-mode UX: CNC material switching (P0-2), artifact_filter/timeout_s save (P0-3),
+    Agent Chat paused pipeline gate sync (P0-1), Templates popover, accordion steps, and Store polish."""
+    _seed_scanned_project(live_studio_url, "Stage 4 UX Part", with_cad=True)
+    saved_pipelines: list[dict[str, Any]] = []
+    run_payloads: list[dict[str, Any]] = []
+
+    mock_extensions = [
+        {
+            "id": "cost-estimator",
+            "name": "Cost Estimator",
+            "icon": "💰",
+            "version": "1.0.0",
+            "connected": True,
+            "url": "http://127.0.0.1:8535",
+            "description": "Estimate FDM, SLA, SLS, and CNC unit cost.",
+            "fields": [
+                {
+                    "name": "process",
+                    "label": "Manufacturing Process",
+                    "type": "select",
+                    "default": "FDM 3D Printing",
+                    "options": ["FDM 3D Printing", "3-Axis CNC Milling", "SLA Resin"],
+                },
+                {
+                    "name": "material",
+                    "label": "Material",
+                    "type": "select",
+                    "default": "PETG",
+                    "options": ["PETG", "6061-T6 Aluminum (CNC)", "Tough SLA Resin"],
+                },
+                {"name": "infill_pct", "label": "FDM Infill (%)", "type": "number", "default": 20},
+                {"name": "wall_loops", "label": "FDM Wall Loops", "type": "number", "default": 3},
+                {"name": "batch_qty", "label": "Batch Quantity", "type": "number", "default": 10},
+            ],
+        },
+        {
+            "id": "bambu-studio",
+            "name": "Bambu Slicer",
+            "icon": "🖨️",
+            "version": "1.0.0",
+            "connected": True,
+            "url": "http://127.0.0.1:8520",
+            "description": "Slice and send to printer.",
+            "fields": [{"name": "action", "label": "Action", "type": "select", "default": "open_in_slicer", "options": ["open_in_slicer", "upload_and_print"]}],
+        },
+    ]
+    mock_pipeline = {
+        "id": "pipe_saved_1",
+        "name": "CAD → Quote → Bambu",
+        "trigger": {"type": "on_cad_complete"},
+        "steps": [
+            {
+                "step_id": "step_1",
+                "extension_id": "cost-estimator",
+                "trigger_on": "pipeline_start",
+                "include_session_stl": True,
+                "artifact_filter": [],
+                "timeout_s": 180,
+                "fields": {"process": "FDM 3D Printing", "batch_qty": 10},
+                "input_mappings": [],
+            },
+            {
+                "step_id": "step_2",
+                "extension_id": "bambu-studio",
+                "trigger_on": "prev_artifact_ready",
+                "artifact_filter": [".3mf", ".stl"],
+                "timeout_s": 240,
+                "forward_upstream_artifacts": True,
+                "promote_upstream_mesh": True,
+                "fields": {"action": "open_in_slicer"},
+                "input_mappings": [],
+            },
+        ],
+    }
+    mock_paused_run = {
+        "run_id": "prun_gate_42",
+        "pipeline_id": "pipe_saved_1",
+        "pipeline_name": "CAD → Quote → Bambu",
+        "status": "waiting_input",
+        "paused_step_index": 0,
+        "step_results": [
+            {
+                "step_index": 0,
+                "extension_id": "cost-estimator",
+                "job_id": "job_cost_7",
+                "status": "waiting_input",
+                "open_questions": ["Batch cost exceeds target margin — approve override?"],
+                "outputs": {"dfm_verdict": "WARN", "supports_recommended": True},
+            }
+        ],
+    }
+
+    with _open_studio(live_studio_url, width=1440, height=900) as page:
+        _wait_for_meshes(page)
+
+        page.route(
+            "**/api/extensions",
+            lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"extensions": mock_extensions})),
+        )
+        page.route(
+            "**/api/extensions/*/jobs*",
+            lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"jobs": []})),
+        )
+
+        def handle_pipelines(route: Any) -> None:
+            if route.request.method == "POST":
+                body = json.loads(route.request.post_data or "{}")
+                saved_pipelines.append(body)
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({"pipeline": {**body, "id": body.get("id") or "pipe_saved_1"}}))
+            else:
+                route.fulfill(status=200, content_type="application/json", body=json.dumps({"pipelines": [mock_pipeline], "runs": [mock_paused_run]}))
+
+        def handle_pipe_run(route: Any) -> None:
+            run_payloads.append(json.loads(route.request.post_data or "{}"))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(mock_paused_run))
+
+        page.route("**/api/pipelines", handle_pipelines)
+        page.route("**/api/pipelines?*", handle_pipelines)
+        page.route("**/api/pipelines/*/run", handle_pipe_run)
+        page.route(
+            "**/api/extensions/store",
+            lambda r: r.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "installed_count": 1,
+                    "connected_count": 0,
+                    "registry": {"remote_enabled": False, "source": "bundled"},
+                    "extensions": [
+                        {
+                            "id": "print-prep",
+                            "name": "Print Prep",
+                            "tier": "community",
+                            "installed": False,
+                            "connected": False,
+                            "launch_cmd": "python server.py --port 8565",
+                        }
+                    ],
+                }),
+            ),
+        )
+
+        page.click('[data-testid="stage-tab-4"]')
+        page.click("#btnS5RefreshExt")
+        page.locator('#s5ExtChipsRow button[data-ext-id="cost-estimator"]').wait_for(state="visible", timeout=5000)
+        page.click('#s5ExtChipsRow button[data-ext-id="cost-estimator"]')
+        page.locator('[data-testid="ext-mesh-source"]').wait_for(state="visible", timeout=5000)
+
+        # P0-2: Switching Cost Estimator process to 3-Axis CNC Milling reveals CNC material select and hides FDM infill/walls
+        proc_sel = page.locator('#extDynamicFields [data-ext-field="process"]')
+        proc_sel.wait_for(state="visible", timeout=5000)
+        assert page.locator('#extDynamicFields [data-ext-field="infill_pct"]').is_visible()
+        proc_sel.select_option("3-Axis CNC Milling")
+        mat_sel = page.locator('#extDynamicFields [data-ext-field="material"]')
+        mat_sel.wait_for(state="visible", timeout=5000)
+        assert "6061-T6 Aluminum (CNC)" in mat_sel.inner_text()
+        assert page.locator('#extDynamicFields [data-ext-field="infill_pct"]').count() == 0
+        assert page.locator('#extDynamicFields [data-ext-field="wall_loops"]').count() == 0
+
+        # Auto-triggers pill is visible in Stage 4 bar & clicking opens Pipelines mode
+        trig_pill = page.locator('[data-testid="s4-auto-triggers-pill"]')
+        assert trig_pill.is_visible()
+        assert "1 Auto-Trigger" in trig_pill.inner_text()
+        trig_pill.click()
+        assert page.locator("#extPipelinesPanel").is_visible()
+
+        # P0-1: Paused pipeline gate synced into Agent Chat with Extension Gate routing & human-formatted step outputs
+        assert "DFM Verdict: WARN" in page.locator("#pipeRunStepsList").inner_text()
+        assert "Supports Recommended: Yes" in page.locator("#pipeRunStepsList").inner_text()
+        assert page.locator('[data-testid="pipe-step-inspect-job"]').is_visible()
+        page.click('[data-testid="s5-discuss-chat-btn"]')
+        page.locator("#agentChatPanel.open").wait_for(state="visible", timeout=5000)
+        assert "Batch cost exceeds target margin" in page.locator('[data-testid="agent-chat-feed"]').inner_text()
+        assert "Extension Gate" in page.locator('[data-testid="agent-chat-route"]').inner_text()
+        page.click('[data-testid="toggle-agent-chat-btn"]')
+
+        # Templates popover & Accordion steps + P0-3 artifact_filter & timeout_s preservation on Save
+        page.click('[data-testid="pipe-templates-btn"]')
+        assert page.locator('[data-testid="pipe-templates-popover"]').is_visible()
+        page.keyboard.press("Escape")
+        assert not page.locator('[data-testid="pipe-templates-popover"]').is_visible()
+
+        # Step 1 expanded, Step 2 collapsed -> click flow node 1 to expand Step 2 and inspect Advanced
+        assert not page.locator('[data-testid="pipe-step-card-1"] .pipe-step-body').is_visible()
+        page.click('[data-testid="pipe-flow-node-1"]')
+        assert page.locator('[data-testid="pipe-step-card-1"] .pipe-step-body').is_visible()
+        page.click('[data-testid="pipe-step-advanced-1"] > summary')
+        assert page.locator('[data-testid="pipe-step-artifact-filter-1"]').input_value() == ".3mf, .stl"
+        assert page.locator('[data-testid="pipe-step-timeout-1"]').input_value() == "240"
+
+        # Save preserves artifact_filter & timeout_s
+        page.click('[data-testid="pipe-save-btn"]')
+        page.wait_for_timeout(300)
+        assert saved_pipelines, "Expected POST /api/pipelines on Save"
+        assert saved_pipelines[-1]["steps"][1]["artifact_filter"] == [".3mf", ".stl"]
+        assert saved_pipelines[-1]["steps"][1]["timeout_s"] == 240
+
+        # Run Once on saved pipeline sends fields_by_step without re-saving
+        saves_before_run = len(saved_pipelines)
+        page.click('[data-testid="pipe-run-btn"]')
+        page.wait_for_timeout(300)
+        assert len(saved_pipelines) == saves_before_run, "Run Once must not overwrite saved pipeline"
+        assert run_payloads and "fields_by_step" in run_payloads[-1]
+
+        # Extension Store: Sync disabled when remote unchecked, offline card shows launch_cmd + Copy
+        page.click('[data-testid="s4-store-btn"]')
+        page.locator("#extStoreModal.show").wait_for(state="visible", timeout=5000)
+        page.locator('[data-testid="store-launch-cmd-print-prep"]').wait_for(state="visible", timeout=5000)
+        assert page.locator("#btnSyncExtRegistry").is_disabled()
+        page.click('#extStoreFilters button[data-store-filter="custom"]')
+        page.wait_for_timeout(100)
+        assert page.evaluate("() => document.activeElement?.id") == "extStoreCustomUrl"
+        page.click("#btnCloseExtStore")
+
 
 
 

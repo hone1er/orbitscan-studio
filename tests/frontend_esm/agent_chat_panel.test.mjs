@@ -110,6 +110,13 @@ describe("resolveChatRoute", () => {
       resolveChatRoute({ activeStage: 4, pipelineRun: { id: "r1", status: "waiting_input" } }).kind,
       "pipeline_gate",
     );
+    const realPipeRoute = resolveChatRoute({
+      activeStage: 4,
+      pipelineRun: { run_id: "prun_99", status: "waiting_input" },
+    });
+    assert.equal(realPipeRoute.kind, "pipeline_gate");
+    assert.equal(realPipeRoute.runId, "prun_99");
+    assert.equal(realPipeRoute.label, "Extension Gate");
     const live = resolveChatRoute({ cadJob: { id: "j2", status: "running", ai_provider: "t3_code", thread_id: "thr_1" } });
     assert.equal(live.kind, "cad_live_steer");
     assert.equal(live.tone, "live");
@@ -266,5 +273,54 @@ describe("createAgentChatPanel streaming updates", () => {
     assert.equal(mcpCards.length, 1);
     assert.match(mcpCards[0].textContent, /PASS · 12 faces/);
     assert.match(mcpCards[0].textContent, /820ms/);
+  });
+
+  it("syncs paused and completed pipeline runs using backend run_id and step_results.open_questions", () => {
+    const { doc, panel, btn, dot, unread } = fakeDoc();
+    let activeRun = {
+      run_id: "prun_live_1",
+      pipeline_name: "DFM → Quote → Slicer",
+      status: "waiting_input",
+      paused_step_index: 0,
+      step_results: [
+        {
+          step_index: 0,
+          extension_id: "dfm-inspector",
+          status: "waiting_input",
+          open_questions: ["Overhang is 58 deg — approve override?"],
+        },
+      ],
+    };
+    const chat = createAgentChatPanel({
+      doc,
+      panelEl: panel,
+      toggleBtnEl: btn,
+      liveDotEl: dot,
+      unreadBadgeEl: unread,
+      getContext: () => ({ activeStage: 4, pipelineRun: activeRun }),
+    });
+    chat.setOpen(true);
+    chat.syncFromPipelineRun(activeRun);
+
+    const msgs = chat.getMessages();
+    const waitMsg = msgs.find((m) => String(m.text || "").includes("Overhang is 58 deg"));
+    assert.ok(waitMsg, "Expected paused step open_questions to post to Agent Chat");
+    assert.equal(waitMsg.actions.length, 2);
+    assert.equal(waitMsg.actions[0].runId, "prun_live_1");
+    assert.equal(panel.findTestId("agent-chat-route").textContent, "Extension Gate");
+
+    // Completed pipeline posts step_results summary
+    activeRun = {
+      ...activeRun,
+      status: "completed",
+      step_results: [
+        { step_index: 0, extension_id: "dfm-inspector", status: "completed" },
+        { step_index: 1, extension_id: "cost-estimator", status: "completed" },
+      ],
+    };
+    chat.syncFromPipelineRun(activeRun);
+    const doneMsg = chat.getMessages().find((m) => String(m.text || "").includes("completed"));
+    assert.ok(doneMsg);
+    assert.deepEqual(doneMsg.toolSteps, ["dfm-inspector: completed", "cost-estimator: completed"]);
   });
 });

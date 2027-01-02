@@ -3,14 +3,17 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  AUTO_PRINT_PIPELINE_ID,
   DEFAULT_CHECKPOINTS,
   SKIP_AUTO_PIPELINES_SPEC,
   WORKFLOW_CHECKPOINTS,
   countEnabledCheckpoints,
   createInfoTooltipNode,
   normalizeCheckpoints,
+  normalizePipelineOverrides,
   renderCheckpointApprovalBanner,
   renderCheckpointsFieldset,
+  renderPostRunPipelinesSelector,
   resolveCheckpointSummary,
   summarizeEnabledCheckpoints,
 } from "../../frontend/assets/js/checkpoints.js";
@@ -146,8 +149,16 @@ function createFakeDom() {
   }
 
   const root = new FakeElement("body");
+  const docListeners = new Map();
   return {
     createElement: (tag) => new FakeElement(tag),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatchDoc: (type, ev = {}) => {
+      for (const fn of docListeners.get(type) || []) fn(ev);
+    },
     querySelectorAll: (sel) => {
       if (sel === ".os-info-tip.is-open") {
         return root.findAll((n) => n.classList.contains("os-info-tip") && n.classList.contains("is-open"));
@@ -159,17 +170,15 @@ function createFakeDom() {
 }
 
 describe("checkpoints helpers", () => {
-  it("defines all 4 ordered workflow gates with exact CAD tooltip text", () => {
+  it("defines all 4 ordered workflow gates with concise action-first labels and auto+manual tooltip copy", () => {
     assert.deepEqual(
       WORKFLOW_CHECKPOINTS.map((c) => c.id),
       ["scan_approval", "mesh_approval", "cad_approval", "print_approval"]
     );
     const cad = WORKFLOW_CHECKPOINTS.find((c) => c.id === "cad_approval");
-    assert.equal(cad.label, "Human approval for CAD required");
-    assert.equal(
-      cad.tooltip,
-      "Checking this box will request human approval of the finalized CAD output before any extensions run."
-    );
+    assert.equal(cad.label, "Approve Final CAD");
+    assert.ok(cad.tooltip.includes("finalized CAD output before any extensions run"));
+    assert.ok(cad.tooltip.includes("both automatic and manual runs"));
     assert.deepEqual(normalizeCheckpoints({ cad_approval: true, bad: true }), {
       scan_approval: false,
       mesh_approval: false,
@@ -180,6 +189,13 @@ describe("checkpoints helpers", () => {
     assert.equal(summarizeEnabledCheckpoints({ cad_approval: true }), "Checkpoint: CAD");
     assert.equal(summarizeEnabledCheckpoints({ scan_approval: true, cad_approval: true }), "2 Checkpoints");
     assert.equal(summarizeEnabledCheckpoints(DEFAULT_CHECKPOINTS), "");
+
+    assert.deepEqual(normalizePipelineOverrides(null, true), { mode: "none", include_ids: [], exclude_ids: [] });
+    assert.deepEqual(normalizePipelineOverrides({ mode: "custom", exclude_ids: [AUTO_PRINT_PIPELINE_ID, AUTO_PRINT_PIPELINE_ID], include_ids: ["p1"] }), {
+      mode: "custom",
+      include_ids: ["p1"],
+      exclude_ids: [AUTO_PRINT_PIPELINE_ID],
+    });
   });
 });
 
@@ -226,11 +242,134 @@ describe("checkpoints UI components", () => {
     assert.equal(changed.next.scan_approval, true);
 
     const singleTip = createInfoTooltipNode(doc, { id: "t1", text: "Hello tip" });
+    doc.root.appendChild(singleTip);
     const singleBtn = singleTip.findAll((n) => n.classList.contains("os-info-btn"))[0];
+    assert.equal(singleBtn.title, "");
+    singleBtn.click();
+    assert.equal(singleTip.classList.contains("is-open"), true);
+    doc.dispatchDoc("click", { target: doc.root });
+    assert.equal(singleTip.classList.contains("is-open"), false);
     singleBtn.click();
     assert.equal(singleTip.classList.contains("is-open"), true);
     singleBtn.dispatch("keydown", { key: "Escape" });
     assert.equal(singleTip.classList.contains("is-open"), false);
+  });
+
+  it("renders compact 4-pill bar and adaptive Post-Run Pipelines hybrid selector", () => {
+    const doc = createFakeDom();
+    const pillsHost = doc.createElement("div");
+    let pillChange = null;
+    renderCheckpointsFieldset(doc, pillsHost, {
+      idPrefix: "s1Chk",
+      layout: "pills",
+      values: { scan_approval: true, cad_approval: true },
+      statusByGate: resolveCheckpointSummary({
+        auto_pipeline: { checkpoints: { scan_approval: true, cad_approval: true } },
+        workflow_checkpoints: {
+          scan_approval: { status: "approved" },
+          cad_approval: { status: "waiting_approval" },
+        },
+      }),
+      onChange: (next) => { pillChange = next; },
+    });
+    const chks = pillsHost.findAll((n) => n.tagName === "INPUT" && n.type === "checkbox");
+    assert.equal(chks.length, 4);
+    assert.equal(pillsHost.byId("s1Chk_scan_approval").checked, true);
+    const scanPill = pillsHost.findAll((n) => n.dataset.checkpoint === "scan_approval" && n.tagName === "LABEL")[0];
+    assert.ok(scanPill.classList.contains("is-approved"));
+    const cadPill = pillsHost.findAll((n) => n.dataset.checkpoint === "cad_approval" && n.tagName === "LABEL")[0];
+    assert.ok(cadPill.classList.contains("is-warn"));
+
+    const printChk = pillsHost.byId("s1Chk_print_approval");
+    printChk.checked = true;
+    printChk.dispatch("change");
+    assert.equal(pillChange.print_approval, true);
+
+    // Post-run selector: 0 armed -> quiet 1-line link
+    const prHost = doc.createElement("div");
+    let openedExt = false;
+    renderPostRunPipelinesSelector(doc, prHost, {
+      pipelines: [{ id: "p_man", name: "Manual CNC", trigger: { type: "manual" } }],
+      autoPrintArmed: false,
+      onOpenExtensions: () => { openedExt = true; },
+    });
+    assert.ok(prHost.textContent.includes("None armed"));
+    assert.equal(prHost.byId("s1PostRunMode"), null);
+    prHost.findAll((n) => n.getAttribute("data-testid") === "s1-configure-pipelines-btn")[0].click();
+    assert.equal(openedExt, true);
+
+    // Post-run selector: >=1 armed -> Auto / None / Custom with __auto_print__ & manual opt-in
+    let lastEmit = null;
+    renderPostRunPipelinesSelector(doc, prHost, {
+      pipelines: [
+        { id: "p_scan", name: "DFM → Quote", trigger: { type: "on_scan_complete" } },
+        { id: "p_man", name: "Manual CNC", trigger: { type: "manual" } },
+      ],
+      autoPrintArmed: true,
+      pipelineOverrides: { mode: "custom", include_ids: [], exclude_ids: [] },
+      onChange: (payload) => { lastEmit = payload; },
+    });
+    const modeSel = prHost.byId("s1PostRunMode");
+    assert.ok(modeSel);
+    assert.ok(prHost.textContent.includes("DFM → Quote"));
+    assert.ok(prHost.textContent.includes("Auto-Print Dispatch"));
+    const apChk = prHost.findAll((n) => n.getAttribute("data-testid") === `s1-pipe-ov-${AUTO_PRINT_PIPELINE_ID}`)[0];
+    assert.equal(apChk.checked, true);
+    apChk.checked = false;
+    apChk.dispatch("change");
+    assert.equal(lastEmit.skip_auto_pipelines, false);
+    assert.deepEqual(lastEmit.pipeline_overrides.exclude_ids, [AUTO_PRINT_PIPELINE_ID]);
+
+    modeSel.value = "none";
+    modeSel.dispatch("change");
+    assert.equal(lastEmit.skip_auto_pipelines, true);
+    assert.equal(lastEmit.pipeline_overrides.mode, "none");
+  });
+
+  it("renders compact strip stale amber badge, inline reset confirmation, and multi-gate approval CTA", () => {
+    const doc = createFakeDom();
+    const banner = doc.createElement("div");
+
+    let resetCalled = null;
+    renderCheckpointApprovalBanner(doc, banner, {
+      session: {
+        checkpoint_summary: {
+          mesh_approval: { enabled: true, status: "pending", green: false, stale: true },
+          cad_approval: { enabled: true, status: "approved", green: true, stale: false },
+        },
+      },
+      onReset: (gid) => { resetCalled = gid; },
+    });
+    const meshPill = banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-pill-mesh_approval")[0];
+    assert.ok(meshPill.classList.contains("b-warn"));
+    assert.ok(meshPill.textContent.includes("↻ 3D Mesh (re-approve)"));
+
+    // Clicking approved CAD pill asks for inline confirmation instead of silent reset
+    const cadPill = banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-pill-cad_approval")[0];
+    cadPill.click();
+    assert.equal(resetCalled, null);
+    assert.ok(banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-reset-confirm-cad_approval").length === 1);
+    banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-reset-yes-cad_approval")[0].click();
+    assert.equal(resetCalled, "cad_approval");
+
+    // Multi-gate blockedGates -> single "✓ Approve CAD & Print" CTA sending alsoApprove
+    let approveCall = null;
+    renderCheckpointApprovalBanner(doc, banner, {
+      session: {
+        auto_pipeline: { checkpoints: { cad_approval: true, print_approval: true } },
+        workflow_checkpoints: {
+          cad_approval: { status: "waiting_approval", reason: "Approve CAD & Print." },
+          print_approval: { status: "pending" },
+        },
+      },
+      blockedGates: ["cad_approval", "print_approval"],
+      onApprove: (gid, _btn, opts) => { approveCall = { gid, opts }; },
+    });
+    const approveBtn = banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-approve-btn")[0];
+    assert.equal(approveBtn.textContent, "✓ Approve CAD & Print");
+    assert.ok(banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-mobile-summary").length === 1);
+    approveBtn.click();
+    assert.deepEqual(approveCall, { gid: "cad_approval", opts: { alsoApprove: ["print_approval"] } });
   });
 
   it("renders approval banner in hidden, compact, and waiting modes", () => {
@@ -334,10 +473,10 @@ describe("checkpoints UI components", () => {
     const ovChk = container.byId("s1Chk_skip_auto_pipelines");
     assert.ok(ovChk);
     assert.equal(ovChk.checked, true);
-    assert.equal(SKIP_AUTO_PIPELINES_SPEC.label, "Don't auto-run extensions or pipelines");
+    assert.equal(SKIP_AUTO_PIPELINES_SPEC.label, "None (Manual only) — skip automatic pipelines");
     const tip = container.byId("s1Chk_tip_skip_auto_pipelines");
     assert.equal(tip.getAttribute("role"), "tooltip");
-    assert.ok(tip.textContent.includes("skips all automatic and event-triggered extensions"));
+    assert.ok(tip.textContent.includes("Skips all automatic and event-triggered extensions"));
     ovChk.checked = false;
     ovChk.dispatch("change");
     assert.equal(skipVal, false);

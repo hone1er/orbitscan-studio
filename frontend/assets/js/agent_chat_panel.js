@@ -45,13 +45,14 @@ export function resolveChatRoute({
       tone: "waiting",
     };
   }
+  const pipeRunId = pipelineRun?.run_id || pipelineRun?.id || "";
   const pipeStatus = String(pipelineRun?.status || "").toLowerCase();
-  if (activeStage === 4 && pipelineRun?.id && pipeStatus === "waiting_input") {
+  if (activeStage === 4 && pipeRunId && pipeStatus === "waiting_input") {
     return {
       kind: "pipeline_gate",
       label: "Extension Gate",
       placeholder: "Add optional guidance for this paused step, or Approve / Reject…",
-      runId: pipelineRun.id,
+      runId: pipeRunId,
       tone: "waiting",
     };
   }
@@ -1166,30 +1167,60 @@ export function createAgentChatPanel({
   }
 
   function syncFromPipelineRun(run) {
-    if (!run?.id) return;
+    const runId = run?.run_id || run?.id || "";
+    if (!runId) {
+      syncRouteUi();
+      return;
+    }
     const st = String(run.status || "").toLowerCase();
+    const stepResults = Array.isArray(run.step_results) ? run.step_results : [];
     if (st === "waiting_input") {
-      const q = run.pending_question || run.waiting_prompt || "An extension step needs your approval to continue.";
+      const pausedIdx = Number.isInteger(run.paused_step_index)
+        ? run.paused_step_index
+        : stepResults.findIndex((s) => String(s?.status || "").toLowerCase() === "waiting_input");
+      const pausedStep = pausedIdx >= 0 ? stepResults[pausedIdx] : null;
+      const parts = [];
+      if (Array.isArray(pausedStep?.open_questions) && pausedStep.open_questions.length) {
+        const qs = pausedStep.open_questions.map((x) => String(x || "").trim()).filter(Boolean);
+        if (qs.length) parts.push(qs.join(" "));
+      }
+      if (Array.isArray(pausedStep?.failures) && pausedStep.failures.length) {
+        parts.push(`Failures: ${pausedStep.failures.join("; ")}`);
+      }
+      if (!parts.length && Array.isArray(pausedStep?.warnings) && pausedStep.warnings.length) {
+        parts.push(`Warnings: ${pausedStep.warnings.join("; ")}`);
+      }
+      const fallbackPrompt = run.pending_question || run.waiting_prompt || pausedStep?.message || "";
+      if (fallbackPrompt && !parts.some((p) => p.includes(String(fallbackPrompt)))) {
+        parts.push(String(fallbackPrompt));
+      }
+      const stepLabel = pausedStep
+        ? `Step ${pausedIdx + 1} (${pausedStep.label || pausedStep.extension_id || pausedStep.step_id || "extension"}): `
+        : "";
+      const q = parts.length
+        ? `${stepLabel}${parts.join(" — ")}`
+        : `${stepLabel}An extension step needs your approval to continue.`;
       addMessage({
-        dedupeKey: `pipe:${run.id}:wait:${q}`,
+        dedupeKey: `pipe:${runId}:wait:${pausedIdx}:${q}`,
         role: "assistant",
         sender: "Extensions Pipeline",
         tone: "warn",
         text: q,
         actions: [
-          { id: "pipe_approve", label: "✓ Approve & Continue", cls: "emerald", runId: run.id },
-          { id: "pipe_reject", label: "✕ Reject & Halt", cls: "danger", runId: run.id },
+          { id: "pipe_approve", label: "✓ Approve & Continue", cls: "emerald", runId },
+          { id: "pipe_reject", label: "✕ Reject & Halt", cls: "danger", runId },
         ],
       });
     } else if (st === "completed" || st === "failed") {
-      const stepSummaries = (Array.isArray(run.steps) ? run.steps : [])
-        .map((s) => `${s.label || s.extension_id}: ${s.status || "done"}`);
+      const stepsSource = stepResults.length ? stepResults : (Array.isArray(run.steps) ? run.steps : []);
+      const stepSummaries = stepsSource
+        .map((s) => `${s.label || s.extension_id || s.step_id || "Step"}: ${s.status || "done"}`);
       addMessage({
-        dedupeKey: `pipe:${run.id}:done:${st}`,
+        dedupeKey: `pipe:${runId}:done:${st}`,
         role: "assistant",
         sender: "Extensions Pipeline",
         tone: st === "completed" ? "ok" : "warn",
-        text: `Pipeline "${run.pipeline_name || run.id}" ${st}.`,
+        text: `Pipeline "${run.pipeline_name || runId}" ${st}.`,
         toolSteps: stepSummaries,
       });
     }

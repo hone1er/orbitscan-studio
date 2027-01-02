@@ -157,7 +157,9 @@ import {
   createPreflightModalController,
 } from "./preflight_modal.js";
 import {
+  CHECKPOINT_IDS,
   normalizeCheckpoints,
+  normalizePipelineOverrides,
   renderCheckpointApprovalBanner,
   resolveCheckpointSummary,
 } from "./checkpoints.js";
@@ -178,7 +180,12 @@ import {
 
     function syncStudioShellState() {
       if (!studioShellRef) return;
-      const activePrinterConn = printerConnectRef?.getState?.()?.activeConnection || null;
+      const printerState = printerConnectRef?.getState?.() || {};
+      const activePrinterConn = printerState.activeConnection || null;
+      const autoPrintArmed = Boolean(
+        printerState.dispatchStatus?.auto_print_arm?.armed
+        || currentSession?.auto_print_arm?.armed
+      );
       studioShellRef.updateState({
         session: currentSession,
         projects: allProjects,
@@ -190,6 +197,8 @@ import {
         cadJob: activeCadJobObj || lastDisplayedCadJob,
         extensions: extensionsList,
         selectedExtId,
+        pipelines: pipelinesList,
+        autoPrintArmed,
         pipelineRun: lastPipelineRunObj,
         devices: currentSession?.connected_devices || [],
         remoteZoomFactor,
@@ -3060,21 +3069,28 @@ import {
     }
 
     let checkpointBusyGate = null;
+    let checkpointBlockedGates = [];
+    let checkpointBlockedSessionId = null;
 
     function renderWorkflowCheckpointsUI(sessionArg = currentSession) {
       const bannerEl = document.getElementById("workflowCheckpointBanner");
       if (!bannerEl) return;
+      if (sessionArg?.id !== checkpointBlockedSessionId) {
+        checkpointBlockedGates = [];
+        checkpointBlockedSessionId = sessionArg?.id || null;
+      }
       renderCheckpointApprovalBanner(document, bannerEl, {
         session: sessionArg,
         busyGate: checkpointBusyGate,
-        onApprove: (gateId) => { void approveWorkflowCheckpoint(gateId); },
+        blockedGates: checkpointBlockedGates,
+        onApprove: (gateId, _btn, opts) => { void approveWorkflowCheckpoint(gateId, opts); },
         onInspect: (gateInfo) => {
           studioShellRef?.setStage?.(gateInfo.inspect_stage || 1);
           if (gateInfo.inspect_layer) studioShellRef?.setStageLayer?.(gateInfo.inspect_layer, { userInitiated: true });
         },
         onRequestChanges: () => {
           studioShellRef?.setStage?.(2);
-          document.getElementById("cadNotes")?.focus?.();
+          agentChatRef?.focusComposer?.();
         },
         onReset: (gateId) => { void resetWorkflowCheckpoint(gateId); },
       });
@@ -3085,6 +3101,17 @@ import {
       if (currentSession && errBody.workflow_checkpoints) {
         currentSession.checkpoint_summary = errBody.workflow_checkpoints;
       }
+      const nextBlocked = [];
+      if (Array.isArray(errBody.unapproved_gates)) {
+        for (const gid of errBody.unapproved_gates) {
+          if (CHECKPOINT_IDS.includes(gid) && !nextBlocked.includes(gid)) nextBlocked.push(gid);
+        }
+      }
+      if (errBody.checkpoint && CHECKPOINT_IDS.includes(errBody.checkpoint) && !nextBlocked.includes(errBody.checkpoint)) {
+        nextBlocked.unshift(errBody.checkpoint);
+      }
+      checkpointBlockedGates = nextBlocked;
+      checkpointBlockedSessionId = currentSession?.id || null;
       renderWorkflowCheckpointsUI(currentSession);
       const bannerEl = document.getElementById("workflowCheckpointBanner");
       bannerEl?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
@@ -3097,17 +3124,22 @@ import {
       return true;
     }
 
-    async function approveWorkflowCheckpoint(gateId) {
+    async function approveWorkflowCheckpoint(gateId, opts = {}) {
       if (!currentSession?.id || !gateId || checkpointBusyGate) return;
       checkpointBusyGate = gateId;
       renderWorkflowCheckpointsUI(currentSession);
       try {
+        const alsoApprove = Array.isArray(opts?.alsoApprove)
+          ? opts.alsoApprove.filter((g) => CHECKPOINT_IDS.includes(g) && g !== gateId)
+          : [];
+        const body = { resume: true };
+        if (alsoApprove.length) body.also_approve = alsoApprove;
         const res = await projectFetch(
           `/api/sessions/${encodeURIComponent(currentSession.id)}/checkpoints/${encodeURIComponent(gateId)}/approve`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ resume: true }),
+            body: JSON.stringify(body),
           }
         );
         const out = await res.json().catch(() => ({}));
@@ -3115,6 +3147,7 @@ import {
           showToast("Checkpoint approval failed", out.detail || res.statusText, "error");
           return;
         }
+        checkpointBlockedGates = [];
         if (currentSession && out.checkpoint_summary) {
           currentSession.checkpoint_summary = out.checkpoint_summary;
         }
@@ -3129,7 +3162,7 @@ import {
           );
         } else {
           showToast(
-            "Checkpoint approved ✓",
+            alsoApprove.length ? "Checkpoints approved ✓" : "Checkpoint approved ✓",
             resumedList.length > 0 ? "Gate is green — continuing queued workflow step(s)." : "Gate is now green.",
             "ok",
             4500
@@ -3163,7 +3196,13 @@ import {
         }
         renderWorkflowCheckpointsUI(currentSession);
         studioShellRef?.syncStage1Panel?.();
-        showToast("Checkpoint reset", "Approval will be requested again before continuing.", "info");
+        showToast(
+          "Checkpoint reset",
+          "Approval will be requested again before continuing.",
+          "info",
+          6000,
+          { label: "Undo", onClick: () => { void approveWorkflowCheckpoint(gateId); } }
+        );
       } catch (err) {
         if (!(err instanceof ProjectChanged)) {
           showToast("Could not reset checkpoint", String(err?.message || err), "error");
@@ -3751,9 +3790,20 @@ import {
             support: normalizeSupportMaterial(patch.support_material ?? existingAp.multi_material?.support),
           },
           checkpoints: normalizeCheckpoints(patch.checkpoints ?? existingAp.checkpoints),
-          skip_auto_pipelines: patch.skip_auto_pipelines !== undefined
-            ? Boolean(patch.skip_auto_pipelines)
-            : Boolean(existingAp.skip_auto_pipelines),
+          ...(() => {
+            const effOv = patch.pipeline_overrides !== undefined
+              ? normalizePipelineOverrides(patch.pipeline_overrides, patch.skip_auto_pipelines)
+              : (patch.skip_auto_pipelines !== undefined
+                  ? normalizePipelineOverrides(
+                      { ...(existingAp.pipeline_overrides || {}), mode: patch.skip_auto_pipelines ? "none" : (existingAp.pipeline_overrides?.mode === "none" ? "auto" : (existingAp.pipeline_overrides?.mode || "auto")) },
+                      Boolean(patch.skip_auto_pipelines)
+                    )
+                  : normalizePipelineOverrides(existingAp.pipeline_overrides, existingAp.skip_auto_pipelines));
+            return {
+              skip_auto_pipelines: effOv.mode === "none",
+              pipeline_overrides: effOv,
+            };
+          })(),
           notes: patch.notes !== undefined ? String(patch.notes) : projectNotesValue(),
           manual_shots_per_ring: patch.manual_shots_per_ring !== undefined
             ? Number(patch.manual_shots_per_ring)
@@ -7311,13 +7361,69 @@ import {
     // -----------------------------------------------------------------------
     // TAB 2: OPEN-SOURCE EXTENSIONS & POST-EXPORT PIPELINES
     // -----------------------------------------------------------------------
+    function syncExtMeshSourceUI() {
+      const sel = document.getElementById("extMeshSource");
+      const hint = document.getElementById("extMeshSourceHint");
+      const runBtn = document.getElementById("btnRunExtension");
+      const s = currentSession;
+      const cad = s ? acceptedCad(s) : null;
+      const scan = s ? scanModel(s) : null;
+      const hasCad = Boolean(cad);
+      const hasScan = Boolean(scan);
+      const hasAnyMesh = Boolean(hasCad || hasScan || s?.pipeline_handoff?.ready);
+
+      if (sel) {
+        const cadOpt = sel.querySelector('option[value="rebuilt_cad"]');
+        const scanOpt = sel.querySelector('option[value="raw_scan"]');
+        if (cadOpt) cadOpt.disabled = !hasCad;
+        if (scanOpt) scanOpt.disabled = !hasScan;
+        if ((sel.value === "rebuilt_cad" && !hasCad) || (sel.value === "raw_scan" && !hasScan)) {
+          sel.value = "auto";
+        }
+        sel.disabled = !hasAnyMesh;
+      }
+
+      if (hint) {
+        if (!hasAnyMesh) {
+          hint.textContent = "No 3D mesh yet — scan or import a mesh first";
+          hint.style.color = "#fbbf24";
+        } else {
+          const mode = sel?.value || "auto";
+          const useScan = mode === "raw_scan" || (mode === "auto" && !hasCad);
+          if (useScan) {
+            const fname = scan?.url ? String(scan.url).split("/").pop().split("?")[0] : "calibrated_part_mm.stl";
+            hint.textContent = `Using Raw Scan · ${fname}`;
+          } else {
+            const fname = cad?.stl_url ? String(cad.stl_url).split("/").pop().split("?")[0] : "rebuilt_cad_mm.stl";
+            hint.textContent = `Using Rebuilt CAD · ${fname}`;
+          }
+          hint.style.color = "var(--cyan)";
+        }
+      }
+
+      if (runBtn) {
+        const ext = extensionsList.find(x => x.id === selectedExtId);
+        const canRun = Boolean(hasAnyMesh && ext?.connected);
+        runBtn.disabled = !canRun;
+        runBtn.title = !hasAnyMesh
+          ? "Build or import a 3D mesh first before sending to an extension"
+          : (!ext?.connected ? "Start this extension first" : "Send the selected mesh to this extension");
+        runBtn.textContent = !hasAnyMesh ? "→ No 3D Mesh Available" : "→ Send Mesh to Extension";
+      }
+    }
+
+    document.getElementById("extMeshSource")?.addEventListener("change", syncExtMeshSourceUI);
+
     /** What the CAD and Extensions tabs will work on: always the open project. */
     function renderProjectSummaries() {
-      if (!currentSession) return;
+      if (!currentSession) {
+        syncExtMeshSourceUI();
+        return;
+      }
       const s = currentSession;
       const cad = acceptedCad(s);
       const d = cad?.dimensions_mm || s.metrology?.dimensions_mm;
-      const hasStl = Boolean(s.pipeline_handoff?.ready);
+      const hasStl = Boolean(s.pipeline_handoff?.ready || scanModel(s));
       const badge = cad ? "Rebuilt CAD ready ✓" : hasStl ? "3D model ready ✓" : "No 3D model yet";
       const photos = s.frames?.length || 0;
       const html = `
@@ -7327,6 +7433,7 @@ import {
         </div>`;
       document.getElementById("cadScanSummary").innerHTML = html;
       document.getElementById("extSessionSummary").innerHTML = html;
+      syncExtMeshSourceUI();
     }
 
     async function fetchExtensions() {
@@ -7357,24 +7464,20 @@ import {
           }
         }
 
-        const emptyEl = document.getElementById("extEmptyState");
-        const wsEl = document.getElementById("extWorkspace");
-        if (connectedCount === 0) {
-          emptyEl.style.display = "flex";
-        } else {
-          emptyEl.style.display = "none";
+        if (!studioShellRef) {
+          const emptyEl = document.getElementById("extEmptyState");
+          const wsEl = document.getElementById("extWorkspace");
+          if (emptyEl) emptyEl.style.display = connectedCount === 0 ? "flex" : "none";
+          if (wsEl) wsEl.style.display = connectedCount > 0 ? "grid" : "none";
         }
-        wsEl.style.display = extensionsList.length > 0 ? "grid" : "none";
 
-        // UX5: Disable Run Pipeline buttons clearly when zero extensions are online
-        ["btnPipeRun", "btnPipeRunTop"].forEach(btnId => {
-          const btn = document.getElementById(btnId);
-          if (!btn) return;
-          btn.disabled = connectedCount === 0;
-          btn.title = connectedCount === 0
+        const pipeRunBtn = document.getElementById("btnPipeRun");
+        if (pipeRunBtn) {
+          pipeRunBtn.disabled = connectedCount === 0;
+          pipeRunBtn.title = connectedCount === 0
             ? "Start at least one extension first (e.g. python extensions/run_all.py)"
-            : "Run selected pipeline on this project";
-        });
+            : "Run selected pipeline once on this project";
+        }
 
         renderExtensionsList();
         syncStudioShellState();
@@ -7385,6 +7488,7 @@ import {
           }
           await selectExtension(selectedExtId, false);
         }
+        syncExtMeshSourceUI();
       } catch (err) {
         if (chip) {
           chip.className = "status-chip warn";
@@ -7597,7 +7701,25 @@ import {
       }
     }
 
-    function renderExtensionFields(ext) {
+    function pickDefaultMaterialForProcess(options, processVal) {
+      const opts = Array.isArray(options) ? options : [];
+      const proc = String(processVal || "").toLowerCase();
+      const valOf = (o) => String(o && typeof o === "object" ? (o.value ?? "") : o);
+      const lblOf = (o) => String(o && typeof o === "object" ? (o.label ?? o.value ?? "") : o).toLowerCase();
+      if (proc.includes("cnc")) {
+        const hit = opts.find(o => /cnc|aluminum|delrin|steel/.test(lblOf(o)));
+        if (hit) return valOf(hit);
+      } else if (proc.includes("sla") || proc.includes("resin")) {
+        const hit = opts.find(o => /sla|resin/.test(lblOf(o)));
+        if (hit) return valOf(hit);
+      } else if (proc.includes("sls")) {
+        const hit = opts.find(o => /sls|nylon|pa12/.test(lblOf(o)));
+        if (hit) return valOf(hit);
+      }
+      return opts.length ? valOf(opts[0]) : "";
+    }
+
+    function renderExtensionFields(ext, preservedValues = null) {
       const grid = document.getElementById("extDynamicFields");
       if (!grid) return;
       destroyOverridePickers(activeExtOverridePickers);
@@ -7617,6 +7739,12 @@ import {
       fields.forEach(f => {
         if (f && f.name) defaultFieldValues[f.name] = f.default ?? "";
       });
+      const currentFieldValues = {
+        ...defaultFieldValues,
+        ...(preservedValues && typeof preservedValues === "object" ? preservedValues : {}),
+      };
+      const procLow = String(currentFieldValues.process || "").trim().toLowerCase();
+      const isNonFdmProcess = Boolean(procLow) && !procLow.includes("fdm");
 
       const maybeInsertInheritedRow = () => {
         if (addedInheritedFilamentRow) return;
@@ -7626,7 +7754,10 @@ import {
 
       fields.forEach((f, idx) => {
         const fname = String(f.name || `field_${idx}`);
-        if (isInheritedFilamentField(ext?.id, f, defaultFieldValues)) {
+        if (isNonFdmProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) {
+          return;
+        }
+        if (isInheritedFilamentField(ext?.id, f, currentFieldValues)) {
           maybeInsertInheritedRow();
           return;
         }
@@ -7636,6 +7767,7 @@ import {
         wrap.className = "field";
         if (ftype === "textarea") wrap.style.gridColumn = "1 / -1";
         if (fname === "ai_provider" || fname === "ai_model") wrap.dataset.agentOverrideWrap = "1";
+        const curVal = currentFieldValues[fname] !== undefined ? currentFieldValues[fname] : f.default;
 
         if (ftype === "checkbox") {
           const lbl = document.createElement("label");
@@ -7645,7 +7777,7 @@ import {
           inp.id = fid;
           inp.dataset.extField = fname;
           inp.dataset.extType = "checkbox";
-          inp.checked = Boolean(f.default);
+          inp.checked = Boolean(curVal);
           lbl.appendChild(inp);
           lbl.appendChild(document.createTextNode(f.label || fname));
           wrap.appendChild(lbl);
@@ -7665,12 +7797,20 @@ import {
               const opt = document.createElement("option");
               opt.value = optMeta.value;
               opt.textContent = optMeta.label;
-              if (f.default != null && opt.value === String(f.default)) opt.selected = true;
+              if (curVal != null && opt.value === String(curVal)) opt.selected = true;
               ctrl.appendChild(opt);
             });
             aiProviderCtrl = ctrl;
           } else if (ftype === "select" && Array.isArray(f.options)) {
             ctrl = document.createElement("select");
+            let desiredVal = curVal != null ? String(curVal) : "";
+            if (fname === "material" && isNonFdmProcess) {
+              const lowDes = desiredVal.toLowerCase();
+              const isGenericFdm = !desiredVal || /^(petg|pla|abs|asa|tpu|petg-cf)/.test(lowDes);
+              if (isGenericFdm) {
+                desiredVal = pickDefaultMaterialForProcess(f.options, currentFieldValues.process);
+              }
+            }
             f.options.forEach(optVal => {
               const opt = document.createElement("option");
               if (optVal && typeof optVal === "object") {
@@ -7680,19 +7820,19 @@ import {
                 opt.value = String(optVal);
                 opt.textContent = String(optVal);
               }
-              if (f.default != null && opt.value === String(f.default)) opt.selected = true;
+              if (desiredVal && opt.value === desiredVal) opt.selected = true;
               ctrl.appendChild(opt);
             });
           } else if (ftype === "textarea") {
             ctrl = document.createElement("textarea");
             ctrl.placeholder = f.placeholder || "";
-            if (f.default != null) ctrl.value = String(f.default);
+            if (curVal != null) ctrl.value = String(curVal);
           } else {
             ctrl = document.createElement("input");
             ctrl.type = ftype === "number" ? "number" : "text";
             if (ftype === "number") ctrl.step = "any";
             ctrl.placeholder = f.placeholder || "";
-            if (f.default != null) ctrl.value = String(f.default);
+            if (curVal != null) ctrl.value = String(curVal);
           }
           ctrl.id = fid;
           ctrl.dataset.extField = fname;
@@ -7702,6 +7842,12 @@ import {
             aiModelMountSpec = { wrap, lbl, ctrl };
           } else {
             wrap.appendChild(ctrl);
+          }
+          if (fname === "process") {
+            ctrl.addEventListener("change", () => {
+              const nextVals = { ...currentFieldValues, ...collectExtensionFieldValues().values, process: ctrl.value };
+              renderExtensionFields(ext, nextVals);
+            });
           }
           if (fname === "agent_mode") {
             agentModeCtrl = ctrl;
@@ -7754,6 +7900,7 @@ import {
 
     async function selectExtension(extId, userClicked = false) {
       selectedExtId = extId;
+      resetSelectedRemoveConfirm();
       if (userClicked) selectedExtJobId = null;
       renderExtensionsList();
       syncStudioShellState();
@@ -7837,6 +7984,8 @@ import {
       }
       const sid = currentSession?.id || null;
       const includePhotos = !!document.getElementById("extIncludePhotos").checked;
+      const rawMeshSource = document.getElementById("extMeshSource")?.value || "auto";
+      const apiMeshSource = rawMeshSource === "raw_scan" ? "scan" : rawMeshSource;
       const { values, missing } = collectExtensionFieldValues();
       if (missing.length) {
         showToast("Required fields missing", `Fill in: ${missing.join(", ")}`, "warn");
@@ -7847,7 +7996,7 @@ import {
       const res = await projectFetch(`/api/extensions/${encodeURIComponent(ext.id)}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sid, fields: values, include_photos: includePhotos }),
+        body: JSON.stringify({ session_id: sid, fields: values, include_photos: includePhotos, mesh_source: apiMeshSource }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -8014,16 +8163,7 @@ import {
                 ${job.needs_reply ? "Extension Needs Your Input" : "Send Message / Reply to Extension Job"}
               </div>
               ${questions.length ? `<ul style="margin:0;padding-left:18px;font-size:12.5px;color:#fde68a;">${questions.map(q => `<li>${escHtml(q)}</li>`).join("")}</ul>` : ""}
-              ${messages.length ? `
-                <div class="ext-msg-list">
-                  ${messages.slice(-8).map(m => `
-                    <div class="ext-msg ${m.role === "user" ? "user" : ""}">
-                      <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:var(--muted);margin-bottom:2px;">${escHtml(m.role || "extension")}</div>
-                      ${escHtml(m.text || "")}
-                    </div>
-                  `).join("")}
-                </div>
-              ` : ""}
+              ${messages.length ? `<div id="extMsgListHost" class="ext-msg-list"></div>` : ""}
               ${job.needs_reply ? `
                 <div class="row-auto" style="gap:8px;flex-wrap:wrap;margin-bottom:6px;">
                   <button type="button" id="btnExtApproveDecision" class="emerald sm">✓ Approve Override</button>
@@ -8038,6 +8178,24 @@ import {
           ` : ""}
         `;
         if (!setExtJobDetail(detailHtml, jobId)) return;
+
+        const msgListHost = document.getElementById("extMsgListHost");
+        if (msgListHost && messages.length) {
+          const msgNodes = messages.slice(-8).map(m => {
+            const bubble = document.createElement("div");
+            bubble.className = `ext-msg${m.role === "user" ? " user" : ""}`;
+            const roleEl = document.createElement("div");
+            roleEl.style.cssText = "font-size:10px;font-weight:800;text-transform:uppercase;color:var(--muted);margin-bottom:2px;";
+            roleEl.textContent = String(m.role || "extension");
+            const bodyEl = document.createElement("div");
+            bodyEl.className = "ext-msg-body";
+            bodyEl.textContent = String(m.text || "");
+            bubble.appendChild(roleEl);
+            bubble.appendChild(bodyEl);
+            return bubble;
+          });
+          msgListHost.replaceChildren(...msgNodes);
+        }
 
         const sendExtDecision = async (decisionVal, btnEl) => {
           await withButtonBusy(btnEl, decisionVal === "approve" ? "Approving…" : "Rejecting…", async () => {
@@ -8150,13 +8308,21 @@ import {
       const reg = data?.registry || {};
       const statusEl = document.getElementById("extStoreRegistryStatus");
       const toggleEl = document.getElementById("extStoreRemoteEnabled");
+      const syncBtn = document.getElementById("btnSyncExtRegistry");
       const submitEl = document.getElementById("extStoreSubmitLink");
-      if (toggleEl) toggleEl.checked = Boolean(reg.remote_enabled);
+      const remoteOn = Boolean(reg.remote_enabled);
+      if (toggleEl) toggleEl.checked = remoteOn;
+      if (syncBtn) {
+        syncBtn.disabled = !remoteOn;
+        syncBtn.title = remoteOn
+          ? "Sync latest curated entries from the official OrbitScan registry"
+          : "Enable 'Allow Official Remote Registry' first";
+      }
       if (statusEl) {
         if (reg.source === "remote_cached") {
           statusEl.textContent = `Catalog: Official Remote${reg.synced_at ? ` · synced ${reg.synced_at}` : ""}`;
           statusEl.className = "badge b-pass";
-        } else if (reg.remote_enabled) {
+        } else if (remoteOn) {
           statusEl.textContent = "Catalog: Bundled (click Sync to update)";
           statusEl.className = "badge b-a";
         } else {
@@ -8241,14 +8407,12 @@ import {
       return triggerBtn ? withButtonBusy(triggerBtn, "Adding…", run) : run();
     }
 
+    let confirmingStoreRemoveId = null;
+    let confirmingSelectedRemoveId = null;
+
     async function removeStoreExtension(extId, label = null, triggerBtn = null) {
       const item = extStoreItems.find(x => x.id === extId) || extensionsList.find(x => x.id === extId);
-      const isBundled = item ? (item.bundled === true || item.source === "official") : false;
       const niceName = label || item?.name || extId;
-      const confirmMsg = isBundled
-        ? `Remove "${niceName}" from your workspace? You can re-add this Official extension anytime from the Extension Store.`
-        : `Remove "${niceName}" (${item?.url || extId}) from OrbitScan Studio?`;
-      if (!window.confirm(confirmMsg)) return false;
 
       const run = async () => {
         const res = await fetch(`/api/extensions/store/${encodeURIComponent(extId)}`, { method: "DELETE" });
@@ -8257,6 +8421,8 @@ import {
           showToast("Remove failed", data.detail || res.statusText, "error");
           return false;
         }
+        confirmingStoreRemoveId = null;
+        confirmingSelectedRemoveId = null;
         if (selectedExtId === extId) selectedExtId = null;
         if (data.store && Array.isArray(data.store.extensions)) {
           extStoreItems = data.store.extensions;
@@ -8363,18 +8529,62 @@ import {
           });
           card.firstElementChild?.appendChild(capWrap);
         }
+        if (!item.connected && item.launch_cmd) {
+          const launchRow = document.createElement("div");
+          launchRow.className = "ext-store-launch-row";
+          launchRow.setAttribute("data-testid", `store-launch-cmd-${item.id}`);
+          const codeEl = document.createElement("code");
+          codeEl.className = "ext-store-launch-code";
+          codeEl.textContent = String(item.launch_cmd);
+          codeEl.title = String(item.launch_cmd);
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "sm ghost";
+          copyBtn.style.cssText = "padding:2px 7px;font-size:10.5px;min-height:24px;flex-shrink:0;";
+          copyBtn.textContent = "📋 Copy";
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(String(item.launch_cmd));
+              showToast("Copied launch command", String(item.launch_cmd), "ok");
+            } catch (_) {
+              showToast("Launch command", String(item.launch_cmd), "info");
+            }
+          });
+          launchRow.appendChild(codeEl);
+          launchRow.appendChild(copyBtn);
+          card.firstElementChild?.appendChild(launchRow);
+        }
         if (item.installed) {
           if (item.removable === false) {
             const envTag = document.createElement("span");
             envTag.className = "badge b-muted";
             envTag.textContent = "Env-Managed";
             actionsEl.appendChild(envTag);
+          } else if (confirmingStoreRemoveId === item.id) {
+            const btnYes = document.createElement("button");
+            btnYes.type = "button";
+            btnYes.className = "sm danger";
+            btnYes.textContent = "Confirm Remove";
+            btnYes.addEventListener("click", () => removeStoreExtension(item.id, item.name, btnYes));
+            const btnNo = document.createElement("button");
+            btnNo.type = "button";
+            btnNo.className = "sm ghost";
+            btnNo.textContent = "Cancel";
+            btnNo.addEventListener("click", () => {
+              confirmingStoreRemoveId = null;
+              renderExtStoreGrid();
+            });
+            actionsEl.appendChild(btnYes);
+            actionsEl.appendChild(btnNo);
           } else {
             const btnRem = document.createElement("button");
             btnRem.type = "button";
             btnRem.className = "sm danger";
             btnRem.textContent = "🗑 Remove";
-            btnRem.addEventListener("click", () => removeStoreExtension(item.id, item.name, btnRem));
+            btnRem.addEventListener("click", () => {
+              confirmingStoreRemoveId = item.id;
+              renderExtStoreGrid();
+            });
             actionsEl.appendChild(btnRem);
           }
         } else {
@@ -8471,6 +8681,12 @@ import {
           b.className = b === btn ? "sm primary" : "sm ghost";
         });
         renderExtStoreGrid();
+        if (extStoreFilter === "custom") {
+          const box = document.getElementById("extStoreCustomBox");
+          const urlInput = document.getElementById("extStoreCustomUrl");
+          box?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          setTimeout(() => urlInput?.focus?.(), 40);
+        }
       });
     });
     document.getElementById("btnExtStoreInstallCustom")?.addEventListener("click", async (e) => {
@@ -8493,11 +8709,29 @@ import {
         if (nameInput) nameInput.value = "";
       }
     });
+    function resetSelectedRemoveConfirm() {
+      confirmingSelectedRemoveId = null;
+      const btn = document.getElementById("btnRemoveSelectedExt");
+      const cancelBtn = document.getElementById("btnRemoveSelectedExtCancel");
+      if (btn) btn.textContent = "🗑 Remove";
+      if (cancelBtn) cancelBtn.hidden = true;
+    }
+
+    document.getElementById("btnRemoveSelectedExtCancel")?.addEventListener("click", resetSelectedRemoveConfirm);
     document.getElementById("btnRemoveSelectedExt")?.addEventListener("click", async (e) => {
-      const extId = e.currentTarget.dataset.extId || selectedExtId;
+      const btn = e.currentTarget;
+      const cancelBtn = document.getElementById("btnRemoveSelectedExtCancel");
+      const extId = btn.dataset.extId || selectedExtId;
       if (!extId) return;
+      if (confirmingSelectedRemoveId !== extId) {
+        confirmingSelectedRemoveId = extId;
+        btn.textContent = "Confirm Remove?";
+        if (cancelBtn) cancelBtn.hidden = false;
+        return;
+      }
       const ext = extensionsList.find(x => x.id === extId);
-      await removeStoreExtension(extId, ext?.name || extId, e.currentTarget);
+      await removeStoreExtension(extId, ext?.name || extId, btn);
+      resetSelectedRemoveConfirm();
     });
 
     // -----------------------------------------------------------------------
@@ -8510,6 +8744,133 @@ import {
 
     function getExtensionMeta(extId) {
       return extensionsList.find(e => e.id === extId) || null;
+    }
+
+    let activePipeStepIdx = 0;
+    let pipelineDraftDirty = false;
+    let confirmingPipeDeleteId = null;
+
+    function normalizeArtifactFilterInput(raw) {
+      if (Array.isArray(raw)) {
+        return raw.map(s => String(s || "").trim().toLowerCase()).filter(Boolean);
+      }
+      return String(raw || "")
+        .split(/[\s,;]+/)
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+        .map(s => (s.startsWith(".") ? s : `.${s}`));
+    }
+
+    function normalizeStepTimeoutS(raw) {
+      if (raw === null || raw === undefined || raw === "") return 420;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return 420;
+      return Math.max(5, Math.min(600, Math.round(n)));
+    }
+
+    function syncPipelineDirtyUI() {
+      const saveBtn = document.getElementById("btnPipeSave");
+      const statusEl = document.getElementById("pipeSaveStatus");
+      if (saveBtn) {
+        saveBtn.dataset.dirty = pipelineDraftDirty ? "true" : "false";
+        if (!saveBtn.disabled) {
+          saveBtn.replaceChildren();
+          if (pipelineDraftDirty) {
+            const dot = document.createElement("span");
+            dot.className = "btn-dirty-dot";
+            dot.setAttribute("aria-hidden", "true");
+            saveBtn.appendChild(dot);
+          }
+          saveBtn.appendChild(document.createTextNode(pipelineDraftDirty ? "Save Pipeline*" : "Save Pipeline"));
+        }
+      }
+      if (statusEl && pipelineDraftDirty) {
+        statusEl.textContent = "Unsaved changes";
+        statusEl.style.color = "#fbbf24";
+      } else if (statusEl && statusEl.textContent === "Unsaved changes") {
+        statusEl.textContent = "";
+        statusEl.style.color = "var(--muted)";
+      }
+    }
+
+    function markPipelineDraftDirty(dirty = true) {
+      pipelineDraftDirty = Boolean(dirty);
+      syncPipelineDirtyUI();
+    }
+
+    function resetPipeDeleteConfirm() {
+      confirmingPipeDeleteId = null;
+      const delBtn = document.getElementById("btnPipeDelete");
+      const cancelBtn = document.getElementById("btnPipeDeleteCancel");
+      if (cancelBtn) cancelBtn.hidden = true;
+      if (delBtn && !delBtn.disabled) {
+        delBtn.textContent = activePipelineDraft?.id ? "🗑 Delete Pipeline" : "↺ Reset Draft";
+      }
+    }
+
+    function closePipeTemplatesPopover() {
+      const pop = document.getElementById("pipeTemplatesPopover");
+      const btn = document.getElementById("btnPipeTemplatesMenu");
+      if (pop) pop.hidden = true;
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    }
+
+    document.getElementById("btnPipeTemplatesMenu")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const pop = document.getElementById("pipeTemplatesPopover");
+      const btn = document.getElementById("btnPipeTemplatesMenu");
+      if (!pop || !btn) return;
+      const nextOpen = pop.hidden;
+      pop.hidden = !nextOpen;
+      btn.setAttribute("aria-expanded", String(nextOpen));
+    });
+    document.addEventListener("click", (ev) => {
+      const pop = document.getElementById("pipeTemplatesPopover");
+      if (!pop || pop.hidden) return;
+      if (!ev.target?.closest?.(".pipe-templates-wrap")) closePipeTemplatesPopover();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closePipeTemplatesPopover();
+    });
+
+    function humanizeOutputKey(key) {
+      const raw = String(key || "").trim();
+      if (!raw) return "";
+      const ACRONYMS = {
+        dfm: "DFM", cnc: "CNC", fdm: "FDM", sla: "SLA", sls: "SLS", stl: "STL",
+        "3mf": ".3mf", dxf: "DXF", svg: "SVG", cad: "CAD", usd: "USD", mm: "mm",
+        pct: "%", qty: "Qty", hr: "hr", hrs: "hrs", id: "ID", qc: "QC", ams: "AMS",
+      };
+      return raw
+        .split(/[_\s]+/)
+        .filter(Boolean)
+        .map((w) => {
+          const low = w.toLowerCase();
+          if (ACRONYMS[low]) return ACRONYMS[low];
+          return low.charAt(0).toUpperCase() + low.slice(1);
+        })
+        .join(" ");
+    }
+
+    function formatOutputValue(val) {
+      if (typeof val === "boolean") return val ? "Yes" : "No";
+      if (val && typeof val === "object") return JSON.stringify(val);
+      return String(val);
+    }
+
+    function summarizePipelineStep(step, idx) {
+      const bits = [];
+      const f = step.fields && typeof step.fields === "object" ? step.fields : {};
+      if (f.process) bits.push(String(f.process));
+      if (f.material && !String(f.process || "").toLowerCase().includes("fdm")) bits.push(String(f.material));
+      if (f.batch_qty) bits.push(`Qty ${f.batch_qty}`);
+      if (f.action) bits.push(String(f.action).replace(/_/g, " "));
+      const maps = Array.isArray(step.input_mappings) ? step.input_mappings.length : 0;
+      if (maps > 0) bits.push(`${maps} mapped`);
+      const af = Array.isArray(step.artifact_filter) ? step.artifact_filter : [];
+      if (af.length) bits.push(`Filter: ${af.join(",")}`);
+      if (idx > 0 && step.trigger_on === "prev_artifact_ready") bits.push("On Artifact");
+      return bits.slice(0, 4).join(" · ") || "Click to configure step";
     }
 
     function makeBlankStep(index, extId = null) {
@@ -8526,6 +8887,8 @@ import {
         extension_id: chosenId,
         label: "",
         trigger_on: index === 0 ? "pipeline_start" : "prev_completed",
+        artifact_filter: [],
+        timeout_s: 420,
         include_session_stl: index === 0,
         include_photos: true,
         forward_upstream_artifacts: index > 0,
@@ -8774,8 +9137,11 @@ import {
           ],
         };
       }
+      activePipeStepIdx = 0;
+      closePipeTemplatesPopover();
+      markPipelineDraftDirty(true);
       renderPipelineEditor();
-      showToast("Template Loaded", `${activePipelineDraft.name} ready — click Save Pipeline or Run Pipeline.`, "ok");
+      showToast("Template Loaded", `${activePipelineDraft.name} ready — click Save Pipeline or Run Once.`, "ok");
     }
 
     function renderPipelineSelector() {
@@ -8870,11 +9236,13 @@ import {
           modeSel.value = "artifact";
           mapping.mode = "artifact";
         }
+        markPipelineDraftDirty(true);
       });
-      tgtSel.addEventListener("change", () => { mapping.target_field = tgtSel.value; });
-      modeSel.addEventListener("change", () => { mapping.mode = modeSel.value; });
+      tgtSel.addEventListener("change", () => { mapping.target_field = tgtSel.value; markPipelineDraftDirty(true); });
+      modeSel.addEventListener("change", () => { mapping.mode = modeSel.value; markPipelineDraftDirty(true); });
       delBtn.addEventListener("click", () => {
         step.input_mappings.splice(mapIdx, 1);
+        markPipelineDraftDirty(true);
         renderPipelineSteps();
       });
 
@@ -8894,35 +9262,101 @@ import {
       listEl.innerHTML = "";
 
       const steps = activePipelineDraft.steps || [];
+      if (activePipeStepIdx >= steps.length) activePipeStepIdx = Math.max(0, steps.length - 1);
+
       const flowEl = document.getElementById("pipeFlowPreview");
       if (flowEl) {
+        flowEl.replaceChildren();
         if (!steps.length) {
-          flowEl.innerHTML = `<span style="color:var(--muted);">No pipeline steps yet — pick a quick template above or click <b>+ Add Step</b>.</span>`;
+          const emptyHint = document.createElement("span");
+          emptyHint.style.color = "var(--muted)";
+          emptyHint.textContent = "No pipeline steps yet — pick a template or click + Add Step.";
+          flowEl.appendChild(emptyHint);
         } else {
-          const nodes = [`<span class="pipe-flow-node" style="border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);">📦 Finished CAD / Scan</span>`];
+          const startChip = document.createElement("span");
+          startChip.className = "pipe-flow-node";
+          startChip.style.cssText = "border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);";
+          startChip.textContent = "📦 Finished CAD / Scan";
+          flowEl.appendChild(startChip);
+
           steps.forEach((st, i) => {
+            const arrow = document.createElement("span");
+            arrow.className = "pipe-flow-arrow";
+            arrow.textContent = "→";
+            flowEl.appendChild(arrow);
+
             const em = getExtensionMeta(st.extension_id);
             const lbl = em?.name || st.extension_id || `Step ${i + 1}`;
-            nodes.push(`<span class="pipe-flow-arrow">→</span><span class="pipe-flow-node">${i + 1}. ${escHtml(lbl)}</span>`);
+            const nodeBtn = document.createElement("button");
+            nodeBtn.type = "button";
+            nodeBtn.className = `pipe-flow-node${i === activePipeStepIdx ? " is-active" : ""}`;
+            nodeBtn.dataset.flowStepIndex = String(i);
+            nodeBtn.setAttribute("data-testid", `pipe-flow-node-${i}`);
+            const dot = document.createElement("span");
+            dot.className = `studio-dot ${em?.connected ? "ok" : "off"}`;
+            nodeBtn.appendChild(dot);
+            nodeBtn.appendChild(document.createTextNode(`${i + 1}. ${lbl}`));
+            nodeBtn.addEventListener("click", () => {
+              activePipeStepIdx = i;
+              renderPipelineSteps();
+              const targetCard = listEl.querySelector(`.pipe-step-card[data-step-index="${i}"]`);
+              targetCard?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+            });
+            flowEl.appendChild(nodeBtn);
           });
-          flowEl.innerHTML = nodes.join("");
         }
       }
       steps.forEach((step, idx) => {
         step.step_id = step.step_id || `step_${idx + 1}`;
         const ext = getExtensionMeta(step.extension_id);
+        const isExpanded = idx === activePipeStepIdx;
         const card = document.createElement("div");
-        card.className = "pipe-step-card";
+        card.className = `pipe-step-card${isExpanded ? " is-active" : " is-collapsed"}`;
         card.dataset.stepIndex = String(idx);
+        card.setAttribute("data-testid", `pipe-step-card-${idx}`);
 
-        // Header
+        // Accordion Header
         const head = document.createElement("div");
         head.className = "pipe-step-head";
+        head.setAttribute("role", "button");
+        head.setAttribute("tabindex", "0");
+        head.setAttribute("aria-expanded", String(isExpanded));
 
         const titleWrap = document.createElement("div");
         titleWrap.className = "row-auto";
-        titleWrap.style.gap = "8px";
-        titleWrap.innerHTML = `<span class="badge b-a">Step ${idx + 1}</span><strong>${escHtml(ext?.name || step.extension_id)}</strong>`;
+        titleWrap.style.cssText = "gap:8px;min-width:0;flex:1 1 240px;";
+        const chevSpan = document.createElement("span");
+        chevSpan.style.cssText = "color:var(--cyan);font-size:11px;width:12px;text-align:center;";
+        chevSpan.textContent = isExpanded ? "▾" : "▸";
+        const stepBadge = document.createElement("span");
+        stepBadge.className = "badge b-a";
+        stepBadge.textContent = `Step ${idx + 1}`;
+        const stepName = document.createElement("strong");
+        stepName.textContent = `${ext?.icon || "🔌"} ${ext?.name || step.extension_id}`;
+        titleWrap.appendChild(chevSpan);
+        titleWrap.appendChild(stepBadge);
+        titleWrap.appendChild(stepName);
+        if (!isExpanded) {
+          const sumSpan = document.createElement("span");
+          sumSpan.className = "pipe-step-summary";
+          sumSpan.textContent = summarizePipelineStep(step, idx);
+          titleWrap.appendChild(sumSpan);
+        }
+
+        const toggleAccordion = () => {
+          activePipeStepIdx = isExpanded ? -1 : idx;
+          renderPipelineSteps();
+        };
+        head.addEventListener("click", (ev) => {
+          if (ev.target.closest("button")) return;
+          toggleAccordion();
+        });
+        head.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            toggleAccordion();
+          }
+        });
 
         const btns = document.createElement("div");
         btns.className = "row-auto";
@@ -8935,12 +9369,15 @@ import {
         upBtn.disabled = idx === 0;
         upBtn.setAttribute("aria-label", `Move step ${idx + 1} up`);
         upBtn.title = "Move step up";
-        upBtn.addEventListener("click", () => {
+        upBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
           if (idx <= 0) return;
           const tmp = steps[idx - 1];
           steps[idx - 1] = steps[idx];
           steps[idx] = tmp;
           if (idx - 1 === 0) steps[0].trigger_on = "pipeline_start";
+          activePipeStepIdx = idx - 1;
+          markPipelineDraftDirty(true);
           renderPipelineSteps();
         });
 
@@ -8951,12 +9388,15 @@ import {
         downBtn.disabled = idx >= steps.length - 1;
         downBtn.setAttribute("aria-label", `Move step ${idx + 1} down`);
         downBtn.title = "Move step down";
-        downBtn.addEventListener("click", () => {
+        downBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
           if (idx >= steps.length - 1) return;
           const tmp = steps[idx + 1];
           steps[idx + 1] = steps[idx];
           steps[idx] = tmp;
           if (idx === 0) steps[0].trigger_on = "pipeline_start";
+          activePipeStepIdx = idx + 1;
+          markPipelineDraftDirty(true);
           renderPipelineSteps();
         });
 
@@ -8965,10 +9405,13 @@ import {
         rmBtn.className = "sm danger";
         rmBtn.textContent = "Remove";
         rmBtn.disabled = steps.length <= 1;
-        rmBtn.addEventListener("click", () => {
+        rmBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
           if (steps.length <= 1) return;
           steps.splice(idx, 1);
           if (steps[0]) steps[0].trigger_on = "pipeline_start";
+          activePipeStepIdx = Math.min(activePipeStepIdx, steps.length - 1);
+          markPipelineDraftDirty(true);
           renderPipelineSteps();
         });
 
@@ -8978,6 +9421,9 @@ import {
         head.appendChild(titleWrap);
         head.appendChild(btns);
         card.appendChild(head);
+
+        const bodyWrap = document.createElement("div");
+        bodyWrap.className = "pipe-step-body";
 
         // Extension picker + Trigger picker
         const topGrid = document.createElement("div");
@@ -9010,6 +9456,7 @@ import {
             });
           }
           step.fields = nextFields;
+          markPipelineDraftDirty(true);
           renderPipelineSteps();
         });
         extField.appendChild(extLbl);
@@ -9037,13 +9484,13 @@ import {
         });
         if (idx === 0) step.trigger_on = "pipeline_start";
         trigSel.value = step.trigger_on || (idx === 0 ? "pipeline_start" : "prev_completed");
-        trigSel.addEventListener("change", () => { step.trigger_on = trigSel.value; });
+        trigSel.addEventListener("change", () => { step.trigger_on = trigSel.value; markPipelineDraftDirty(true); });
         trigField.appendChild(trigLbl);
         trigField.appendChild(trigSel);
 
         topGrid.appendChild(extField);
         topGrid.appendChild(trigField);
-        card.appendChild(topGrid);
+        bodyWrap.appendChild(topGrid);
 
         // Pass previous artifact/mesh + Include session STL toggles
         const toggleGrid = document.createElement("div");
@@ -9056,7 +9503,7 @@ import {
         const stlChk = document.createElement("input");
         stlChk.type = "checkbox";
         stlChk.checked = Boolean(step.include_session_stl);
-        stlChk.addEventListener("change", () => { step.include_session_stl = stlChk.checked; });
+        stlChk.addEventListener("change", () => { step.include_session_stl = stlChk.checked; markPipelineDraftDirty(true); });
         stlLabel.appendChild(stlChk);
         stlLabel.appendChild(document.createTextNode("Include project STL"));
         toggleGrid.appendChild(stlLabel);
@@ -9071,12 +9518,13 @@ import {
           upChk.addEventListener("change", () => {
             step.forward_upstream_artifacts = upChk.checked;
             step.promote_upstream_mesh = upChk.checked;
+            markPipelineDraftDirty(true);
           });
           upLabel.appendChild(upChk);
           upLabel.appendChild(document.createTextNode("Pass previous artifact/mesh"));
           toggleGrid.appendChild(upLabel);
         }
-        card.appendChild(toggleGrid);
+        bodyWrap.appendChild(toggleGrid);
 
         // Simple "Map previous output -> field" section for steps >= 2
         if (idx > 0) {
@@ -9096,6 +9544,7 @@ import {
             const defaultSrc = firstOut ? `prev.outputs.${firstOut}` : "prev.message";
             const defaultTgt = ext?.fields?.find(f => f.type === "textarea" || f.type === "text")?.name || ext?.fields?.[0]?.name || "note";
             step.input_mappings.push({ source: defaultSrc, target_field: defaultTgt, mode: "field" });
+            markPipelineDraftDirty(true);
             renderPipelineSteps();
           });
           mapHead.appendChild(addMapBtn);
@@ -9112,7 +9561,7 @@ import {
               mapWrap.appendChild(buildMappingRowElement(step, idx, mapIdx, mp));
             });
           }
-          card.appendChild(mapWrap);
+          bodyWrap.appendChild(mapWrap);
         }
 
         // Inline extension fields
@@ -9122,7 +9571,8 @@ import {
           fieldsGrid.className = "field-grid-2";
           if (!step.fields || typeof step.fields !== "object") step.fields = {};
 
-          const isCncProcess = String(step.fields.process || "").toLowerCase().includes("cnc");
+          const stepProcLow = String(step.fields.process || "").trim().toLowerCase();
+          const isNonFdmStepProcess = Boolean(stepProcLow) && !stepProcLow.includes("fdm");
           const stepAgentMode = String(step.fields.agent_mode || "inherit_studio");
           let stepAiProviderCtrl = null;
           let stepAiModelMountSpec = null;
@@ -9136,7 +9586,7 @@ import {
 
           extFields.forEach((f, fIdx) => {
             const fname = String(f.name || `field_${fIdx}`);
-            if (isCncProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) return;
+            if (isNonFdmStepProcess && ["infill_pct", "wall_loops", "printer_bed"].includes(fname)) return;
             if ((fname === "ai_provider" || fname === "ai_model") && stepAgentMode !== "custom_override") return;
             if (isInheritedFilamentField(step.extension_id, f, step.fields)) {
               if (fname === "material") delete step.fields.material;
@@ -9161,7 +9611,7 @@ import {
               inp.id = fieldDomId;
               inp.checked = Boolean(curVal);
               step.fields[fname] = inp.checked;
-              inp.addEventListener("change", () => { step.fields[fname] = inp.checked; });
+              inp.addEventListener("change", () => { step.fields[fname] = inp.checked; markPipelineDraftDirty(true); });
               lbl.appendChild(inp);
               lbl.appendChild(document.createTextNode(f.label || fname));
               fWrap.appendChild(lbl);
@@ -9206,6 +9656,7 @@ import {
                 step.fields[fname] = ctrl.value;
                 ctrl.addEventListener("change", () => {
                   step.fields[fname] = ctrl.value;
+                  markPipelineDraftDirty(true);
                   if (fname === "process" || fname === "agent_mode") renderPipelineSteps();
                 });
               } else if (ftype === "textarea") {
@@ -9213,7 +9664,7 @@ import {
                 ctrl.rows = 2;
                 ctrl.placeholder = f.placeholder || "";
                 ctrl.value = curVal != null ? String(curVal) : "";
-                ctrl.addEventListener("input", () => { step.fields[fname] = ctrl.value; });
+                ctrl.addEventListener("input", () => { step.fields[fname] = ctrl.value; markPipelineDraftDirty(true); });
               } else {
                 ctrl = document.createElement("input");
                 ctrl.type = ftype === "number" ? "number" : "text";
@@ -9223,6 +9674,7 @@ import {
                 if (fname !== "ai_model") {
                   ctrl.addEventListener("input", () => {
                     step.fields[fname] = ftype === "number" ? (ctrl.value === "" ? null : Number(ctrl.value)) : ctrl.value;
+                    markPipelineDraftDirty(true);
                   });
                 }
               }
@@ -9261,23 +9713,87 @@ import {
               formatLabel: (id, label) => formatModelLabel(id, label),
               onValueChange: (val) => {
                 step.fields.ai_model = val;
+                markPipelineDraftDirty(true);
               },
             });
             activePipeOverridePickers.push(stepPicker);
             stepAiProviderCtrl?.addEventListener("change", () => {
               step.fields.ai_provider = stepAiProviderCtrl.value;
+              markPipelineDraftDirty(true);
               stepPicker.syncForProvider({ clearStaleModel: true });
             });
             stepPicker.syncForProvider({ clearStaleModel: false });
           } else if (stepAiProviderCtrl) {
             stepAiProviderCtrl.addEventListener("change", () => {
               step.fields.ai_provider = stepAiProviderCtrl.value;
+              markPipelineDraftDirty(true);
             });
           }
 
-          card.appendChild(fieldsGrid);
+          bodyWrap.appendChild(fieldsGrid);
         }
 
+        // Per-step Advanced disclosure: Artifact Filter & Timeout (s)
+        const advDetails = document.createElement("details");
+        advDetails.className = "pipe-step-advanced";
+        advDetails.setAttribute("data-testid", `pipe-step-advanced-${idx}`);
+        const advSummary = document.createElement("summary");
+        const afList = normalizeArtifactFilterInput(step.artifact_filter);
+        const effTimeout = normalizeStepTimeoutS(step.timeout_s);
+        advSummary.textContent = `Advanced · Artifact Filter (${afList.length ? afList.join(", ") : "any"}) · Timeout ${effTimeout}s`;
+        advDetails.appendChild(advSummary);
+
+        const advGrid = document.createElement("div");
+        advGrid.className = "field-grid-2";
+        advGrid.style.marginTop = "8px";
+
+        const afField = document.createElement("div");
+        afField.className = "field";
+        const afLbl = document.createElement("label");
+        afLbl.htmlFor = `pipeStep_${idx}_artifact_filter`;
+        afLbl.textContent = "Artifact Filter (extensions)";
+        const afInp = document.createElement("input");
+        afInp.type = "text";
+        afInp.id = `pipeStep_${idx}_artifact_filter`;
+        afInp.setAttribute("data-testid", `pipe-step-artifact-filter-${idx}`);
+        afInp.placeholder = "e.g. .3mf, .stl (blank = all)";
+        afInp.value = afList.join(", ");
+        afInp.addEventListener("input", () => {
+          step.artifact_filter = normalizeArtifactFilterInput(afInp.value);
+          advSummary.textContent = `Advanced · Artifact Filter (${step.artifact_filter.length ? step.artifact_filter.join(", ") : "any"}) · Timeout ${normalizeStepTimeoutS(step.timeout_s)}s`;
+          markPipelineDraftDirty(true);
+        });
+        afField.appendChild(afLbl);
+        afField.appendChild(afInp);
+
+        const toField = document.createElement("div");
+        toField.className = "field";
+        const toLbl = document.createElement("label");
+        toLbl.htmlFor = `pipeStep_${idx}_timeout_s`;
+        toLbl.textContent = "Timeout (seconds, 5–600)";
+        const toInp = document.createElement("input");
+        toInp.type = "number";
+        toInp.min = "5";
+        toInp.max = "600";
+        toInp.step = "5";
+        toInp.id = `pipeStep_${idx}_timeout_s`;
+        toInp.setAttribute("data-testid", `pipe-step-timeout-${idx}`);
+        toInp.value = String(effTimeout);
+        toInp.addEventListener("input", () => {
+          step.timeout_s = normalizeStepTimeoutS(toInp.value);
+          const curAf = normalizeArtifactFilterInput(step.artifact_filter);
+          advSummary.textContent = `Advanced · Artifact Filter (${curAf.length ? curAf.join(", ") : "any"}) · Timeout ${step.timeout_s}s`;
+          markPipelineDraftDirty(true);
+        });
+        toField.appendChild(toLbl);
+        toField.appendChild(toInp);
+
+        advGrid.appendChild(afField);
+        advGrid.appendChild(toField);
+        advDetails.appendChild(advGrid);
+        bodyWrap.appendChild(advDetails);
+
+        card.appendChild(bodyWrap);
         listEl.appendChild(card);
       });
     }
@@ -9286,15 +9802,24 @@ import {
       if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
       const nameEl = document.getElementById("pipeNameInput");
       const trigEl = document.getElementById("pipeTriggerSelect");
-      const delBtn = document.getElementById("btnPipeDelete");
-      if (nameEl) nameEl.value = activePipelineDraft.name || "";
+      if (nameEl && document.activeElement !== nameEl) nameEl.value = activePipelineDraft.name || "";
       if (trigEl) trigEl.value = activePipelineDraft.trigger?.type || "manual";
-      if (delBtn && !delBtn.disabled) {
-        delBtn.textContent = activePipelineDraft.id ? "🗑 Delete Pipeline" : "↺ Reset Draft";
-      }
+      resetPipeDeleteConfirm();
+      syncPipelineDirtyUI();
       renderPipelineSelector();
       renderPipelineSteps();
     }
+
+    document.getElementById("pipeNameInput")?.addEventListener("input", (e) => {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      activePipelineDraft.name = e.target.value;
+      markPipelineDraftDirty(true);
+    });
+    document.getElementById("pipeTriggerSelect")?.addEventListener("change", (e) => {
+      if (!activePipelineDraft) activePipelineDraft = makeBlankPipeline();
+      activePipelineDraft.trigger = { ...(activePipelineDraft.trigger || {}), type: e.target.value || "manual" };
+      markPipelineDraftDirty(true);
+    });
 
     function navigateToPipelineProgress(run, { eventKind = "started", notify = true } = {}) {
       if (!run?.run_id) return;
@@ -9305,6 +9830,7 @@ import {
 
       if (studioShellRef) {
         studioShellRef.setStage(4);
+        studioShellRef.setStage4Mode?.("pipelines");
         studioShellRef.expandCard?.("s4-pipelines");
       } else {
         switchTab("extensions");
@@ -9409,7 +9935,7 @@ import {
         const outEntries = Object.entries(sr.outputs || {}).filter(([, v]) => v !== null && v !== undefined && v !== "");
         const outHtml = outEntries.length
           ? `<div style="font-size:11.5px;color:#cbd5e1;display:flex;flex-wrap:wrap;gap:6px;">${outEntries.map(([k, v]) =>
-              `<span class="badge b-muted" style="max-width:100%;white-space:normal;">${escHtml(k)}: ${escHtml(typeof v === "object" ? JSON.stringify(v) : String(v))}</span>`
+              `<span class="badge b-muted" style="max-width:100%;white-space:normal;">${escHtml(humanizeOutputKey(k))}: ${escHtml(formatOutputValue(v))}</span>`
             ).join("")}</div>`
           : "";
 
@@ -9423,19 +9949,34 @@ import {
         }
 
         const stageHtml = sr.stage ? `<span class="pipe-stage-pill">${escHtml(sr.stage)}</span>` : "";
+        const inspectBtnHtml = (sr.job_id && sr.extension_id)
+          ? `<button type="button" class="sm ghost pipe-inspect-job-btn" data-testid="pipe-step-inspect-job" data-ext-id="${escHtml(sr.extension_id)}" data-job-id="${escHtml(sr.job_id)}" style="padding:2px 8px;font-size:11px;min-height:24px;">Inspect Job →</button>`
+          : "";
         item.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <span style="display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;">
-              <span style="font-weight:700;font-size:13px;">Step ${(sr.step_index ?? 0) + 1} · ${escHtml(sr.extension_id)}</span>
+              <span style="font-weight:700;font-size:13px;">Step ${(sr.step_index ?? 0) + 1} · ${escHtml(getExtensionMeta(sr.extension_id)?.name || sr.extension_id)}</span>
               ${stageHtml}
             </span>
-            <span class="badge ${extStatusBadgeClass(sr.status)}">${escHtml(sr.status || "pending")}</span>
+            <span class="row-auto" style="gap:6px;">
+              ${inspectBtnHtml}
+              <span class="badge ${extStatusBadgeClass(sr.status)}">${escHtml(sr.status || "pending")}</span>
+            </span>
           </div>
           ${sr.message ? `<div style="font-size:12px;color:var(--muted);">${escHtml(sr.message)}</div>` : ""}
           ${sentTags.length ? `<div style="font-size:11px;color:var(--cyan);">${escHtml(sentTags.join(" · "))}</div>` : ""}
           ${["completed", "waiting_input"].includes(sr.status) ? slicerFileCardHtml(arts, { needsReply: sr.status === "waiting_input" }) : ""}
           ${outHtml}
         `;
+        item.querySelector(".pipe-inspect-job-btn")?.addEventListener("click", async (ev) => {
+          const eid = ev.currentTarget.dataset.extId;
+          const jid = ev.currentTarget.dataset.jobId;
+          if (!eid || !jid) return;
+          studioShellRef?.setStage4Mode?.("extension");
+          await selectExtension(eid, false);
+          await selectExtensionJob(eid, jid);
+          document.getElementById("extJobsCard")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        });
         item.querySelector(".slicer-file-card .artifact-dl-btn")?.addEventListener("click", (ev) => {
           ev.preventDefault();
           downloadArtifactFile(ev.currentTarget.dataset.dlUrl, ev.currentTarget.dataset.dlName);
@@ -9497,21 +10038,26 @@ import {
       } catch (_) {}
     }
 
-    async function fetchPipelines() {
+    async function fetchPipelines({ forceReplaceDraft = false } = {}) {
       try {
         const res = await projectFetch(`/api/pipelines?session_id=${encodeURIComponent(currentSession?.id || "")}`);
         if (!res.ok) return;
         const data = await res.json();
         pipelinesList = Array.isArray(data.pipelines) ? data.pipelines : [];
         pipelineRunsList = Array.isArray(data.runs) ? data.runs : [];
-        if (!activePipelineDraft) {
+        if (!activePipelineDraft || (!activePipelineDraft.id && !pipelineDraftDirty && pipelinesList.length > 0)) {
           activePipelineDraft = pipelinesList[0] ? JSON.parse(JSON.stringify(pipelinesList[0])) : makeBlankPipeline();
-        } else if (activePipelineDraft.id) {
+          pipelineDraftDirty = false;
+        } else if (activePipelineDraft.id && (forceReplaceDraft || !pipelineDraftDirty)) {
           const refreshed = pipelinesList.find(p => p.id === activePipelineDraft.id);
-          if (refreshed) activePipelineDraft = JSON.parse(JSON.stringify(refreshed));
+          if (refreshed) {
+            activePipelineDraft = JSON.parse(JSON.stringify(refreshed));
+            pipelineDraftDirty = false;
+          }
         }
         renderPipelineEditor();
         renderPipelineRunsDropdown();
+        syncStudioShellState();
         const targetRun = (activePipelineRunId && pipelineRunsList.find(r => r.run_id === activePipelineRunId)) || pipelineRunsList[0];
         if (targetRun) {
           renderPipelineRun(targetRun);
@@ -9537,6 +10083,8 @@ import {
         extension_id: st.extension_id,
         label: st.label || "",
         trigger_on: idx === 0 ? "pipeline_start" : (st.trigger_on || "prev_completed"),
+        artifact_filter: normalizeArtifactFilterInput(st.artifact_filter),
+        timeout_s: normalizeStepTimeoutS(st.timeout_s),
         include_session_stl: Boolean(st.include_session_stl),
         include_photos: st.include_photos !== false,
         forward_upstream_artifacts: idx > 0 ? Boolean(st.forward_upstream_artifacts) : false,
@@ -9570,24 +10118,32 @@ import {
       }
       const data = await res.json();
       activePipelineDraft = JSON.parse(JSON.stringify(data.pipeline));
-      await fetchPipelines();
-      if (statusEl) statusEl.textContent = `Saved (${activePipelineDraft.id})`;
+      pipelineDraftDirty = false;
+      await fetchPipelines({ forceReplaceDraft: true });
+      if (statusEl) {
+        statusEl.style.color = "var(--muted)";
+        statusEl.textContent = `Saved (${activePipelineDraft.id})`;
+      }
       showToast("Pipeline saved", activePipelineDraft.name, "ok");
       return activePipelineDraft;
     }
 
     document.getElementById("pipeSelect")?.addEventListener("change", (e) => {
       const id = e.target.value;
+      activePipeStepIdx = 0;
       if (!id) {
         activePipelineDraft = makeBlankPipeline();
       } else {
         const found = pipelinesList.find(p => p.id === id);
         activePipelineDraft = found ? JSON.parse(JSON.stringify(found)) : makeBlankPipeline();
       }
+      pipelineDraftDirty = false;
       renderPipelineEditor();
     });
     document.getElementById("btnPipeNew")?.addEventListener("click", () => {
+      activePipeStepIdx = 0;
       activePipelineDraft = makeBlankPipeline();
+      markPipelineDraftDirty(true);
       renderPipelineEditor();
     });
     document.getElementById("btnPipeTplPrintPrepBambu")?.addEventListener("click", () => applyPipelineTemplate("print-prep-bambu"));
@@ -9603,23 +10159,36 @@ import {
         ? "bambu-studio"
         : getDefaultExtensionIdForStep();
       activePipelineDraft.steps.push(makeBlankStep(nextIdx, defaultExt));
+      activePipeStepIdx = nextIdx;
+      markPipelineDraftDirty(true);
       renderPipelineSteps();
     });
     document.getElementById("btnPipeSave")?.addEventListener("click", (e) =>
-      withButtonBusy(e.currentTarget, "Saving…", saveCurrentPipeline));
+      withButtonBusy(e.currentTarget, "Saving…", async () => {
+        await saveCurrentPipeline();
+      }).then(() => syncPipelineDirtyUI()));
+    document.getElementById("btnPipeDeleteCancel")?.addEventListener("click", resetPipeDeleteConfirm);
     document.getElementById("btnPipeDelete")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
+      const cancelBtn = document.getElementById("btnPipeDeleteCancel");
       const targetId = activePipelineDraft?.id || document.getElementById("pipeSelect")?.value || "";
       const targetName = activePipelineDraft?.name || pipelinesList.find(p => p.id === targetId)?.name || targetId;
       const statusEl = document.getElementById("pipeSaveStatus");
       if (!targetId) {
         activePipelineDraft = makeBlankPipeline();
+        pipelineDraftDirty = false;
+        activePipeStepIdx = 0;
         if (statusEl) statusEl.textContent = "Draft reset.";
         renderPipelineEditor();
         showToast("Draft cleared", "Started a fresh blank pipeline draft.", "info");
         return;
       }
-      if (!window.confirm(`Delete saved pipeline "${targetName}"?`)) return;
+      if (confirmingPipeDeleteId !== targetId) {
+        confirmingPipeDeleteId = targetId;
+        btn.textContent = "Confirm Delete?";
+        if (cancelBtn) cancelBtn.hidden = false;
+        return;
+      }
       await withButtonBusy(btn, "Deleting…", async () => {
         try {
           const res = await fetch(`/api/pipelines/${encodeURIComponent(targetId)}`, { method: "DELETE" });
@@ -9632,14 +10201,15 @@ import {
           if (statusEl) statusEl.textContent = `Deleted "${targetName}" ✓`;
           showToast("Pipeline deleted", targetName, "ok");
           activePipelineDraft = null;
-          await fetchPipelines();
+          pipelineDraftDirty = false;
+          confirmingPipeDeleteId = null;
+          await fetchPipelines({ forceReplaceDraft: true });
         } catch (err) {
           const msg = err?.message || "Network error";
           if (statusEl) statusEl.textContent = `Delete failed: ${msg}`;
           showToast("Delete failed", msg, "error");
         }
       });
-      // Re-sync Delete / Reset Draft label after withButtonBusy restores original text
       renderPipelineEditor();
     });
     document.getElementById("btnCopyRunAllExt")?.addEventListener("click", async () => {
@@ -9660,7 +10230,6 @@ import {
       }
     });
     document.getElementById("btnPipeRun")?.addEventListener("click", (e) => withButtonBusy(e.currentTarget, "Running…", async () => {
-      // Preflight: warn cleanly if any pipeline step targets an offline extension!
       const offlineIds = (activePipelineDraft?.steps || [])
         .map(s => s.extension_id)
         .filter((eid, i, arr) => eid && arr.indexOf(eid) === i)
@@ -9674,13 +10243,44 @@ import {
         );
         return;
       }
-      const saved = await saveCurrentPipeline();
-      if (!saved?.id) return;
-      const sid = currentSession?.id || null;
-      const res = await projectFetch(`/api/pipelines/${encodeURIComponent(saved.id)}/run`, {
+
+      // Separate Save from Run Once: if this is an existing saved pipeline whose step structure matches
+      // disk, run directly with one-off `fields_by_step` overrides without mutating the saved pipeline!
+      const savedOnDisk = activePipelineDraft?.id
+        ? pipelinesList.find(p => p.id === activePipelineDraft.id) || null
+        : null;
+      const draftSteps = activePipelineDraft?.steps || [];
+      const structureMatchesSaved = Boolean(
+        savedOnDisk
+        && Array.isArray(savedOnDisk.steps)
+        && savedOnDisk.steps.length === draftSteps.length
+        && savedOnDisk.steps.every((ss, i) => ss.extension_id === draftSteps[i]?.extension_id)
+      );
+
+      let targetPipelineId = savedOnDisk?.id || "";
+      let targetPipelineName = savedOnDisk?.name || activePipelineDraft?.name || "Pipeline";
+      let runBody = { session_id: currentSession?.id || null, wait: false };
+
+      if (structureMatchesSaved && targetPipelineId) {
+        const fieldsByStep = {};
+        draftSteps.forEach((st, idx) => {
+          const stepKey = savedOnDisk.steps[idx]?.step_id || st.step_id || `step_${idx + 1}`;
+          if (st.fields && typeof st.fields === "object") {
+            fieldsByStep[stepKey] = { ...st.fields };
+          }
+        });
+        if (Object.keys(fieldsByStep).length) runBody.fields_by_step = fieldsByStep;
+      } else {
+        const saved = await saveCurrentPipeline();
+        if (!saved?.id) return;
+        targetPipelineId = saved.id;
+        targetPipelineName = saved.name;
+      }
+
+      const res = await projectFetch(`/api/pipelines/${encodeURIComponent(targetPipelineId)}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_id: sid, wait: false }),
+        body: JSON.stringify(runBody),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -9694,11 +10294,18 @@ import {
       notifiedPipelineStatusKeys.add(`${run.run_id}:started`);
       activePipelineRunId = run.run_id;
       pipelineRunsList.unshift(run);
+      studioShellRef?.setStage4Mode?.("pipelines");
       studioShellRef?.expandCard?.("s4-pipelines");
       renderPipelineRunsDropdown();
       renderPipelineRun(run);
       document.getElementById("pipeRunCard")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      showToast("Pipeline started", `${saved.name} (${run.run_id})`, "ok");
+      showToast(
+        "Pipeline started",
+        pipelineDraftDirty && structureMatchesSaved
+          ? `${targetPipelineName} — running once with temporary field overrides (saved definition unchanged)`
+          : `${targetPipelineName} (${run.run_id})`,
+        "ok"
+      );
       pollPipelineRun(run.run_id);
     }));
     document.getElementById("pipeRunSelect")?.addEventListener("change", (e) => {
@@ -9710,7 +10317,7 @@ import {
     });
     async function resumePipelineWithPayload(bodyPayload, btnEl, busyLabel) {
       if (!activePipelineRunId) return;
-      await withButtonBusy(btnEl, busyLabel, async () => {
+      const doResume = async () => {
         const res = await projectFetch(`/api/pipelines/runs/${encodeURIComponent(activePipelineRunId)}/resume`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -9727,7 +10334,9 @@ import {
         renderPipelineRun(run);
         showToast("Pipeline updated", run.run_id, "ok");
         pollPipelineRun(run.run_id);
-      });
+      };
+      if (btnEl) await withButtonBusy(btnEl, busyLabel, doResume);
+      else await doResume();
     }
     document.getElementById("btnPipeApproveGate")?.addEventListener("click", (e) => {
       const note = document.getElementById("pipeResumeReplyInput")?.value.trim() || "";
@@ -17370,6 +17979,7 @@ import {
           support_material: brief.supportMaterial,
           checkpoints: brief.checkpoints,
           skip_auto_pipelines: Boolean(brief.skipAutoPipelines),
+          pipeline_overrides: normalizePipelineOverrides(brief.pipelineOverrides, Boolean(brief.skipAutoPipelines)),
           cad_goal: brief.goal,
           cad_include_scan_photos: brief.includeScanPhotos,
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17391,6 +18001,7 @@ import {
           multi_material: { support: brief.supportMaterial },
           checkpoints: normalizeCheckpoints(brief.checkpoints),
           skip_auto_pipelines: Boolean(brief.skipAutoPipelines),
+          pipeline_overrides: normalizePipelineOverrides(brief.pipelineOverrides, Boolean(brief.skipAutoPipelines)),
           cad_goal: brief.goal,
           cad_include_scan_photos: Boolean(brief.includeScanPhotos),
           cad_scan_photo_count: brief.scanPhotoCount,
@@ -17649,9 +18260,13 @@ import {
         openFilePreviewModal({ url: art.url, name: art.name || art.label || "artifact" });
       },
       onQuickAction: (act) => {
-        if (act?.id === "pipe_approve") document.getElementById("btnPipeApproveGate")?.click();
-        else if (act?.id === "pipe_reject") document.getElementById("btnPipeRejectGate")?.click();
-        else if (act?.id === "start_cad_build") {
+        if (act?.id === "pipe_approve") {
+          if (act.runId) activePipelineRunId = act.runId;
+          resumePipelineWithPayload({ decision: "approve", reply_message: "approve" }, null, "Approving…");
+        } else if (act?.id === "pipe_reject") {
+          if (act.runId) activePipelineRunId = act.runId;
+          resumePipelineWithPayload({ decision: "reject", reply_message: "reject" }, null, "Rejecting…");
+        } else if (act?.id === "start_cad_build") {
           switchTab("cad-agent");
           document.getElementById("btnRunCadAgent")?.click();
         }
@@ -17840,6 +18455,7 @@ import {
               support_material: v.supportMaterial,
               checkpoints: normalizeCheckpoints(v.checkpoints),
               skip_auto_pipelines: Boolean(v.skipAutoPipelines),
+              pipeline_overrides: normalizePipelineOverrides(v.pipelineOverrides, Boolean(v.skipAutoPipelines)),
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || currentSession.auto_pipeline?.cad_ai_provider || "",
@@ -17862,6 +18478,7 @@ import {
               multi_material: { support: v.supportMaterial },
               checkpoints: normalizeCheckpoints(v.checkpoints),
               skip_auto_pipelines: Boolean(v.skipAutoPipelines),
+              pipeline_overrides: normalizePipelineOverrides(v.pipelineOverrides, Boolean(v.skipAutoPipelines)),
               cad_goal: v.goal,
               scan_recipe: v.scanRecipe,
               cad_ai_provider: document.getElementById("cadAiProvider")?.value?.trim() || "",

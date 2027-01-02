@@ -29,6 +29,7 @@
       --red: #ef4444;
       --radius: 16px;
       --shadow: 0 10px 30px rgba(0, 0, 0, 0.24);
+      --chat-width: 390px;
     }
     * { box-sizing: border-box; }
     ::placeholder { color: #94a3b8; opacity: 1; }
@@ -572,7 +573,7 @@
       color: var(--cyan); overflow-x: auto; white-space: pre-wrap; word-break: break-all;
     }
     .ext-grid {
-      display: grid; grid-template-columns: 340px 1fr; gap: 22px; align-items: start;
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 16px; align-items: start;
     }
     .ext-sidebar {
       position: sticky; top: 82px; max-height: calc(100vh - 104px);
@@ -602,7 +603,13 @@
       display: flex; align-items: center; justify-content: center; font-size: 20px;
     }
     .ext-workspace { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-    .ext-jobs-split { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+    .ext-jobs-split { display: grid; grid-template-columns: minmax(175px, 220px) minmax(0, 1fr); gap: 12px; align-items: start; }
+    @media (max-width: 1180px) {
+      .ext-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 760px) {
+      .ext-jobs-split { grid-template-columns: minmax(0, 1fr); }
+    }
     .ext-job-list { display: flex; flex-direction: column; gap: 8px; max-height: 440px; overflow-y: auto; }
     .ext-job-card {
       background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border); border-radius: 11px;
@@ -641,9 +648,10 @@
     .ext-msg-list { display: flex; flex-direction: column; gap: 8px; max-height: 200px; overflow-y: auto; }
     .ext-msg {
       padding: 9px 12px; border-radius: 9px; font-size: 12.5px; line-height: 1.45;
-      white-space: pre-wrap; word-break: break-word;
+      word-break: break-word;
       background: rgba(30, 41, 59, 0.72); border: 1px solid var(--border);
     }
+    .ext-msg-body { white-space: pre-wrap; word-break: break-word; }
     .ext-msg.user { background: rgba(34, 211, 238, 0.1); border-color: rgba(34, 211, 238, 0.28); }
     .ext-idea-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
     .ext-idea-card {
@@ -691,6 +699,10 @@
     .toast-stack {
       position: fixed; right: 22px; bottom: 22px; z-index: 1000; /* above open dialogs, which report through toasts */
       display: flex; flex-direction: column; gap: 10px; max-width: 380px; pointer-events: none;
+      transition: right 160ms ease;
+    }
+    @media (min-width: 741px) {
+      body:has(#agentChatPanel.open) .toast-stack { right: calc(var(--chat-width) + 22px); }
     }
     /* Over a dialog: top centre, clear of its Close button and of the buttons along its bottom */
     body:has(.modal-backdrop.show) .toast-stack { top: 10px; bottom: auto; left: 0; right: 0; margin: 0 auto; width: min(380px, 94vw); }
@@ -1474,12 +1486,75 @@
     }
     .pipe-step-card {
       background: rgba(10, 16, 27, 0.72); border: 1px solid var(--border); border-radius: 13px;
-      padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+      padding: 12px 15px; display: flex; flex-direction: column; gap: 12px;
     }
+    .pipe-step-card.is-collapsed { gap: 0; }
+    .pipe-step-card.is-active { border-color: rgba(34, 211, 238, 0.42); }
     .pipe-step-head {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+      padding-bottom: 10px; border-bottom: 1px solid var(--border); cursor: pointer;
     }
+    .pipe-step-card.is-collapsed .pipe-step-head { padding-bottom: 0; border-bottom: none; }
+    .pipe-step-summary { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 480px; }
+    .pipe-step-body { display: flex; flex-direction: column; gap: 12px; }
+    .pipe-step-card.is-collapsed .pipe-step-body { display: none; }
+    .pipe-step-advanced {
+      border: 1px solid var(--border); border-radius: 9px; padding: 8px 11px;
+      background: rgba(15, 23, 42, 0.48);
+    }
+    .pipe-step-advanced > summary {
+      cursor: pointer; font-size: 11.5px; font-weight: 700; color: var(--muted); user-select: none;
+    }
+    .pipe-step-advanced > summary:hover { color: var(--text); }
+    .pipe-templates-wrap { position: relative; display: inline-flex; }
+    .pipe-templates-popover {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 65;
+      width: min(360px, 88vw); padding: 8px; border-radius: 12px;
+      background: #0f172a; border: 1px solid var(--border-hi);
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .pipe-templates-popover[hidden] { display: none; }
+    .pipe-tpl-item {
+      display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+      padding: 8px 10px; border-radius: 9px; border: 1px solid transparent;
+      background: rgba(15, 23, 42, 0.6); color: var(--text); cursor: pointer;
+    }
+    .pipe-tpl-item:hover { border-color: rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.1); }
+    .pipe-tpl-title { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .pipe-tpl-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+    button.pipe-flow-node {
+      cursor: pointer; color: var(--text); font: inherit; font-size: 11.5px; font-weight: 700;
+      min-height: 28px; transition: border-color 140ms ease, background 140ms ease;
+    }
+    button.pipe-flow-node:hover { border-color: var(--cyan); }
+    button.pipe-flow-node.is-active {
+      border-color: var(--cyan); background: rgba(34, 211, 238, 0.18); color: #cffafe;
+    }
+    .btn-dirty-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--amber); margin-right: 5px; vertical-align: middle;
+    }
+    .ext-store-launch-row {
+      display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px;
+      background: rgba(6, 10, 18, 0.72); border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .ext-store-launch-code {
+      flex: 1 1 auto; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10.5px; color: var(--cyan); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .ext-store-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 18px; border-top: 1px solid var(--border); background: #0e1625;
+    }
+    .ext-mesh-input-row {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 8px 10px; border-radius: 9px;
+      background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border);
+    }
+    .ext-mesh-input-row label { font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; }
+    .ext-mesh-input-row select { flex: 0 1 230px; min-width: 150px; padding: 5px 28px 5px 9px; font-size: 12px; }
+    .ext-mesh-input-hint { font-size: 11.5px; color: var(--cyan); flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .pipe-mapping-row {
       display: grid; grid-template-columns: 1fr auto 1fr auto auto; gap: 8px; align-items: center;
     }
@@ -2405,7 +2480,7 @@
     /* Consistent collapsible cards across Stages 1-4 */
     .studio-card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .studio-card-toggle {
-      display: inline-flex; align-items: center; gap: 8px;
+      display: inline-flex; align-items: flex-start; gap: 8px;
       padding: 0; margin: 0; border: 0; min-height: 0;
       background: transparent; color: inherit; font: inherit;
       font-weight: 700; text-align: left; cursor: pointer;
@@ -2416,7 +2491,7 @@
     .diag-other-details > summary .chev,
     .s1-more-options > summary .chev {
       display: inline-flex; align-items: center; justify-content: center;
-      width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0;
+      width: 22px; height: 22px; border-radius: 6px; flex-shrink: 0; margin-top: 1px;
       background: rgba(148, 163, 184, 0.14);
       border: 1px solid rgba(148, 163, 184, 0.34);
       color: #cbd5e1; font-size: 0; line-height: 0;
@@ -2702,13 +2777,26 @@
     .s4-export-row { display: flex; flex-wrap: wrap; gap: 6px; }
     .s4-export-row .link-btn.disabled { opacity: 0.42; pointer-events: none; }
 
-    /* Stage 4: Extensions Quick Chip Bar */
+    /* Stage 4: 2-Mode Extensions Workbench Bar */
     .s5-ext-header-card {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      padding: 12px 15px; border-radius: 14px;
+      display: flex; flex-direction: column; gap: 10px;
+      padding: 11px 14px; border-radius: 14px;
       background: var(--card); border: 1px solid var(--border-hi);
     }
+    .s5-ext-top-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .s4-mode-switch { display: inline-flex; align-items: center; }
+    .s4-mode-switch button { min-height: 30px; padding: 4px 12px; font-size: 12px; font-weight: 700; }
+    .s4-auto-triggers-pill {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; min-height: 28px;
+      padding: 0 10px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a; cursor: pointer; white-space: nowrap;
+    }
+    .s4-auto-triggers-pill:hover { border-color: var(--amber); background: rgba(245, 158, 11, 0.22); }
     .s5-ext-chips-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 1 1 auto; }
+    .s5-ext-chips-row[hidden] { display: none; }
     .s5-ext-chip {
       display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px;
       border-radius: 9px; background: var(--input); border: 1px solid var(--border);
@@ -3121,14 +3209,20 @@
     button.checkpoint-gate-pill { cursor: pointer; border: 1px solid currentColor; background: transparent; }
     .os-info-tip { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
     .os-info-btn {
-      width: 18px; height: 18px; min-height: 18px; padding: 0; border-radius: 50%;
+      width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border: 0;
+      background: transparent; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; border-radius: 50%;
+    }
+    .os-info-glyph {
+      width: 18px; height: 18px; border-radius: 50%;
       border: 1px solid rgba(148, 163, 184, 0.55); background: rgba(30, 41, 59, 0.9);
       color: #bae6fd; font-size: 11px; font-weight: 800; font-style: italic; font-family: Georgia, serif;
-      line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+      line-height: 1; display: inline-flex; align-items: center; justify-content: center;
     }
-    .os-info-btn:hover, .os-info-btn:focus-visible {
-      border-color: var(--cyan); color: #ecfeff; background: rgba(14, 116, 144, 0.45); outline: none;
+    .os-info-btn:hover .os-info-glyph, .os-info-btn:focus-visible .os-info-glyph {
+      border-color: var(--cyan); color: #ecfeff; background: rgba(14, 116, 144, 0.45);
     }
+    .os-info-btn:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
     .os-tooltip-bubble {
       position: absolute; right: 0; bottom: calc(100% + 7px); z-index: 60;
       width: min(260px, 72vw); padding: 8px 10px; border-radius: 9px;
@@ -3142,6 +3236,87 @@
     .os-info-tip:focus-within .os-tooltip-bubble,
     .os-info-tip.is-open .os-tooltip-bubble {
       opacity: 1; visibility: visible; transform: translateY(0); pointer-events: auto;
+    }
+    .checkpoint-pill-bar {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
+    }
+    .checkpoint-pill-item {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px;
+      min-height: 28px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
+      background: var(--input); border: 1px solid var(--border); color: var(--muted);
+      cursor: pointer; user-select: none; margin: 0; transition: border-color 140ms ease, background 140ms ease;
+    }
+    .checkpoint-pill-item:hover { border-color: rgba(34, 211, 238, 0.5); color: var(--text); }
+    .checkpoint-pill-item.is-enabled { border-color: rgba(34, 211, 238, 0.55); background: rgba(34, 211, 238, 0.13); color: #e0f2fe; }
+    .checkpoint-pill-item.is-approved { border-color: rgba(16, 185, 129, 0.58); background: rgba(16, 185, 129, 0.15); color: #a7f3d0; }
+    .checkpoint-pill-item.is-warn { border-color: rgba(245, 158, 11, 0.62); background: rgba(245, 158, 11, 0.16); color: #fde68a; }
+    .checkpoint-pill-chk { width: 13px; height: 13px; margin: 0; accent-color: var(--cyan); cursor: pointer; flex: 0 0 auto; }
+    .checkpoint-pill-state { font-size: 11px; font-weight: 800; line-height: 1; }
+    .checkpoint-pill-label { white-space: nowrap; }
+    .s1-checkpoints-exec-row {
+      display: flex; flex-direction: column; gap: 6px; padding-top: 9px; border-top: 1px solid var(--border);
+    }
+    .s1-postrun-exec-row {
+      padding-top: 9px; border-top: 1px solid var(--border);
+    }
+    .post-run-quiet-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .post-run-hybrid { display: flex; flex-direction: column; gap: 6px; }
+    .post-run-top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .post-run-select { flex: 0 1 200px; min-width: 150px; padding: 5px 28px 5px 9px; font-size: 12px; }
+    .post-run-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .post-run-custom-list {
+      display: flex; flex-direction: column; gap: 5px; margin-top: 2px; padding: 7px 9px;
+      border-radius: 9px; background: rgba(10, 16, 27, 0.65); border: 1px solid var(--border);
+    }
+    .post-run-custom-item {
+      display: flex; align-items: center; gap: 7px; font-size: 12px; cursor: pointer; margin: 0;
+    }
+    .post-run-custom-item input { width: auto; margin: 0; }
+    .post-run-custom-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+    .checkpoint-reset-confirm {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px;
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+    .checkpoint-reset-prompt { font-size: 11px; font-weight: 700; color: #fecaca; }
+    .checkpoint-mobile-summary { display: none; font-size: 11.5px; color: #fde68a; font-weight: 600; }
+    .s1-adv-disclosure {
+      border: 1px solid var(--border); border-radius: 10px; padding: 7px 11px;
+      background: rgba(10, 16, 27, 0.45);
+    }
+    .s1-adv-disclosure > summary {
+      list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 700; color: #cbd5e1; user-select: none;
+    }
+    .s1-adv-disclosure > summary::-webkit-details-marker { display: none; }
+    .s1-adv-disclosure > summary:hover { color: var(--text); }
+    .s1-adv-summary-left { display: inline-flex; align-items: center; gap: 6px; }
+    .s1-adv-disclosure[open] .s1-adv-chev { transform: rotate(90deg); }
+    .s1-adv-chev { display: inline-block; transition: transform 140ms ease; color: var(--cyan); }
+    .s1-adv-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); }
+    @media (max-width: 740px) {
+      .os-info-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+    }
+    @media (max-width: 640px) {
+      .checkpoint-banner.is-waiting { padding: 9px 12px; gap: 8px; }
+      .checkpoint-banner.is-waiting .checkpoint-banner-left { min-width: 0; gap: 0; }
+      .checkpoint-banner.is-waiting .checkpoint-banner-icon,
+      .checkpoint-banner.is-waiting .ai-rig-chips,
+      .checkpoint-banner.is-waiting .checkpoint-pills-row { display: none; }
+      .checkpoint-banner.is-waiting .checkpoint-mobile-summary { display: block; }
+      .checkpoint-banner.is-waiting .checkpoint-banner-msg {
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12px;
+      }
+      .checkpoint-banner.is-waiting .checkpoint-banner-actions { width: 100%; display: flex; flex-wrap: nowrap; gap: 6px; }
+      .checkpoint-banner.is-waiting .checkpoint-banner-actions > button {
+        flex: 1 1 0; min-width: 0; padding: 6px 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .checkpoint-banner.is-waiting .checkpoint-req-changes-cta { flex: 0 1 auto; }
+      #pipeResumeBox .row { flex-direction: column; align-items: stretch; gap: 8px; }
+      #pipeResumeBox #pipeResumeReplyInput { width: 100%; }
+      #extStoreModal .modal-head { flex-wrap: wrap; gap: 8px; }
     }
     .checkpoint-banner.is-waiting {
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -3728,23 +3903,6 @@
                 <input id="s1PartName" data-testid="s1-part-name" placeholder="e.g. Clamp Bracket v2" maxlength="120" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" />
               </div>
               <div class="field">
-                <label for="s1ScaleSelect">Scale Source</label>
-                <select id="s1ScaleSelect" data-testid="s1-scale-select">
-                  <option value="standard" selected>ArUco Standard Mat (1:1)</option>
-                  <option value="xl_450">ArUco XL 450 mm Mat</option>
-                  <option value="macro">ArUco Macro Mat</option>
-                  <option value="rig_cal">Rig Kinematic Calibration</option>
-                  <option value="handheld">Handheld (No Mat · Caliper Snap)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="s1SurfaceSelect">Surface Mode</label>
-                <select id="s1SurfaceSelect" data-testid="s1-surface-select">
-                  <option value="standard" selected>Standard Surface</option>
-                  <option value="smooth_plastic">Smooth Plastic (Single-Color)</option>
-                </select>
-              </div>
-              <div class="field">
                 <label for="s1FilamentSelect" style="display:flex;align-items:center;justify-content:space-between;gap:6px;"><span>Filament</span><button type="button" id="btnS1SyncFilaments" class="s3-refresh-link" data-testid="s1-sync-filaments-btn" title="Sync loaded AMS &amp; external spools from your connected printer" hidden>↻ Sync</button></label>
                 <select id="s1FilamentSelect" data-testid="s1-filament-select">
                   <option value="PETG" selected>PETG</option>
@@ -3773,28 +3931,48 @@
                   <button type="button" data-goal="fit_dummy" aria-pressed="false">Fit Dummy</button>
                 </div>
               </div>
-              <div class="field">
-                <label for="s1ScanQuality">Scan Quality</label>
+              <div class="field" style="grid-column:span 2;">
+                <label for="s1ScanQuality"><span>Scan Quality</span><span id="s1ScanQualityHint" class="s1-hint"></span></label>
                 <select id="s1ScanQuality" data-testid="s1-scan-quality"></select>
               </div>
             </div>
-            <div class="s1-quality-row">
-              <span id="s1ScanQualityHint" class="s1-hint"></span>
-              <label class="s1-inline-check" title="Scan the top, flip the part, scan the underside, then join both into one watertight solid">
-                <input type="checkbox" id="s1DualPass" data-testid="s1-dual-pass" />
-                <span>Dual-pass flip (top + underside)</span>
-              </label>
-            </div>
+            <details id="s1AdvancedCaptureDetails" class="s1-adv-disclosure" data-testid="s1-adv-capture-details">
+              <summary>
+                <span class="s1-adv-summary-left"><span class="s1-adv-chev" aria-hidden="true">▸</span><span>Advanced Capture &amp; Mesh</span></span>
+                <span id="s1AdvCaptureSummary" class="s1-hint">ArUco Standard · Standard · Single-Pass</span>
+              </summary>
+              <div class="s1-adv-body">
+                <div class="field-grid-2">
+                  <div class="field">
+                    <label for="s1ScaleSelect">Scale Source</label>
+                    <select id="s1ScaleSelect" data-testid="s1-scale-select">
+                      <option value="standard" selected>ArUco Standard Mat (1:1)</option>
+                      <option value="xl_450">ArUco XL 450 mm Mat</option>
+                      <option value="macro">ArUco Macro Mat</option>
+                      <option value="rig_cal">Rig Kinematic Calibration</option>
+                      <option value="handheld">Handheld (No Mat · Caliper Snap)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="s1SurfaceSelect">Surface Mode</label>
+                    <select id="s1SurfaceSelect" data-testid="s1-surface-select">
+                      <option value="standard" selected>Standard Surface</option>
+                      <option value="smooth_plastic">Smooth Plastic (Single-Color)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="s1-quality-row">
+                  <label class="s1-inline-check" title="Scan the top, flip the part, scan the underside, then join both into one watertight solid">
+                    <input type="checkbox" id="s1DualPass" data-testid="s1-dual-pass" />
+                    <span>Dual-pass flip (top + underside)</span>
+                  </label>
+                  <button type="button" id="btnS1JumpPolyBudget" class="s3-refresh-link" data-testid="s1-jump-poly-budget">Poly Budget / 2-Pass Boxed .raw / 2× Close-Framing →</button>
+                </div>
+              </div>
+            </details>
             <div class="field">
               <label for="s1AgentNotes"><span>Notes for the AI Agent</span><span class="s1-hint">Sent with every AI run and shown in Agent Chat</span></label>
               <textarea id="s1AgentNotes" data-testid="s1-agent-notes" rows="2" maxlength="4000" placeholder="e.g. The two M5 holes must stay 40 mm apart. Reinforce the broken tab. Ignore the logo." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-            </div>
-            <div id="s1CheckpointsSection" class="s1-checkpoints-box" data-testid="s1-checkpoints-section">
-              <div class="s1-checkpoints-head">
-                <span class="s1-checkpoints-title">Workflow Checkpoints</span>
-                <span class="s1-hint">Gates that must be green before OrbitScan continues</span>
-              </div>
-              <div id="s1CheckpointsGrid" class="s1-checkpoints-grid" data-testid="s1-checkpoints-grid"></div>
             </div>
             <div class="s1-actions">
               <div class="row-auto" style="gap:6px;">
@@ -3825,6 +4003,13 @@
             </div>
             <div id="s1ReadinessHost" class="s1-readiness-host"></div>
             <div id="s1AutoPrintArmHost" data-testid="s1-auto-print-arm-host" hidden></div>
+
+            <div id="s1CheckpointsSection" class="s1-checkpoints-exec-row" data-testid="s1-checkpoints-section">
+              <div class="s1-ap-label">Pause to approve:</div>
+              <div id="s1CheckpointsGrid" data-testid="s1-checkpoints-grid"></div>
+            </div>
+
+            <div id="s1PostRunPipelinesHost" class="s1-postrun-exec-row" data-testid="s1-post-run-pipelines-host"></div>
 
             <div class="s1-ap-row" data-testid="s1-shot-budget">
               <div>
@@ -5628,18 +5813,27 @@
   <!-- =================================================================== -->
   <section id="viewExtensions" class="view-pane" role="tabpanel" aria-labelledby="tabBtnExtensions">
     <div class="ext-wrap">
-      <!-- Stage 4 Option D2 Connected Extensions Chip Bar + Discuss in Agent Chat -->
+      <!-- Stage 4: 2-Mode Extensions Workbench Bar -->
       <div id="s5ExtHeaderCard" class="s5-ext-header-card" data-testid="s5-ext-chips">
-        <div id="s5ExtChipsRow" class="s5-ext-chips-row"></div>
-        <div class="row-auto" style="gap:7px;">
-          <span id="s5ExtStatusBadge" class="badge b-muted">Checking…</span>
-          <button type="button" id="btnS5RefreshExt" class="sm ghost" title="Refresh local extensions">↻</button>
-          <button type="button" id="btnS5OpenStore" class="sm ghost">+ Extension Store</button>
-          <button type="button" id="btnS5DiscussChat" class="sm primary" data-testid="s5-discuss-chat-btn">💬 Discuss in Agent Chat</button>
+        <div class="s5-ext-top-row">
+          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+            <div id="s4ModeSwitch" class="seg-group s4-mode-switch" role="group" aria-label="Extensions workbench mode" data-testid="s4-mode-switch">
+              <button type="button" id="btnS4ModeExtension" data-s4-mode="extension" data-testid="s4-mode-extension" class="active" aria-pressed="true">Run Extension</button>
+              <button type="button" id="btnS4ModePipelines" data-s4-mode="pipelines" data-testid="s4-mode-pipelines" aria-pressed="false">Pipelines (0)</button>
+            </div>
+            <button type="button" id="s4AutoTriggersPill" class="s4-auto-triggers-pill" data-testid="s4-auto-triggers-pill" hidden></button>
+            <span id="s5ExtStatusBadge" class="badge b-muted">Checking…</span>
+          </div>
+          <div class="row-auto" style="gap:7px;">
+            <button type="button" id="btnS5RefreshExt" class="sm ghost" title="Refresh local extensions">↻</button>
+            <button type="button" id="btnS5OpenStore" class="sm ghost" data-testid="s4-store-btn">🛒 Extension Store</button>
+            <button type="button" id="btnS5DiscussChat" class="sm primary" data-testid="s5-discuss-chat-btn">💬 Discuss in Agent Chat</button>
+          </div>
         </div>
+        <div id="s5ExtChipsRow" class="s5-ext-chips-row"></div>
       </div>
 
-      <!-- Header Ribbon -->
+      <!-- Legacy Header Ribbon (hidden in unified mode; keeps compat hooks) -->
       <div class="ext-ribbon">
         <div>
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -5652,47 +5846,29 @@
         </div>
         <div class="row-auto" style="gap:9px;">
           <button type="button" id="btnOpenExtStore" class="sm accent-cta" style="padding:7px 14px;font-size:12.5px;">🛒 Extension Store</button>
+          <button type="button" id="btnEmptyOpenExtStore" hidden>Extension Store</button>
+          <button type="button" id="btnSidebarOpenExtStore" hidden>Extension Store</button>
           <a id="extDocsLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-studio/blob/main/docs/EXTENSIONS.md" target="_blank" rel="noopener noreferrer">Extension Docs ↗</a>
           <button id="btnRefreshExtensions" class="sm primary">↻ Refresh Extensions</button>
         </div>
       </div>
 
-      <!-- Quick-Start Banner (shown at TOP when 0 extensions are live so users immediately see how to launch them!) -->
-      <div id="extEmptyState" class="ext-empty" style="display:none;">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <!-- Compact Single Offline Onboarding Card (shown in Run Extension mode when 0 extensions are live) -->
+      <div id="extEmptyState" class="ext-empty" style="display:none;padding:18px 20px;gap:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
           <div>
-            <div style="font-size:16px;font-weight:800;color:var(--text);">Start Local Extensions or Browse the Extension Store</div>
-            <div style="font-size:13px;color:var(--muted);margin-top:4px;max-width:740px;">
-              Add Official or Community plugins from the <b>Extension Store</b>, or start your installed local manufacturing extensions on <code>127.0.0.1</code> and click <b>Refresh Extensions</b>.
+            <div style="font-size:15px;font-weight:800;color:var(--text);">No Local Extensions Running Yet</div>
+            <div style="font-size:12.5px;color:var(--muted);margin-top:3px;">
+              Start bundled extensions (DFM, Cost Quote, Batch .3mf, CNC DXF, Bambu Slicer, Webhooks) on <code>127.0.0.1</code>, then click <b>↻</b> — or add custom servers in the <b>Extension Store</b>.
             </div>
           </div>
-          <div class="row-auto" style="gap:8px;">
-            <button type="button" id="btnEmptyOpenExtStore" class="sm accent-cta">🛒 Browse Extension Store</button>
-            <button type="button" id="btnCopyRunAllExt" class="sm primary">📋 Copy Launch Command</button>
-          </div>
+          <button type="button" id="btnCopyRunAllExt" class="sm primary">📋 Copy Launch Command</button>
         </div>
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <div style="font-size:12px;font-weight:700;color:#cbd5e1;">Launch all 6 local manufacturing extensions (ports 8510–8545):</div>
-          <code class="ext-code">.venv/bin/python extensions/run_all.py</code>
-        </div>
-        <div class="ext-idea-grid">
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--cyan);">🔍 DFM &amp; 💰 Cost Estimator (8530 / 8535)</div>
-            <div style="font-size:12px;color:var(--muted);">Audit overhangs, bed fit &amp; wall thickness, then calculate FDM/SLA/SLS/CNC unit cost &amp; volume price breaks.</div>
-          </div>
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--green);">🏭 Batch .3mf &amp; 🖨️ Bambu Slicer (8545 / 8520)</div>
-            <div style="font-size:12px;color:var(--muted);">Auto-nest multi-copy <code>.3mf</code> farm plates + serialized Job Travelers and open directly in Bambu Studio / OrcaSlicer.</div>
-          </div>
-          <div class="ext-idea-card">
-            <div style="font-weight:700;font-size:13px;color:var(--amber);">🛠️ CNC DXF/SVG &amp; 🔗 Webhooks (8540 / 8510)</div>
-            <div style="font-size:12px;color:var(--muted);">Size raw stock, export millimeter DXF R12 / SVG blueprints, or connect storefront &amp; custom HTTP extensions.</div>
-          </div>
-        </div>
+        <code class="ext-code">.venv/bin/python extensions/run_all.py</code>
       </div>
 
-      <!-- Multi-Step Workflow Pipelines Builder & Runner -->
-      <div id="extPipelinesPanel" class="pipe-panel" data-collapsible-card="s4-pipelines">
+      <!-- Multi-Step Workflow Pipelines Builder & Runner (Mode B: Pipelines) -->
+      <div id="extPipelinesPanel" class="pipe-panel" data-collapsible-card="s4-pipelines" hidden>
         <div data-card-header style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
           <div>
             <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
@@ -5700,18 +5876,40 @@
               <span id="pipeBuilderBadge" class="badge b-a">Sequential Choreography</span>
             </div>
             <div style="font-size:12px;color:var(--muted);margin-top:3px;">
-              Chain any connected extensions sequentially: route upstream outputs and artifacts (<code>.stl</code>/<code>.3mf</code>/reports) into downstream steps.
+              Chain extensions sequentially: route outputs and artifacts (<code>.stl</code>/<code>.3mf</code>/reports) into downstream steps.
             </div>
           </div>
           <div class="row-auto" style="gap:7px;">
-            <button type="button" id="btnPipeTplPrintPrepBambu" class="sm ghost">🧭 Print Prep → 🖨️ Bambu Auto-Print</button>
-            <button type="button" id="btnPipeTplDfmQuoteBambu" class="sm ghost">🔍 DFM → 💰 Quote → 🖨️ Slicer</button>
-            <button type="button" id="btnPipeTplDfmBatchBambu" class="sm ghost">🔍 DFM → 🏭 Batch .3mf → 🖨️ Slicer</button>
-            <button type="button" id="btnPipeTplDfmCncQuote" class="sm ghost">🔍 DFM → 🛠️ CNC DXF → 💰 Quote</button>
-            <button type="button" id="btnPipeTplWebhookBambu" class="sm ghost">Webhook → Slicer</button>
-            <button type="button" id="btnPipeTplBambuWebhook" class="sm ghost">Slicer → Webhook</button>
+            <div class="pipe-templates-wrap">
+              <button type="button" id="btnPipeTemplatesMenu" class="sm ghost" data-testid="pipe-templates-btn" aria-expanded="false" aria-haspopup="menu">Templates ▾</button>
+              <div id="pipeTemplatesPopover" class="pipe-templates-popover" data-testid="pipe-templates-popover" role="menu" hidden>
+                <button type="button" id="btnPipeTplPrintPrepBambu" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🧭 Print Prep → 🖨️ Bambu Auto-Print</span><span class="badge b-a">On CAD</span></span>
+                  <span class="pipe-tpl-desc">Auto-orient off visible faces, simulate printability, dispatch to Bambu.</span>
+                </button>
+                <button type="button" id="btnPipeTplDfmQuoteBambu" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🔍 DFM → 💰 Quote → 🖨️ Slicer</span><span class="badge b-muted">Manual</span></span>
+                  <span class="pipe-tpl-desc">Audit printability, calculate unit cost &amp; margin, then open in Slicer.</span>
+                </button>
+                <button type="button" id="btnPipeTplDfmBatchBambu" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🔍 DFM → 🏭 Batch .3mf → 🖨️ Slicer</span><span class="badge b-muted">Manual</span></span>
+                  <span class="pipe-tpl-desc">Verify DFM, nest a multi-copy .3mf plate, and open in Slicer.</span>
+                </button>
+                <button type="button" id="btnPipeTplDfmCncQuote" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🔍 DFM → 🛠️ CNC DXF → 💰 Quote</span><span class="badge b-muted">Manual</span></span>
+                  <span class="pipe-tpl-desc">Audit 3-axis CNC undercuts, generate stock/DXF, and calculate CNC quote.</span>
+                </button>
+                <button type="button" id="btnPipeTplWebhookBambu" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🔗 Webhook → 🖨️ Slicer</span><span class="badge b-muted">Manual</span></span>
+                  <span class="pipe-tpl-desc">Enrich scan report and forward promoted mesh into Slicer.</span>
+                </button>
+                <button type="button" id="btnPipeTplBambuWebhook" class="pipe-tpl-item" role="menuitem">
+                  <span class="pipe-tpl-title"><span>🖨️ Slicer → 🔗 Webhook</span><span class="badge b-muted">Manual</span></span>
+                  <span class="pipe-tpl-desc">Stage mesh in Slicer, then log outputs via Webhook.</span>
+                </button>
+              </div>
+            </div>
             <button type="button" id="btnPipeNew" class="sm primary">+ New Pipeline</button>
-            <button type="button" id="btnPipeRunTop" class="sm accent-cta" style="padding:6px 13px;font-size:12px;">▶ Run Pipeline</button>
           </div>
         </div>
 
@@ -5773,93 +5971,89 @@
           <div id="pipeStepsList" style="display:flex;flex-direction:column;gap:10px;"></div>
         </div>
 
-        <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
-          <div class="row-auto" style="gap:8px;">
-            <button type="button" id="btnPipeSave" class="primary sm">Save Pipeline</button>
-            <button type="button" id="btnPipeDelete" class="danger sm">Delete Pipeline</button>
+        <div class="row-auto" style="justify-content:space-between;padding-top:4px;flex-wrap:wrap;gap:8px;">
+          <div class="row-auto" style="gap:8px;flex-wrap:wrap;">
+            <button type="button" id="btnPipeSave" class="primary sm" data-testid="pipe-save-btn">Save Pipeline</button>
+            <button type="button" id="btnPipeDelete" class="danger sm" data-testid="pipe-delete-btn">Delete Pipeline</button>
+            <button type="button" id="btnPipeDeleteCancel" class="ghost sm" data-testid="pipe-delete-cancel-btn" hidden>Cancel</button>
             <span id="pipeSaveStatus" style="font-size:12px;color:var(--muted);"></span>
           </div>
-          <button type="button" id="btnPipeRun" class="accent-cta">▶ Run Pipeline on This Project</button>
+          <button type="button" id="btnPipeRun" class="accent-cta" data-testid="pipe-run-btn">▶ Run Once on This Project</button>
         </div>
       </div>
 
-      <!-- Connected / Discovered Extensions Workspace -->
+      <!-- Mode A: 2-Column Single-Extension Workbench (Run Form | Jobs & Artifacts) -->
       <div id="extWorkspace" class="ext-grid" style="display:none;">
-        <!-- Left Sidebar: Extension List -->
-        <aside class="panel ext-sidebar" id="extListCard" data-collapsible-card="s4-ext-list">
+        <!-- Left Column: Run Selected Extension -->
+        <div id="extRunCard" class="panel" data-collapsible-card="s4-ext-run">
+          <div data-card-header style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
+            <div>
+              <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+                <span id="extSelectedIcon" style="font-size:20px;">🔌</span>
+                <span id="extSelectedTitle" style="font-size:17px;font-weight:800;letter-spacing:-0.02em;">Select an Extension</span>
+                <span id="extSelectedVersion" class="badge b-muted">v0.2.0</span>
+                <span id="extSelectedConnBadge" class="badge b-muted">Offline</span>
+              </div>
+              <div id="extSelectedDesc" style="font-size:12.5px;color:var(--muted);margin-top:4px;"></div>
+            </div>
+            <div class="row-auto" style="gap:7px;">
+              <a id="extStandaloneLink" class="link-btn sm" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Standalone UI ↗</a>
+              <button type="button" id="btnRemoveSelectedExt" class="sm danger" style="display:none;">🗑 Remove</button>
+              <button type="button" id="btnRemoveSelectedExtCancel" class="sm ghost" hidden>Cancel</button>
+            </div>
+          </div>
+
+          <!-- Offline hint when a selected extension isn't running yet -->
+          <div id="extOfflineNotice" class="panel-sub" style="display:none;border-color:rgba(245,158,11,0.45);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div style="font-weight:700;font-size:13px;color:#fbbf24;">Extension Not Running Yet</div>
+              <button type="button" id="btnCopySingleExtCmd" class="sm ghost">📋 Copy Start Command</button>
+            </div>
+            <div id="extOfflineNoticeDetail" style="font-size:12.5px;color:var(--muted);">
+              Start this local extension server, then click <b>↻</b>.
+            </div>
+            <code id="extOfflineCmdCode" class="ext-code" style="font-size:11.5px;">.venv/bin/python extensions/run_all.py</code>
+          </div>
+
+          <!-- Active Extension Run Form -->
+          <div id="extRunFormWrap" style="display:flex;flex-direction:column;gap:12px;">
+            <div id="extSessionSummary" class="project-summary"></div>
+            <div id="extMeshSourceRow" class="ext-mesh-input-row" data-testid="ext-mesh-source-row">
+              <label for="extMeshSource">Mesh Input</label>
+              <select id="extMeshSource" data-testid="ext-mesh-source">
+                <option value="auto" selected>Auto (CAD if ready, else Scan)</option>
+                <option value="rebuilt_cad">Rebuilt CAD</option>
+                <option value="raw_scan">Raw Scan</option>
+              </select>
+              <span id="extMeshSourceHint" class="ext-mesh-input-hint" data-testid="ext-mesh-source-hint"></span>
+            </div>
+            <label class="check-pill">
+              <input type="checkbox" id="extIncludePhotos" checked />
+              Include up to 4 sharpest reference photos
+            </label>
+            <div id="extDynamicFields" class="field-grid-2"></div>
+            <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
+              <span id="extRunStatusMsg" style="font-size:12.5px;color:var(--muted);"></span>
+              <button type="button" id="btnRunExtension" class="accent-cta" data-testid="btn-run-extension">→ Send Current STL to Extension</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Extension Jobs & Output Card -->
+        <div id="extJobsCard" class="panel" data-collapsible-card="s4-ext-jobs">
           <div class="panel-title">
-            <span>Installed &amp; Connected</span>
-            <div class="row-auto" style="gap:6px;">
-              <span id="extListSummary" style="font-size:12px;color:var(--muted);font-weight:600;">0 found</span>
-              <button type="button" id="btnSidebarOpenExtStore" class="sm ghost" style="padding:3px 9px;font-size:11.5px;">+ Store</button>
+            <span>Extension Jobs &amp; Artifacts</span>
+            <div class="row-auto" style="gap:8px;">
+              <span id="extJobsCount" style="font-size:12px;color:var(--muted);font-weight:600;">0 jobs</span>
+              <button type="button" id="btnRefreshExtJobs" class="sm ghost">↻ Refresh Jobs</button>
             </div>
           </div>
-          <div id="extList" class="ext-list"></div>
-        </aside>
-
-        <!-- Right Workspace: Run Selected Extension + Live Jobs -->
-        <div class="ext-workspace">
-          <!-- Run Extension Card -->
-          <div id="extRunCard" class="panel" data-collapsible-card="s4-ext-run">
-            <div data-card-header style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-bottom:12px;border-bottom:1px solid var(--border);">
-              <div>
-                <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
-                  <span id="extSelectedIcon" style="font-size:20px;">🔌</span>
-                  <span id="extSelectedTitle" style="font-size:17px;font-weight:800;letter-spacing:-0.02em;">Select an Extension</span>
-                  <span id="extSelectedVersion" class="badge b-muted">v0.2.0</span>
-                  <span id="extSelectedConnBadge" class="badge b-muted">Offline</span>
-                </div>
-                <div id="extSelectedDesc" style="font-size:12.5px;color:var(--muted);margin-top:4px;"></div>
-              </div>
-              <div class="row-auto" style="gap:7px;">
-                <a id="extStandaloneLink" class="link-btn sm" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">Open Standalone UI ↗</a>
-                <button type="button" id="btnRemoveSelectedExt" class="sm danger" style="display:none;">🗑 Remove</button>
-              </div>
+          <div class="ext-jobs-split">
+            <div id="extJobsList" class="ext-job-list">
+              <div style="font-size:12.5px;color:var(--muted);padding:14px;text-align:center;">No jobs yet for this extension.</div>
             </div>
-
-            <!-- Offline hint when a local manifest exists on disk but isn't running yet -->
-            <div id="extOfflineNotice" class="panel-sub" style="display:none;border-color:rgba(245,158,11,0.45);">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div style="font-weight:700;font-size:13px;color:#fbbf24;">Extension Not Running Yet</div>
-                <button type="button" id="btnCopySingleExtCmd" class="sm ghost">📋 Copy Start Command</button>
-              </div>
-              <div id="extOfflineNoticeDetail" style="font-size:12.5px;color:var(--muted);">
-                Start this local extension server, then click <b>Refresh Extensions</b>.
-              </div>
-              <code id="extOfflineCmdCode" class="ext-code" style="font-size:11.5px;">.venv/bin/python extensions/run_all.py</code>
-            </div>
-
-            <!-- Active Extension Run Form -->
-            <div id="extRunFormWrap" style="display:flex;flex-direction:column;gap:14px;">
-              <div id="extSessionSummary" class="project-summary"></div>
-              <label class="check-pill">
-                <input type="checkbox" id="extIncludePhotos" checked />
-                Include up to 4 sharpest reference photos
-              </label>
-              <div id="extDynamicFields" class="field-grid-2"></div>
-              <div class="row-auto" style="justify-content:space-between;padding-top:4px;">
-                <span id="extRunStatusMsg" style="font-size:12.5px;color:var(--muted);"></span>
-                <button type="button" id="btnRunExtension" class="accent-cta">→ Send Current STL to Extension</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Extension Jobs & Output Card -->
-          <div id="extJobsCard" class="panel" data-collapsible-card="s4-ext-jobs">
-            <div class="panel-title">
-              <span>Extension Jobs &amp; Artifacts</span>
-              <div class="row-auto" style="gap:8px;">
-                <span id="extJobsCount" style="font-size:12px;color:var(--muted);font-weight:600;">0 jobs</span>
-                <button type="button" id="btnRefreshExtJobs" class="sm ghost">↻ Refresh Jobs</button>
-              </div>
-            </div>
-            <div class="ext-jobs-split">
-              <div id="extJobsList" class="ext-job-list">
-                <div style="font-size:12.5px;color:var(--muted);padding:14px;text-align:center;">No jobs yet for this extension.</div>
-              </div>
-              <div id="extJobDetail" class="panel-sub">
-                <div style="font-size:12.5px;color:var(--muted);padding:20px;text-align:center;">Select a job on the left to inspect its live progress, logs, and downloadable artifacts.</div>
-              </div>
+            <div id="extJobDetail" class="panel-sub">
+              <div style="font-size:12.5px;color:var(--muted);padding:20px;text-align:center;">Select a job on the left to inspect its live progress, logs, and downloadable artifacts.</div>
             </div>
           </div>
         </div>
@@ -6758,7 +6952,6 @@
           <span id="extStoreSummaryBadge" class="badge b-a">Loading catalog…</span>
         </div>
         <div class="row-auto" style="gap:6px;">
-          <a id="extStoreSubmitLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-extensions-registry#submitting-an-extension" target="_blank" rel="noopener noreferrer">Submit to Registry ↗</a>
           <button type="button" id="btnRefreshExtStore" class="sm ghost">↻ Refresh</button>
           <button type="button" id="btnCloseExtStore" class="sm ghost">✕ Close</button>
         </div>
@@ -6772,7 +6965,7 @@
               <span>Allow Official Remote Registry</span>
             </label>
           </div>
-          <button type="button" id="btnSyncExtRegistry" class="sm ghost">☁ Sync Official Registry</button>
+          <button type="button" id="btnSyncExtRegistry" class="sm ghost" disabled title="Enable 'Allow Official Remote Registry' first">☁ Sync Official Registry</button>
         </div>
         <div class="row-auto" style="gap:8px;flex-wrap:wrap;justify-content:space-between;">
           <input id="extStoreSearch" type="search" placeholder="Search extensions by name, category, or tag (e.g. bambu, cnc, dfm, storefront)…" aria-label="Search Extension Store" style="flex:1;min-width:220px;" />
@@ -6785,7 +6978,7 @@
           </div>
         </div>
         <div id="extStoreGrid" class="ext-store-grid"></div>
-        <div class="ext-store-custom-box">
+        <div id="extStoreCustomBox" class="ext-store-custom-box">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <div style="font-weight:800;font-size:13px;color:var(--text);">🔌 Sideload Any Custom HTTP Extension (Unverified)</div>
             <span style="font-size:11.5px;color:var(--muted);">Probes <code>/manifest.json</code> · SSRF-protected · Saved locally</span>
@@ -6797,6 +6990,10 @@
           </div>
           <div id="extStoreCustomMsg" style="font-size:12px;color:var(--muted);min-height:16px;"></div>
         </div>
+      </div>
+      <div class="ext-store-footer">
+        <span style="font-size:11.5px;color:var(--muted);">Built an open-source extension for OrbitScan?</span>
+        <a id="extStoreSubmitLink" class="link-btn sm" href="https://github.com/hone1er/orbitscan-extensions-registry#submitting-an-extension" target="_blank" rel="noopener noreferrer">Submit to Registry ↗</a>
       </div>
     </div>
   </div>
