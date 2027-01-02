@@ -16,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 import hashlib
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CHECKPOINT_SPECS: Tuple[Dict[str, Any], ...] = (
     {
@@ -304,6 +304,41 @@ def is_checkpoint_blocking(session_data: Dict[str, Any], gate: str) -> bool:
     return not evaluate_checkpoint_states(session_data)[gate]["green"]
 
 
+def get_unapproved_gates(
+    session_data: Dict[str, Any],
+    gates: Sequence[str],
+) -> List[str]:
+    """Return the ordered, deduplicated subset of ``gates`` that are currently blocking."""
+    states = evaluate_checkpoint_states(session_data)
+    unapproved: List[str] = []
+    seen: set[str] = set()
+    for gate in gates:
+        if not isinstance(gate, str) or gate not in CHECKPOINT_SPEC_BY_ID:
+            raise ValueError(f"Unknown checkpoint gate '{gate}'")
+        if gate in seen:
+            continue
+        seen.add(gate)
+        if not states[gate]["green"]:
+            unapproved.append(gate)
+    return unapproved
+
+
+def dedupe_pending_actions(actions: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Deduplicate pending checkpoint actions by action key, keeping the latest payload."""
+    deduped: List[Dict[str, Any]] = []
+    key_to_idx: Dict[Tuple[str, str, str, str], int] = {}
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        key = _action_dedupe_key(action)
+        if key in key_to_idx:
+            deduped[key_to_idx[key]] = dict(action)
+        else:
+            key_to_idx[key] = len(deduped)
+            deduped.append(dict(action))
+    return deduped
+
+
 def record_waiting_approval(
     session_data: Dict[str, Any],
     gate: str,
@@ -433,19 +468,36 @@ def build_checkpoint_blocked_payload(
     gate: str,
     *,
     reason: Optional[str] = None,
+    unapproved_gates: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Build the structured HTTP 409 response payload for a blocked checkpoint gate."""
     if gate not in CHECKPOINT_SPEC_BY_ID:
         raise ValueError(f"Unknown checkpoint gate '{gate}'")
     spec = CHECKPOINT_SPEC_BY_ID[gate]
-    return {
+    effective_unapproved: List[str] = []
+    if unapproved_gates is not None:
+        seen: set[str] = set()
+        for g in unapproved_gates:
+            if not isinstance(g, str) or g not in CHECKPOINT_SPEC_BY_ID:
+                raise ValueError(f"Unknown checkpoint gate '{g}'")
+            if g not in seen:
+                seen.add(g)
+                effective_unapproved.append(g)
+        if gate not in seen:
+            effective_unapproved.insert(0, gate)
+    else:
+        effective_unapproved = [gate]
+
+    payload: Dict[str, Any] = {
         "detail": str(reason or spec["default_block_reason"]),
         "checkpoint_required": True,
         "checkpoint": gate,
         "checkpoint_label": spec["short_label"],
         "checkpoint_step": spec["step_label"],
+        "unapproved_gates": effective_unapproved,
         "workflow_checkpoints": evaluate_checkpoint_states(session_data),
     }
+    return payload
 
 
 __all__ = [
@@ -457,7 +509,9 @@ __all__ = [
     "build_checkpoint_blocked_payload",
     "clear_disabled_checkpoint_waits",
     "compute_artifact_signature",
+    "dedupe_pending_actions",
     "evaluate_checkpoint_states",
+    "get_unapproved_gates",
     "has_stage_output",
     "is_checkpoint_blocking",
     "mark_checkpoint_approved",

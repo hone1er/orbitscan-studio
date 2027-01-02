@@ -3483,8 +3483,13 @@ async def _finalize_rebuilt_cad_job(
         cad_checkpoint_waiting = False
         print_checkpoint_waiting = False
         skip_auto_pipelines = False
+        skip_auto_print = False
         try:
             from backend.checkpoints import is_checkpoint_blocking as _is_chk_blocking
+            from backend.pipelines import (
+                effective_pipeline_overrides as _effective_pipeline_overrides,
+                is_auto_print_excluded as _is_auto_print_excluded,
+            )
 
             meta_chk = ensure_within_dir(SCANS_DIR, sdir / "session.json")
             fresh_sdata = (
@@ -3492,9 +3497,10 @@ async def _finalize_rebuilt_cad_job(
                 if meta_chk.is_file() and not meta_chk.is_symlink()
                 else {}
             )
-            skip_auto_pipelines = bool(
-                (fresh_sdata.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True
-            )
+            raw_ap = fresh_sdata.get("auto_pipeline") if isinstance(fresh_sdata.get("auto_pipeline"), dict) else {}
+            po = _effective_pipeline_overrides(raw_ap)
+            skip_auto_pipelines = bool(po["mode"] == "none" or raw_ap.get("skip_auto_pipelines") is True)
+            skip_auto_print = bool(skip_auto_pipelines or _is_auto_print_excluded(raw_ap))
             if skip_auto_pipelines:
                 job["log"].append(
                     "Skipped automatic extensions, pipelines, and auto-print dispatch (Pre-Flight override)."
@@ -3540,25 +3546,38 @@ async def _finalize_rebuilt_cad_job(
                     job["log"].append(f"Triggered {len(triggered)} on_cad_complete pipeline(s).")
             except Exception:
                 pass
-            try:
-                from backend import printer_bridge as _printer_bridge
-
-                dispatch_res = await _printer_bridge.maybe_auto_dispatch_to_printer(
-                    scan_id=scan_id,
-                    job=job,
-                    sdir=sdir,
-                    out_dir=out_dir,
+            if skip_auto_print:
+                dispatch_res = {
+                    "ok": False,
+                    "status": "skipped_by_preflight",
+                    "auto_triggered": True,
+                    "message": "Auto-dispatch skipped by pre-flight override (Auto-Print muted for this project).",
+                    "timestamp": _now_iso(),
+                }
+                job["printer_dispatch"] = dispatch_res
+                job["log"].append(
+                    f"Printer auto-dispatch ({dispatch_res['status']}): {dispatch_res['message']}"
                 )
-                if isinstance(dispatch_res, dict):
-                    job["printer_dispatch"] = dispatch_res
-                    job["log"].append(
-                        f"Printer auto-dispatch ({dispatch_res.get('status')}): {dispatch_res.get('message', '')}"
+            else:
+                try:
+                    from backend import printer_bridge as _printer_bridge
+
+                    dispatch_res = await _printer_bridge.maybe_auto_dispatch_to_printer(
+                        scan_id=scan_id,
+                        job=job,
+                        sdir=sdir,
+                        out_dir=out_dir,
                     )
-                    if dispatch_res.get("status") == "waiting_approval":
-                        print_checkpoint_waiting = True
-                        job["checkpoint_waiting"] = str(dispatch_res.get("checkpoint") or "print_approval")
-            except Exception as exc:
-                job["log"].append(f"Printer auto-dispatch error: {str(exc)[:160]}")
+                    if isinstance(dispatch_res, dict):
+                        job["printer_dispatch"] = dispatch_res
+                        job["log"].append(
+                            f"Printer auto-dispatch ({dispatch_res.get('status')}): {dispatch_res.get('message', '')}"
+                        )
+                        if dispatch_res.get("status") == "waiting_approval":
+                            print_checkpoint_waiting = True
+                            job["checkpoint_waiting"] = str(dispatch_res.get("checkpoint") or "print_approval")
+                except Exception as exc:
+                    job["log"].append(f"Printer auto-dispatch error: {str(exc)[:160]}")
     else:
         try:
             from backend import printer_bridge as _printer_bridge

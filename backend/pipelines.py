@@ -56,6 +56,12 @@ VALID_PIPELINE_TRIGGERS = frozenset({"manual", "on_scan_complete", "on_cad_compl
 VALID_STEP_TRIGGERS = frozenset({"pipeline_start", "prev_completed", "prev_artifact_ready", "prev_any_finished"})
 MESH_EXTENSIONS = frozenset({".stl", ".3mf", ".obj"})
 
+PIPELINE_OVERRIDE_MODES: Tuple[str, ...] = ("auto", "none", "custom")
+AUTO_PRINT_OVERRIDE_ID = "__auto_print__"
+MAX_PIPELINE_OVERRIDE_IDS = 50
+_MAX_OVERRIDE_ID_LEN = 128
+_PIPELINE_OVERRIDE_KEYS = frozenset({"mode", "include_ids", "exclude_ids"})
+
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _MISSING = object()
 
@@ -1308,6 +1314,149 @@ async def execute_pipeline_by_id(
     return deepcopy(run)
 
 
+def _normalize_override_id_list(raw: Any, field_name: str, *, strict: bool) -> List[str]:
+    if raw is None or not isinstance(raw, list):
+        if strict:
+            raise ValueError(f"pipeline_overrides.{field_name} must be a list of non-empty strings")
+        return []
+    if strict and len(raw) > MAX_PIPELINE_OVERRIDE_IDS:
+        raise ValueError(
+            f"pipeline_overrides.{field_name} may contain at most {MAX_PIPELINE_OVERRIDE_IDS} entries"
+        )
+    out: List[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            if strict:
+                raise ValueError(f"pipeline_overrides.{field_name} entries must be non-empty strings")
+            continue
+        cleaned = item.strip()
+        if not cleaned or len(cleaned) > _MAX_OVERRIDE_ID_LEN or any(ch in cleaned for ch in ("\x00", "\r", "\n")):
+            if strict:
+                raise ValueError(f"pipeline_overrides.{field_name} entries must be non-empty strings")
+            continue
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+            if len(out) >= MAX_PIPELINE_OVERRIDE_IDS:
+                break
+    return out
+
+
+def normalize_pipeline_overrides(raw: Any, *, strict: bool = False) -> Dict[str, Any]:
+    """Normalize per-project ``pipeline_overrides`` (``auto`` | ``none`` | ``custom``).
+
+    When ``strict=True``, rejects non-dicts, unknown keys, invalid modes, non-list
+    or oversized (>50) id arrays, and non-string/empty id entries with ``ValueError``.
+    """
+    if strict:
+        if not isinstance(raw, dict):
+            raise ValueError("pipeline_overrides must be an object")
+        unknown = [k for k in raw.keys() if not isinstance(k, str) or k not in _PIPELINE_OVERRIDE_KEYS]
+        if unknown:
+            raise ValueError(
+                f"Unknown pipeline_overrides key(s): {', '.join(str(k) for k in unknown)}; "
+                "allowed: mode, include_ids, exclude_ids"
+            )
+        if "mode" in raw:
+            raw_mode = raw["mode"]
+            if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in PIPELINE_OVERRIDE_MODES:
+                raise ValueError(
+                    f"pipeline_overrides.mode must be one of: {', '.join(PIPELINE_OVERRIDE_MODES)}"
+                )
+            mode = raw_mode.strip().lower()
+        else:
+            mode = "auto"
+        include_ids = (
+            _normalize_override_id_list(raw["include_ids"], "include_ids", strict=True)
+            if "include_ids" in raw
+            else []
+        )
+        exclude_ids = (
+            _normalize_override_id_list(raw["exclude_ids"], "exclude_ids", strict=True)
+            if "exclude_ids" in raw
+            else []
+        )
+        return {
+            "mode": mode,
+            "include_ids": include_ids,
+            "exclude_ids": exclude_ids,
+        }
+
+    src = raw if isinstance(raw, dict) else {}
+    raw_mode = src.get("mode")
+    mode = (
+        raw_mode.strip().lower()
+        if isinstance(raw_mode, str) and raw_mode.strip().lower() in PIPELINE_OVERRIDE_MODES
+        else "auto"
+    )
+    return {
+        "mode": mode,
+        "include_ids": _normalize_override_id_list(src.get("include_ids"), "include_ids", strict=False),
+        "exclude_ids": _normalize_override_id_list(src.get("exclude_ids"), "exclude_ids", strict=False),
+    }
+
+
+def effective_pipeline_overrides(auto_pipeline: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Resolve canonical ``pipeline_overrides`` from ``auto_pipeline`` with legacy ``skip_auto_pipelines`` fallback."""
+    ap = auto_pipeline if isinstance(auto_pipeline, dict) else {}
+    raw_po = ap.get("pipeline_overrides")
+    if isinstance(raw_po, dict):
+        return normalize_pipeline_overrides(raw_po, strict=False)
+    return {
+        "mode": "none" if ap.get("skip_auto_pipelines") is True else "auto",
+        "include_ids": [],
+        "exclude_ids": [],
+    }
+
+
+def is_auto_print_excluded(auto_pipeline: Optional[Dict[str, Any]]) -> bool:
+    """Return True when pre-flight overrides disable direct automatic printer dispatch."""
+    ap = auto_pipeline if isinstance(auto_pipeline, dict) else {}
+    if ap.get("skip_auto_pipelines") is True:
+        return True
+    po = effective_pipeline_overrides(ap)
+    return po["mode"] == "none" or (
+        po["mode"] == "custom" and AUTO_PRINT_OVERRIDE_ID in po["exclude_ids"]
+    )
+
+
+def should_pipeline_run_for_event(
+    pipeline: Dict[str, Any],
+    event: str,
+    *,
+    auto_pipeline: Optional[Dict[str, Any]] = None,
+    caller_exclude_ids: Optional[set[str]] = None,
+) -> bool:
+    """Return True when ``pipeline`` should fire for ``event`` under the project's ``pipeline_overrides``."""
+    pl_id = str(pipeline.get("id") or "")
+    if not pl_id or (caller_exclude_ids and pl_id in caller_exclude_ids):
+        return False
+    ap = auto_pipeline if isinstance(auto_pipeline, dict) else {}
+    if ap.get("skip_auto_pipelines") is True:
+        return False
+    po = effective_pipeline_overrides(ap)
+    mode = po["mode"]
+    if mode == "none":
+        return False
+    trig_type = str((pipeline.get("trigger") or {}).get("type") or "manual").strip()
+    if mode == "auto":
+        return trig_type == event
+    # mode == "custom"
+    override_exclude = set(po["exclude_ids"])
+    if pl_id in override_exclude:
+        return False
+    if trig_type == event:
+        return True
+    override_include = set(po["include_ids"])
+    if pl_id in override_include:
+        auto_cad = ap.get("auto_cad") is True
+        is_final_stage = (event == "on_cad_complete") or (event == "on_scan_complete" and not auto_cad)
+        if trig_type == "manual" and is_final_stage:
+            return True
+    return False
+
+
 async def trigger_pipelines_for_event(
     trigger_event: str,
     session_id: Optional[str],
@@ -1315,10 +1464,11 @@ async def trigger_pipelines_for_event(
     wait: bool = False,
     exclude_ids: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Find and dispatch all saved pipelines whose trigger matches `trigger_event`."""
+    """Find and dispatch all saved pipelines eligible for ``trigger_event`` under project overrides."""
     event = str(trigger_event or "").strip()
     if event not in VALID_PIPELINE_TRIGGERS or event == "manual":
         return []
+    auto_pipeline: Optional[Dict[str, Any]] = None
     if session_id:
         try:
             clean_sid = extensions._safe_id(session_id, "session_id")
@@ -1326,8 +1476,12 @@ async def trigger_pipelines_for_event(
             meta_chk = ensure_within_dir(sdir_chk, sdir_chk / "session.json")
             if meta_chk.is_file() and not meta_chk.is_symlink():
                 sdata_chk = json.loads(meta_chk.read_text(encoding="utf-8"))
-                if (sdata_chk.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True:
-                    return []
+                raw_ap = sdata_chk.get("auto_pipeline")
+                if isinstance(raw_ap, dict):
+                    auto_pipeline = raw_ap
+                    po = effective_pipeline_overrides(raw_ap)
+                    if po["mode"] == "none" or raw_ap.get("skip_auto_pipelines") is True:
+                        return []
         except Exception:
             pass
     skip = set(exclude_ids or ())
@@ -1335,10 +1489,12 @@ async def trigger_pipelines_for_event(
     dispatched: List[Dict[str, Any]] = []
     for pl in saved:
         pl_id = str(pl.get("id") or "")
-        if not pl_id or pl_id in skip:
-            continue
-        trig_type = str((pl.get("trigger") or {}).get("type") or "manual").strip()
-        if trig_type != event:
+        if not should_pipeline_run_for_event(
+            pl,
+            event,
+            auto_pipeline=auto_pipeline,
+            caller_exclude_ids=skip,
+        ):
             continue
         try:
             run = await execute_pipeline_by_id(

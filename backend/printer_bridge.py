@@ -3194,14 +3194,26 @@ async def maybe_auto_dispatch_to_printer(
     if mode == "off":
         return None
 
-    if (session_data.get("auto_pipeline") or {}).get("skip_auto_pipelines") is True:
+    from backend.pipelines import (
+        effective_pipeline_overrides as _effective_pipeline_overrides,
+        is_auto_print_excluded as _is_auto_print_excluded,
+    )
+
+    raw_ap = session_data.get("auto_pipeline") if isinstance(session_data.get("auto_pipeline"), dict) else {}
+    if _is_auto_print_excluded(raw_ap):
+        po = _effective_pipeline_overrides(raw_ap)
+        msg = (
+            "Auto-dispatch skipped by pre-flight override (Auto-Print muted for this project)."
+            if po["mode"] == "custom"
+            else "Auto-dispatch skipped by pre-flight override (Don't auto-run extensions or pipelines)."
+        )
         return {
             "ok": False,
             "status": "skipped_by_preflight",
             "connection_id": conn["id"],
             "connection_name": conn["name"],
             "auto_triggered": True,
-            "message": "Auto-dispatch skipped by pre-flight override (Don't auto-run extensions or pipelines).",
+            "message": msg,
             "timestamp": _now_iso(),
         }
 

@@ -73,13 +73,16 @@ from backend import process_launcher
 from backend.job_memory_guard import JobMemoryGuard
 from backend.part_names import copy_named_after_part, part_slug, project_name, with_part_name
 from backend.checkpoints import (
+    CHECKPOINT_IDS,
     CHECKPOINT_SPEC_BY_ID,
     CheckpointRequiredError,
     DEFAULT_CHECKPOINTS,
     build_checkpoint_blocked_payload,
     clear_disabled_checkpoint_waits,
     compute_artifact_signature,
+    dedupe_pending_actions,
     evaluate_checkpoint_states,
+    get_unapproved_gates,
     is_checkpoint_blocking,
     mark_checkpoint_approved,
     normalize_checkpoints_config,
@@ -3638,24 +3641,30 @@ async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Bod
         "filament_slot": filament_slot,
         "label": "Send to 3D Printer" if not start_print else "Start 3D Print",
     }
-    if version != "scan" and is_checkpoint_blocking(data, "cad_approval"):
+    prereq_gates = ("print_approval",) if version == "scan" else ("cad_approval", "print_approval")
+    unapproved = get_unapproved_gates(data, prereq_gates)
+    if unapproved:
+        first_gate = unapproved[0]
+        if len(unapproved) > 1:
+            gate_labels = " & ".join(CHECKPOINT_SPEC_BY_ID[g]["short_label"] for g in unapproved)
+            reason = f"Human approval for {gate_labels} is required before sending or starting a print."
+        else:
+            reason = CHECKPOINT_SPEC_BY_ID[first_gate]["default_block_reason"]
         await _pause_at_checkpoint(
             session_id,
-            "cad_approval",
-            reason=CHECKPOINT_SPEC_BY_ID["cad_approval"]["default_block_reason"],
+            first_gate,
+            reason=reason,
             pending_action=pending_dispatch_action,
             notify=False,
         )
-        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "cad_approval"))
-    if is_checkpoint_blocking(data, "print_approval"):
-        await _pause_at_checkpoint(
-            session_id,
-            "print_approval",
-            reason=CHECKPOINT_SPEC_BY_ID["print_approval"]["default_block_reason"],
-            pending_action=pending_dispatch_action,
-            notify=False,
+        raise CheckpointRequiredError(
+            build_checkpoint_blocked_payload(
+                _load_session(session_id),
+                first_gate,
+                reason=reason,
+                unapproved_gates=unapproved,
+            )
         )
-        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "print_approval"))
 
     latest_job: Optional[Dict[str, Any]] = None
     cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
@@ -4423,6 +4432,15 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         else ""
     )
     cad_model = _sanitize_model_id(raw.get("cad_model")) if isinstance(raw.get("cad_model"), str) else ""
+    if isinstance(raw.get("pipeline_overrides"), dict):
+        pipeline_overrides = pipelines.normalize_pipeline_overrides(raw.get("pipeline_overrides"), strict=False)
+    else:
+        pipeline_overrides = {
+            "mode": "none" if raw.get("skip_auto_pipelines") is True else "auto",
+            "include_ids": [],
+            "exclude_ids": [],
+        }
+    skip_auto_pipelines = pipeline_overrides["mode"] == "none"
     return {
         "enabled": raw.get("enabled") is True,
         "extension_id": str(raw.get("extension_id") or "").strip(),
@@ -4433,7 +4451,8 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "filament_slot": _normalize_selected_filament_slot(raw.get("filament_slot")),
         "multi_material": _normalize_multi_material(raw.get("multi_material")),
         "checkpoints": normalize_checkpoints_config(raw.get("checkpoints")),
-        "skip_auto_pipelines": raw.get("skip_auto_pipelines") is True,
+        "skip_auto_pipelines": skip_auto_pipelines,
+        "pipeline_overrides": pipeline_overrides,
         "dry_run": raw.get("dry_run") is True,
         "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
         "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),
@@ -4680,6 +4699,22 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         raw_goal = raw_ap.get("cad_goal")
         if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
             seeded_ap["cad_context"]["rebuild_goal"] = raw_goal.strip()
+
+    if "skip_auto_pipelines" in raw_ap and not isinstance(raw_ap["skip_auto_pipelines"], bool):
+        raise HTTPException(status_code=400, detail="skip_auto_pipelines must be a boolean")
+    if "pipeline_overrides" in raw_ap:
+        try:
+            validated_po = pipelines.normalize_pipeline_overrides(raw_ap["pipeline_overrides"], strict=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raw_ap["pipeline_overrides"] = validated_po
+        raw_ap["skip_auto_pipelines"] = validated_po["mode"] == "none"
+    elif "skip_auto_pipelines" in raw_ap:
+        raw_ap["pipeline_overrides"] = {
+            "mode": "none" if raw_ap["skip_auto_pipelines"] else "auto",
+            "include_ids": [],
+            "exclude_ids": [],
+        }
 
     merged_ap = {**seeded_ap, **raw_ap}
     auto_pipeline = _normalize_auto_pipeline(merged_ap)
@@ -5086,6 +5121,28 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
                 raise HTTPException(status_code=400, detail="checkpoints must be an object mapping gate ids to booleans")
             if "skip_auto_pipelines" in ap_update and not isinstance(ap_update["skip_auto_pipelines"], bool):
                 raise HTTPException(status_code=400, detail="skip_auto_pipelines must be a boolean")
+            has_po_update = "pipeline_overrides" in ap_update
+            has_skip_update = "skip_auto_pipelines" in ap_update
+            existing_ap = data.get("auto_pipeline") if isinstance(data.get("auto_pipeline"), dict) else {}
+            existing_po = pipelines.effective_pipeline_overrides(existing_ap)
+            if has_po_update:
+                try:
+                    validated_po = pipelines.normalize_pipeline_overrides(ap_update["pipeline_overrides"], strict=True)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                ap_update["pipeline_overrides"] = validated_po
+                ap_update["skip_auto_pipelines"] = validated_po["mode"] == "none"
+            elif has_skip_update:
+                if ap_update["skip_auto_pipelines"] is True:
+                    ap_update["pipeline_overrides"] = {
+                        **existing_po,
+                        "mode": "none",
+                    }
+                else:
+                    ap_update["pipeline_overrides"] = {
+                        **existing_po,
+                        "mode": "auto" if existing_po["mode"] == "none" else existing_po["mode"],
+                    }
             prev_ctx = (data.get("auto_pipeline") or {}).get("cad_context")
             merged = dict(data.get("auto_pipeline") or {})
             merged.update(ap_update)
@@ -15768,13 +15825,17 @@ async def _run_reconstruction_pipeline(
             )
             paused_on_mesh_gate = ap_dispatch.get("stage") == "awaiting_checkpoint"
 
-        # Fire any saved multi-step pipelines configured with trigger="on_scan_complete"
+        # Fire any saved multi-step pipelines eligible for trigger="on_scan_complete"
         if not paused_on_mesh_gate and not auto_pl.get("skip_auto_pipelines"):
             try:
                 saved_pls = await pipelines.list_pipelines()
                 has_on_scan = any(
-                    str(pl.get("id") or "") not in already_triggered_pipelines
-                    and str((pl.get("trigger") or {}).get("type") or "manual").strip() == "on_scan_complete"
+                    pipelines.should_pipeline_run_for_event(
+                        pl,
+                        "on_scan_complete",
+                        auto_pipeline=auto_pl,
+                        caller_exclude_ids=already_triggered_pipelines,
+                    )
                     for pl in saved_pls
                 )
                 if has_on_scan:
@@ -16133,24 +16194,30 @@ async def _resume_checkpoint_actions(
                     )
                 else:
                     ver = str(action.get("version") or "best")
-                    if ver != "scan" and is_checkpoint_blocking(data, "cad_approval"):
+                    prereq_gates = ("print_approval",) if ver == "scan" else ("cad_approval", "print_approval")
+                    unapproved = get_unapproved_gates(data, prereq_gates)
+                    if unapproved:
+                        first_gate = unapproved[0]
+                        if len(unapproved) > 1:
+                            gate_labels = " & ".join(CHECKPOINT_SPEC_BY_ID[g]["short_label"] for g in unapproved)
+                            reason = f"Human approval for {gate_labels} is required before sending or starting a print."
+                        else:
+                            reason = CHECKPOINT_SPEC_BY_ID[first_gate]["default_block_reason"]
                         await _pause_at_checkpoint(
                             session_id,
-                            "cad_approval",
-                            reason=CHECKPOINT_SPEC_BY_ID["cad_approval"]["default_block_reason"],
+                            first_gate,
+                            reason=reason,
                             pending_action=dict(action),
                             notify=False,
                         )
-                        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "cad_approval"))
-                    if is_checkpoint_blocking(data, "print_approval"):
-                        await _pause_at_checkpoint(
-                            session_id,
-                            "print_approval",
-                            reason=CHECKPOINT_SPEC_BY_ID["print_approval"]["default_block_reason"],
-                            pending_action=dict(action),
-                            notify=False,
+                        raise CheckpointRequiredError(
+                            build_checkpoint_blocked_payload(
+                                _load_session(session_id),
+                                first_gate,
+                                reason=reason,
+                                unapproved_gates=unapproved,
+                            )
                         )
-                        raise CheckpointRequiredError(build_checkpoint_blocked_payload(data, "print_approval"))
                     cad_ref = data.get("cad_rebuild") if isinstance(data.get("cad_rebuild"), dict) else None
                     latest_job = cad_agent._JOBS.get(str(cad_ref["job_id"])) if (cad_ref and cad_ref.get("job_id")) else None
                     res = await printer_bridge.dispatch_session_to_printer(
@@ -16203,28 +16270,64 @@ async def approve_session_checkpoint(
     note = str(body.get("note") or "")
     should_resume = body.get("resume", True) is not False
 
+    gates_to_approve: List[str] = [gate]
+    if "also_approve" in body and body["also_approve"] is not None:
+        raw_also = body["also_approve"]
+        if not isinstance(raw_also, list):
+            raise HTTPException(status_code=400, detail="also_approve must be a list of checkpoint gate ids")
+        for extra_gate in raw_also:
+            if not isinstance(extra_gate, str) or extra_gate not in CHECKPOINT_SPEC_BY_ID:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Invalid checkpoint gate in also_approve: {extra_gate!r}; "
+                        f"allowed: {', '.join(CHECKPOINT_IDS)}"
+                    ),
+                )
+            if extra_gate not in gates_to_approve:
+                gates_to_approve.append(extra_gate)
+
     already_approved = False
     pending_actions: List[Dict[str, Any]] = []
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
-        cur_eval = evaluate_checkpoint_states(data)[gate]
-        if cur_eval["green"] and cur_eval["status"] == "approved" and cur_eval["pending_action_count"] == 0:
+        all_eval = evaluate_checkpoint_states(data)
+        if all(
+            all_eval[g]["green"]
+            and all_eval[g]["status"] == "approved"
+            and all_eval[g]["pending_action_count"] == 0
+            for g in gates_to_approve
+        ):
             already_approved = True
-            summary = evaluate_checkpoint_states(data)
+            summary = all_eval
             wf_state = dict(data.get("workflow_checkpoints") or {})
             out_ap_state = data.get("autopilot_state")
         else:
-            _, pending_actions = mark_checkpoint_approved(data, gate, note=note)
+            collected_actions: List[Dict[str, Any]] = []
+            for g in gates_to_approve:
+                g_eval = all_eval[g]
+                if (
+                    g_eval["green"]
+                    and g_eval["status"] == "approved"
+                    and g_eval["pending_action_count"] == 0
+                ):
+                    continue
+                _, drained = mark_checkpoint_approved(data, g, note=note)
+                collected_actions.extend(drained)
+            pending_actions = dedupe_pending_actions(collected_actions)
             ap_st = data.get("autopilot_state")
             if (
                 isinstance(ap_st, dict)
                 and ap_st.get("stage") == "awaiting_checkpoint"
-                and ap_st.get("checkpoint") == gate
+                and ap_st.get("checkpoint") in gates_to_approve
             ):
+                approved_labels = " & ".join(
+                    CHECKPOINT_SPEC_BY_ID[g]["short_label"] for g in gates_to_approve
+                )
                 data["autopilot_state"] = {
                     "stage": "resuming_checkpoint" if pending_actions else "ready_for_inspection",
                     "checkpoint": gate,
-                    "message": f"{CHECKPOINT_SPEC_BY_ID[gate]['short_label']} approved — continuing…",
+                    "message": f"{approved_labels} approved — continuing…",
                     "updated_at": datetime.now().isoformat(timespec="seconds"),
                 }
             _save_session(session_id, data)
@@ -16236,6 +16339,7 @@ async def approve_session_checkpoint(
         return {
             "ok": True,
             "checkpoint": gate,
+            "approved_gates": gates_to_approve,
             "already_approved": True,
             "checkpoint_summary": summary,
             "resumed": [],
@@ -16247,6 +16351,7 @@ async def approve_session_checkpoint(
             "type": "checkpoint_updated",
             "session_id": session_id,
             "checkpoint": gate,
+            "approved_gates": gates_to_approve,
             "workflow_checkpoints": wf_state,
             "checkpoint_summary": summary,
             "autopilot_state": out_ap_state,
@@ -16263,6 +16368,7 @@ async def approve_session_checkpoint(
             "type": "checkpoint_updated",
             "session_id": session_id,
             "checkpoint": gate,
+            "approved_gates": gates_to_approve,
             "workflow_checkpoints": fresh.get("workflow_checkpoints") or {},
             "checkpoint_summary": fresh_summary,
             "autopilot_state": fresh.get("autopilot_state"),
@@ -16271,6 +16377,7 @@ async def approve_session_checkpoint(
     return {
         "ok": True,
         "checkpoint": gate,
+        "approved_gates": gates_to_approve,
         "already_approved": False,
         "checkpoint_summary": fresh_summary,
         "resumed": resumed,
@@ -16437,13 +16544,26 @@ async def _dispatch_autopilot_post_mesh(
     ext_id = auto_pl.get("extension_id") or ""
     pipe_run: Optional[Dict[str, Any]] = None
     ext_result: Dict[str, Any]
-    if auto_pl.get("skip_auto_pipelines"):
+    po_cfg = pipelines.effective_pipeline_overrides(auto_pl)
+    if auto_pl.get("skip_auto_pipelines") or po_cfg["mode"] == "none":
         ext_result = {
             "ok": True,
             "skipped": True,
             "skip_auto_pipelines": True,
             "status": "skipped_by_preflight",
             "message": "Automatic extensions & pipelines skipped by pre-flight override.",
+        }
+    elif (
+        pipeline_id
+        and po_cfg["mode"] == "custom"
+        and pipeline_id in po_cfg["exclude_ids"]
+    ):
+        ext_result = {
+            "ok": True,
+            "skipped": True,
+            "pipeline_id": pipeline_id,
+            "status": "skipped_by_preflight",
+            "message": f"Pipeline '{pipeline_id}' excluded by pre-flight override.",
         }
     elif pipeline_id and not auto_pl.get("dry_run"):
         try:
