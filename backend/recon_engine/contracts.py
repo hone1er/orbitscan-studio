@@ -23,6 +23,9 @@ class ReconPreset:
     dual_pass: bool = False
     default: bool = False
     est_seconds_hint: str = ""
+    capture_profile: str = "standard_rear_1x"
+    focus_bracket_count: int = 1
+    zoom_factor: float = 1.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -38,6 +41,9 @@ class ReconPreset:
             "dual_pass": bool(self.dual_pass),
             "default": bool(self.default),
             "est_seconds_hint": self.est_seconds_hint,
+            "capture_profile": str(self.capture_profile),
+            "focus_bracket_count": int(self.focus_bracket_count),
+            "zoom_factor": round(float(self.zoom_factor), 2),
         }
 
 

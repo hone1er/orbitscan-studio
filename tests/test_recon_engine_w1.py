@@ -45,7 +45,7 @@ def test_curated_presets_and_api_endpoint(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
     presets = list_recon_presets()
     ids = [p["id"] for p in presets]
-    assert ids == ["draft_15s", "cad_precision", "extreme_multi", "dual_flip"]
+    assert ids == ["draft_15s", "cad_precision", "extreme_multi", "dual_flip", "macro_close_2x"]
     assert DEFAULT_PRESET_ID == "cad_precision"
     assert resolve_recon_preset(None).id == "cad_precision"
     assert resolve_recon_preset("unknown").id == "cad_precision"

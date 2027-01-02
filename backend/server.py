@@ -654,6 +654,7 @@ _BATTERY_STATES = frozenset({"charging", "full", "unplugged"})
 _CAPTURE_PROFILES = frozenset(
     {
         "standard_rear_1x",
+        "close_2x_telephoto",
         "front_truedepth_ir",
         "two_pass_lidar_macro",
         "photometric_4led",
@@ -9162,36 +9163,80 @@ async def _ingest_focus_bracket(
         "has_native_depth": False,
         "is_focus_stacked": True,
         "focus_stack": stack_stats,
+        "focus_bracket_count": len(bracket_paths),
         "uploaded_at": datetime.now().isoformat(timespec="seconds"),
         "analysis": analysis,
     }
     if upload_id:
         frame_record["upload_id"] = upload_id
+    rig_pose = hub.shot_rig_poses.pop((session_id, safe_pair_id), None) if safe_pair_id else None
+    shot_capture_meta: Dict[str, Any] = {}
+    if isinstance(rig_pose, dict):
+        rig_pose = dict(rig_pose)
+        for _k in ("sensor_mode", "depth_source", "led_mask", "ps_group_id", "zoom_factor", "focus_bracket_count"):
+            if _k in rig_pose:
+                shot_capture_meta[_k] = rig_pose.pop(_k)
+    if rig_pose is None and hub.rig.connected and not hub.rig.is_simulated:
+        rig_pose = {
+            "turntable_deg": round(float(hub.rig.turntable_deg), 2),
+            "arm_deg": round(float(hub.rig.arm_deg), 1),
+            "from_autoscan": False,
+        }
+    if rig_pose is not None:
+        frame_record["rig_pose"] = rig_pose
+    clean_sensor_mode = _sanitize_short_token(shot_capture_meta.get("sensor_mode"))
+    if clean_sensor_mode is not None:
+        frame_record["sensor_mode"] = clean_sensor_mode
+    norm_depth_src = _normalize_depth_source(shot_capture_meta.get("depth_source"))
+    if norm_depth_src is not None:
+        frame_record["depth_source"] = norm_depth_src
+    raw_shot_zoom = shot_capture_meta.get("zoom_factor")
+    if isinstance(raw_shot_zoom, (int, float)) and not isinstance(raw_shot_zoom, bool) and math.isfinite(float(raw_shot_zoom)):
+        frame_record["zoom_factor"] = round(float(raw_shot_zoom), 2)
+
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
+        active_pass = 2 if data.get("active_scan_pass") == 2 else 1
+        if active_pass == 2:
+            frame_record["scan_pass"] = 2
         data["capture_mode"] = "single"
         data.pop("rig_calibration", None)
         data["frames"].append(frame_record)
-        data["coverage"] = compute_coverage_radar(data["frames"])
+        data["coverage"] = compute_coverage_radar(_frames_for_pass(data["frames"], active_pass))
         _save_session(session_id, data)
         cov = data["coverage"]
         frame_count = len(data["frames"])
+
+    delta_payload: Dict[str, Any] = {
+        "frame_id": frame_record["id"],
+        "filename": frame_record["filename"],
+        "thumb_url": frame_record["thumb_url"],
+        "verdict": analysis.get("verdict"),
+        "quality_score": analysis.get("quality_score"),
+        "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
+        "has_native_depth": False,
+        "is_focus_stacked": True,
+    }
+    for _opt_k in ("sensor_mode", "depth_source"):
+        if _opt_k in frame_record:
+            delta_payload[_opt_k] = frame_record[_opt_k]
 
     await hub.broadcast(session_id, {
         "type": "frame_added",
         "frame": frame_record,
         "coverage": cov,
         "frame_count": frame_count,
-        "delta": {
-            "frame_id": frame_record["id"],
-            "filename": frame_record["filename"],
-            "thumb_url": frame_record["thumb_url"],
-            "verdict": analysis.get("verdict"),
-            "quality_score": analysis.get("quality_score"),
-            "detected_markers": int((analysis.get("pose") or {}).get("detected_markers") or 0),
-            "has_native_depth": False,
-        },
+        "delta": delta_payload,
     })
+
+    # Wake automated ESP32 multi-angle scan orchestrator if waiting for this focus-stacked shot!
+    if safe_pair_id:
+        waiter = hub.upload_waiters.get((session_id, safe_pair_id))
+        if waiter is not None:
+            ev, rec_list = waiter
+            rec_list.append(frame_record)
+            ev.set()
+
     return frame_record
 
 
@@ -10088,6 +10133,241 @@ def _manual_arm_paused_message(ring_index: int, captured_photos: int, next_sugge
     return f"Ring {ring_index} Complete — Move Arm ({summary}). {guidance}"
 
 
+_FOCUS_BRACKET_MIN = 1
+_FOCUS_BRACKET_MAX = 5
+_CLOSE_2X_ZOOM_FACTOR = 2.0
+
+
+def _capture_profile_zoom_hint(capture_profile: str) -> Optional[float]:
+    """Return optical zoom factor hint for capture profiles that require close framing."""
+    if str(capture_profile or "").strip().lower() == "close_2x_telephoto":
+        return _CLOSE_2X_ZOOM_FACTOR
+    return None
+
+
+def _normalize_focus_bracket_count(raw: Any, *, default: int = 1, strict: bool = True) -> int:
+    """Validate and clamp Auto-Scan focus_bracket_count into [_FOCUS_BRACKET_MIN, _FOCUS_BRACKET_MAX]."""
+    safe_default = max(_FOCUS_BRACKET_MIN, min(_FOCUS_BRACKET_MAX, int(default)))
+    if raw is None:
+        return safe_default
+    if isinstance(raw, bool):
+        if strict:
+            raise HTTPException(status_code=400, detail="focus_bracket_count must be an integer between 1 and 5")
+        return safe_default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError) as exc:
+        if strict:
+            raise HTTPException(status_code=400, detail="focus_bracket_count must be an integer between 1 and 5") from exc
+        return safe_default
+    if not math.isfinite(val) or val < 1.0:
+        if strict:
+            raise HTTPException(status_code=400, detail="focus_bracket_count must be >= 1")
+        return safe_default
+    return max(_FOCUS_BRACKET_MIN, min(_FOCUS_BRACKET_MAX, int(round(val))))
+
+
+def _compute_focus_bracket_positions(
+    count: int,
+    *,
+    center: Optional[float] = None,
+    spread: float = 0.14,
+) -> List[float]:
+    """Generate `count` normalized focus positions in [0.0, 1.0] centered around `center`."""
+    n = max(_FOCUS_BRACKET_MIN, min(_FOCUS_BRACKET_MAX, int(count)))
+    if n <= 1:
+        return []
+    c = 0.5
+    if isinstance(center, (int, float)) and not isinstance(center, bool) and math.isfinite(float(center)):
+        c = max(0.0, min(1.0, float(center)))
+    half = max(0.04, min(0.45, float(spread)))
+    lo = max(0.0, c - half)
+    hi = min(1.0, c + half)
+    if hi - lo < 0.04:
+        lo = max(0.0, min(1.0 - 0.08, c - 0.04))
+        hi = min(1.0, lo + 0.08)
+    step = (hi - lo) / float(n - 1)
+    return [round(lo + i * step, 4) for i in range(n)]
+
+
+def _normalize_focus_bracket_positions(
+    raw: Any,
+    count: int,
+    *,
+    center: Optional[float] = None,
+    strict: bool = True,
+) -> List[float]:
+    """Validate optional explicit focus_bracket_positions or synthesize defaults for `count`."""
+    if count <= 1:
+        return []
+    if raw is None:
+        return _compute_focus_bracket_positions(count, center=center)
+    if not isinstance(raw, list) or len(raw) < 2 or len(raw) > _FOCUS_BRACKET_MAX:
+        if strict:
+            raise HTTPException(
+                status_code=400,
+                detail="focus_bracket_positions must be a list of 2 to 5 normalized focus positions in [0.0, 1.0]",
+            )
+        return _compute_focus_bracket_positions(count, center=center)
+    parsed: List[float] = []
+    for item in raw:
+        if isinstance(item, bool):
+            if strict:
+                raise HTTPException(status_code=400, detail="focus_bracket_positions entries must be finite floats in [0.0, 1.0]")
+            return _compute_focus_bracket_positions(count, center=center)
+        try:
+            fv = float(item)
+        except (TypeError, ValueError) as exc:
+            if strict:
+                raise HTTPException(status_code=400, detail="focus_bracket_positions entries must be finite floats in [0.0, 1.0]") from exc
+            return _compute_focus_bracket_positions(count, center=center)
+        if not math.isfinite(fv) or fv < 0.0 or fv > 1.0:
+            if strict:
+                raise HTTPException(status_code=400, detail="focus_bracket_positions entries must be within [0.0, 1.0]")
+            return _compute_focus_bracket_positions(count, center=center)
+        parsed.append(round(fv, 4))
+    return parsed
+
+
+def _normalize_prescan_scale_reference(
+    raw_ref: Any,
+    raw_scale: Any,
+    *,
+    strict: bool = True,
+) -> tuple[Optional[Dict[str, Any]], Optional[float]]:
+    """Validate and normalize optional pre-scan metric scale reference metadata for close-framed captures."""
+    scale_val: Optional[float] = None
+    if raw_scale is not None:
+        if isinstance(raw_scale, bool):
+            if strict:
+                raise HTTPException(status_code=400, detail="calibration_scale_mm_per_unit must be a positive finite number")
+        else:
+            try:
+                sv = float(raw_scale)
+            except (TypeError, ValueError) as exc:
+                if strict:
+                    raise HTTPException(status_code=400, detail="calibration_scale_mm_per_unit must be a positive finite number") from exc
+                sv = float("nan")
+            if not math.isfinite(sv) or sv <= 0.0 or sv > 1_000_000.0:
+                if strict:
+                    raise HTTPException(status_code=400, detail="calibration_scale_mm_per_unit must be in (0, 1000000]")
+            else:
+                scale_val = round(sv, 6)
+
+    clean_ref: Optional[Dict[str, Any]] = None
+    if raw_ref is not None:
+        if not isinstance(raw_ref, dict):
+            if strict:
+                raise HTTPException(status_code=400, detail="prescan_scale_reference must be a JSON object")
+            return None, scale_val
+        clean_ref = {}
+        src_token = _sanitize_short_token(raw_ref.get("source"), max_len=64)
+        clean_ref["source"] = src_token or "prescan_mat"
+
+        ref_scale_raw = raw_ref.get("scale_mm_per_unit")
+        if ref_scale_raw is None:
+            ref_scale_raw = raw_ref.get("calibration_scale_mm_per_unit")
+        if ref_scale_raw is not None:
+            if isinstance(ref_scale_raw, bool):
+                if strict:
+                    raise HTTPException(status_code=400, detail="prescan_scale_reference.scale_mm_per_unit must be positive")
+            else:
+                try:
+                    rsv = float(ref_scale_raw)
+                except (TypeError, ValueError) as exc:
+                    if strict:
+                        raise HTTPException(status_code=400, detail="prescan_scale_reference.scale_mm_per_unit must be numeric") from exc
+                    rsv = float("nan")
+                if not math.isfinite(rsv) or rsv <= 0.0 or rsv > 1_000_000.0:
+                    if strict:
+                        raise HTTPException(status_code=400, detail="prescan_scale_reference.scale_mm_per_unit must be in (0, 1000000]")
+                else:
+                    clean_ref["scale_mm_per_unit"] = round(rsv, 6)
+                    if scale_val is None:
+                        scale_val = clean_ref["scale_mm_per_unit"]
+
+        for str_key in ("mat_preset", "captured_at"):
+            tok = _sanitize_short_token(raw_ref.get(str_key), max_len=64)
+            if tok is not None:
+                clean_ref[str_key] = tok
+        notes_tok = _sanitize_short_token(raw_ref.get("notes"), max_len=240)
+        if notes_tok is not None:
+            clean_ref["notes"] = notes_tok
+        for float_key in ("rms_error_mm", "distance_mm", "turntable_radius_mm"):
+            rv = raw_ref.get(float_key)
+            if rv is not None and not isinstance(rv, bool):
+                try:
+                    fv = float(rv)
+                    if math.isfinite(fv) and fv >= 0.0:
+                        clean_ref[float_key] = round(fv, 4)
+                except (TypeError, ValueError) as exc:
+                    if strict:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"prescan_scale_reference.{float_key} must be finite >= 0",
+                        ) from exc
+        dm_raw = raw_ref.get("detected_markers")
+        if dm_raw is not None and not isinstance(dm_raw, bool):
+            try:
+                dm_int = int(dm_raw)
+                if dm_int >= 0:
+                    clean_ref["detected_markers"] = dm_int
+            except (TypeError, ValueError) as exc:
+                if strict:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="prescan_scale_reference.detected_markers must be an integer >= 0",
+                    ) from exc
+        raw_fids = raw_ref.get("frame_ids")
+        if isinstance(raw_fids, list):
+            fids = [t for t in (_sanitize_short_token(x, max_len=64) for x in raw_fids[:16]) if t]
+            if fids:
+                clean_ref["frame_ids"] = fids
+
+        if scale_val is not None and "scale_mm_per_unit" not in clean_ref:
+            clean_ref["scale_mm_per_unit"] = scale_val
+
+    return clean_ref, scale_val
+
+
+def _build_set_capture_profile_msg(
+    capture_profile: str,
+    *,
+    lock_ae_wb: bool = False,
+    focus_bracket_count: int = 1,
+    focus_bracket_positions: Optional[List[float]] = None,
+) -> Dict[str, Any]:
+    """Construct `set_capture_profile` WS payload (preserving exact legacy schema for existing profiles)."""
+    msg: Dict[str, Any] = {
+        "type": "set_capture_profile",
+        "profile": str(capture_profile),
+        "lock_ae_wb": bool(lock_ae_wb),
+    }
+    zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    if zoom_hint is not None:
+        msg["zoom_factor"] = zoom_hint
+    fb_count = _normalize_focus_bracket_count(focus_bracket_count, default=1, strict=False)
+    if fb_count > 1:
+        msg["focus_bracket_count"] = fb_count
+        msg["focus_bracket_positions"] = list(
+            focus_bracket_positions or _compute_focus_bracket_positions(fb_count)
+        )
+    return msg
+
+
+def _record_autoscan_received_frames(state: Dict[str, Any], frames: List[Dict[str, Any]]) -> None:
+    """Update Auto-Scan captured photo counters, tracking focus-stacked frames vs single-frame fallback."""
+    if not frames:
+        return
+    state["captured_photos"] = int(state.get("captured_photos") or 0) + len(frames)
+    want_focus_bracket = int(state.get("focus_bracket_count") or 1) > 1
+    for fr in frames:
+        if isinstance(fr, dict) and fr.get("is_focus_stacked") is True:
+            state["focus_stacked_photos"] = int(state.get("focus_stacked_photos") or 0) + 1
+        elif want_focus_bracket:
+            state["single_frame_fallback_photos"] = int(state.get("single_frame_fallback_photos") or 0) + 1
+
+
 def _attach_autoscan_resume_context(state: Dict[str, Any]) -> None:
     """Attach structured `resume_context` and `can_resume` when a motorized or manual-arm Auto-Scan stops."""
     if not isinstance(state, dict):
@@ -10185,6 +10465,13 @@ def _attach_autoscan_resume_context(state: Dict[str, Any]) -> None:
             "manual_arm": manual_arm,
             "capture_mode": capture_mode,
             "capture_profile": capture_profile,
+            "zoom_factor": state.get("zoom_factor"),
+            "focus_bracket_count": _normalize_focus_bracket_count(state.get("focus_bracket_count"), default=1, strict=False),
+            "focus_bracket_positions": list(state.get("focus_bracket_positions") or []),
+            "focus_stacked_photos": int(state.get("focus_stacked_photos") or 0),
+            "single_frame_fallback_photos": int(state.get("single_frame_fallback_photos") or 0),
+            "prescan_scale_reference": dict(state["prescan_scale_reference"]) if isinstance(state.get("prescan_scale_reference"), dict) else None,
+            "calibration_scale_mm_per_unit": state.get("calibration_scale_mm_per_unit"),
             "surface_mode": str(state.get("surface_mode") or "standard"),
             "auto_torch": bool(state.get("auto_torch", False)),
             "auto_torch_below_deg": float(
@@ -10388,6 +10675,10 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     else:
         sweep_speed_deg_s = 30.0
 
+    raw_preset = str(payload.get("preset") or "").strip()
+    preset_obj = get_recon_preset(raw_preset) if raw_preset else None
+    recon_preset = preset_obj.id if preset_obj is not None else None
+
     raw_capture_mode = str(payload.get("capture_mode") or "stop_and_go").strip().lower()
     if raw_capture_mode not in ("stop_and_go", "continuous_sweep"):
         raise HTTPException(status_code=400, detail="capture_mode must be 'stop_and_go' or 'continuous_sweep'")
@@ -10395,6 +10686,8 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     raw_capture_profile = payload.get("capture_profile")
     if raw_capture_profile is None and bool(payload.get("photometric_4led", False)):
         capture_profile = "photometric_4led"
+    elif raw_capture_profile is None and preset_obj is not None and preset_obj.capture_profile:
+        capture_profile = str(preset_obj.capture_profile).strip().lower()
     else:
         capture_profile = str(raw_capture_profile or "standard_rear_1x").strip().lower()
     if capture_profile not in _CAPTURE_PROFILES:
@@ -10402,6 +10695,44 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             status_code=400,
             detail=f"capture_profile must be one of {sorted(_CAPTURE_PROFILES)}",
         )
+
+    default_fb_count = int(preset_obj.focus_bracket_count) if preset_obj is not None else 1
+    focus_bracket_count = _normalize_focus_bracket_count(
+        payload.get("focus_bracket_count"),
+        default=default_fb_count,
+        strict=True,
+    )
+    has_explicit_fb_positions = payload.get("focus_bracket_positions") is not None
+    focus_bracket_positions = _normalize_focus_bracket_positions(
+        payload.get("focus_bracket_positions"),
+        focus_bracket_count,
+        strict=True,
+    )
+    zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    zoom_factor = zoom_hint if zoom_hint is not None else (
+        round(float(preset_obj.zoom_factor), 2) if (preset_obj is not None and float(preset_obj.zoom_factor) > 0.0) else 1.0
+    )
+
+    prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
+        payload.get("prescan_scale_reference"),
+        payload.get("calibration_scale_mm_per_unit"),
+        strict=True,
+    )
+    # Carry forward previously saved session pre-scan scale metadata when omitted from this start payload
+    if prescan_scale_ref is None and calibration_scale_mm_per_unit is None:
+        prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
+            session_data_for_pass.get("prescan_scale_reference"),
+            session_data_for_pass.get("calibration_scale_mm_per_unit"),
+            strict=False,
+        )
+    elif payload.get("prescan_scale_reference") is not None or payload.get("calibration_scale_mm_per_unit") is not None:
+        async with hub.session_lock(session_id):
+            s_data = _load_session(session_id)
+            if prescan_scale_ref is not None:
+                s_data["prescan_scale_reference"] = dict(prescan_scale_ref)
+            if calibration_scale_mm_per_unit is not None:
+                s_data["calibration_scale_mm_per_unit"] = calibration_scale_mm_per_unit
+            _save_session(session_id, s_data)
 
     surface_mode = str(payload.get("surface_mode") or "standard").strip().lower()
     if surface_mode not in _SURFACE_MODES:
@@ -10431,8 +10762,6 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             )
 
     dry_run = bool(payload.get("dry_run", False))
-    raw_preset = str(payload.get("preset") or "").strip()
-    recon_preset = raw_preset if (raw_preset and get_recon_preset(raw_preset) is not None) else None
     recon_detail = str(payload.get("detail") or "full")
     recon_max_polys = _normalize_poly_budget(
         payload.get("max_polys")
@@ -10467,6 +10796,14 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "scan_pass": active_scan_pass,
             "capture_mode": "stop_and_go",
             "capture_profile": capture_profile,
+            "zoom_factor": zoom_factor,
+            "focus_bracket_count": focus_bracket_count,
+            "focus_bracket_positions": list(focus_bracket_positions),
+            "_explicit_focus_bracket_positions": has_explicit_fb_positions,
+            "focus_stacked_photos": 0,
+            "single_frame_fallback_photos": 0,
+            "prescan_scale_reference": dict(prescan_scale_ref) if prescan_scale_ref is not None else None,
+            "calibration_scale_mm_per_unit": calibration_scale_mm_per_unit,
             "surface_mode": surface_mode,
             "auto_focus_platter": auto_focus_platter,
             "led_mask": int(hub.rig.led_mask),
@@ -10496,10 +10833,16 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         hub.auto_scan_tasks[session_id] = task
         return state
 
-    effective_capture_mode = "stop_and_go" if capture_profile == "photometric_4led" else raw_capture_mode
+    effective_capture_mode = (
+        "stop_and_go"
+        if (capture_profile == "photometric_4led" or focus_bracket_count > 1)
+        else raw_capture_mode
+    )
     sweep_fallback_reason: Optional[str] = None
     if capture_profile == "photometric_4led" and raw_capture_mode == "continuous_sweep":
         sweep_fallback_reason = "4-LED photometric stereo requires stationary per-pose lighting — using stop-and-go."
+    elif focus_bracket_count > 1 and raw_capture_mode == "continuous_sweep":
+        sweep_fallback_reason = "Multi-plane focus bracketing requires stationary per-pose capture — using stop-and-go."
     elif effective_capture_mode == "continuous_sweep":
         devices = hub.connected_devices(session_id)
         rig_supports_sweep = bool(hub.rig.sweep_supported)
@@ -10522,6 +10865,14 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "capture_mode": effective_capture_mode,
         "requested_capture_mode": raw_capture_mode,
         "capture_profile": capture_profile,
+        "zoom_factor": zoom_factor,
+        "focus_bracket_count": focus_bracket_count,
+        "focus_bracket_positions": list(focus_bracket_positions),
+        "_explicit_focus_bracket_positions": has_explicit_fb_positions,
+        "focus_stacked_photos": 0,
+        "single_frame_fallback_photos": 0,
+        "prescan_scale_reference": dict(prescan_scale_ref) if prescan_scale_ref is not None else None,
+        "calibration_scale_mm_per_unit": calibration_scale_mm_per_unit,
         "surface_mode": surface_mode,
         "auto_torch": bool(auto_torch and effective_capture_mode != "continuous_sweep"),
         "auto_torch_below_deg": auto_torch_below_deg,
@@ -10593,6 +10944,8 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 auto_torch=auto_torch,
                 auto_torch_below_deg=auto_torch_below_deg,
                 auto_focus_platter=auto_focus_platter,
+                focus_bracket_count=focus_bracket_count,
+                focus_bracket_positions=focus_bracket_positions if has_explicit_fb_positions else None,
             )
         )
     hub.auto_scan_tasks[session_id] = task
@@ -10890,6 +11243,28 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     )
     auto_focus_platter = bool(ctx.get("auto_focus_platter", True))
     sweep_speed_deg_s = float(ctx.get("sweep_speed_deg_s") or 30.0)
+    focus_bracket_count = _normalize_focus_bracket_count(ctx.get("focus_bracket_count"), default=1, strict=False)
+    focus_bracket_positions = _normalize_focus_bracket_positions(
+        ctx.get("focus_bracket_positions") if ctx.get("focus_bracket_positions") else None,
+        focus_bracket_count,
+        strict=False,
+    )
+    zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    raw_ctx_zoom = ctx.get("zoom_factor")
+    zoom_factor = (
+        zoom_hint
+        if zoom_hint is not None
+        else (
+            round(float(raw_ctx_zoom), 2)
+            if isinstance(raw_ctx_zoom, (int, float)) and not isinstance(raw_ctx_zoom, bool) and math.isfinite(float(raw_ctx_zoom)) and float(raw_ctx_zoom) > 0.0
+            else 1.0
+        )
+    )
+    prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
+        ctx.get("prescan_scale_reference"),
+        ctx.get("calibration_scale_mm_per_unit"),
+        strict=False,
+    )
 
     state["elevation_angles"] = elevation_angles
     state["shots_per_ring"] = shots_per_ring
@@ -10904,6 +11279,13 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     state["manual_arm"] = manual_arm
     state["capture_mode"] = capture_mode
     state["capture_profile"] = capture_profile
+    state["zoom_factor"] = zoom_factor
+    state["focus_bracket_count"] = focus_bracket_count
+    state["focus_bracket_positions"] = list(focus_bracket_positions)
+    state["focus_stacked_photos"] = int(ctx.get("focus_stacked_photos") or 0)
+    state["single_frame_fallback_photos"] = int(ctx.get("single_frame_fallback_photos") or 0)
+    state["prescan_scale_reference"] = dict(prescan_scale_ref) if prescan_scale_ref is not None else None
+    state["calibration_scale_mm_per_unit"] = calibration_scale_mm_per_unit
     state["surface_mode"] = str(ctx.get("surface_mode") or "standard")
     state["auto_torch"] = auto_torch
     state["auto_torch_below_deg"] = auto_torch_below_deg
@@ -10976,6 +11358,8 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
                 auto_torch=auto_torch,
                 auto_torch_below_deg=auto_torch_below_deg,
                 auto_focus_platter=auto_focus_platter,
+                focus_bracket_count=focus_bracket_count,
+                focus_bracket_positions=focus_bracket_positions if focus_bracket_count > 1 else None,
                 start_ring_idx=next_ring_idx,
                 start_shot_idx=next_shot_idx,
                 scan_start_deg=ctx.get("scan_start_deg"),
@@ -11123,7 +11507,7 @@ async def _reap_ready_uploads(
             hub.upload_waiters.pop((session_id, pair_id), None)
             hub.shot_rig_poses.pop((session_id, pair_id), None)
             if rec:
-                state["captured_photos"] = int(state.get("captured_photos") or 0) + len(rec)
+                _record_autoscan_received_frames(state, rec)
         else:
             still_pending.append((pair_id, ev, rec))
     pending_uploads[:] = still_pending
@@ -11146,7 +11530,7 @@ async def _drain_pending_uploads(
         try:
             await asyncio.wait_for(ev.wait(), timeout=upload_timeout_s)
             if rec:
-                state["captured_photos"] = int(state.get("captured_photos") or 0) + len(rec)
+                _record_autoscan_received_frames(state, rec)
         except asyncio.TimeoutError:
             _append_connection_log(
                 "AUTOSCAN_UPLOAD_TIMEOUT",
@@ -11191,6 +11575,9 @@ async def _trigger_and_capture_shot(
     lock_ae_wb: Optional[bool] = None,
     depth_source: Optional[str] = None,
     capture_profile: Optional[str] = None,
+    zoom_factor: Optional[float] = None,
+    focus_bracket_count: Optional[int] = None,
+    focus_bracket_positions: Optional[List[float]] = None,
 ) -> None:
     """Trigger connected iPhone shutter & pipeline upload behind rotation (or wait for full upload if client omits shutter_captured)."""
     disconnect_retried = False
@@ -11262,15 +11649,21 @@ async def _trigger_and_capture_shot(
             shot_pose["depth_source"] = str(depth_source)
         if capture_profile is not None:
             shot_pose["sensor_mode"] = str(capture_profile)
+        if zoom_factor is not None:
+            shot_pose["zoom_factor"] = round(float(zoom_factor), 2)
+        fb_count = _normalize_focus_bracket_count(focus_bracket_count, default=1, strict=False) if focus_bracket_count is not None else 1
+        if fb_count > 1:
+            shot_pose["focus_bracket_count"] = fb_count
         hub.shot_rig_poses[(session_id, pair_id)] = shot_pose
         keep_upload_waiter = False
-        use_w3_capture_msg = any(
-            v is not None for v in (led_mask, ps_group_id, lock_ae_wb, depth_source, capture_profile)
+        use_w3_capture_msg = (
+            any(v is not None for v in (led_mask, ps_group_id, lock_ae_wb, depth_source, capture_profile, zoom_factor))
+            or fb_count > 1
         )
         ws_capture_payload: Dict[str, Any] = {
             "type": "capture_photo" if use_w3_capture_msg else "fire_shutter",
             "pair_id": pair_id,
-            "capture_mode": "single",
+            "capture_mode": "focus_bracket" if fb_count > 1 else "single",
             "fire_at_server_ms": _now_ms() + 25,
             "server_now_ms": _now_ms(),
         }
@@ -11281,6 +11674,14 @@ async def _trigger_and_capture_shot(
             ws_capture_payload["depth_source"] = str(depth_source) if depth_source is not None else None
             if capture_profile is not None:
                 ws_capture_payload["capture_profile"] = str(capture_profile)
+            if zoom_factor is not None:
+                ws_capture_payload["zoom_factor"] = round(float(zoom_factor), 2)
+            if fb_count > 1:
+                ws_capture_payload["focus_bracket_count"] = fb_count
+                ws_capture_payload["focus_bracket_positions"] = list(
+                    focus_bracket_positions or _compute_focus_bracket_positions(fb_count)
+                )
+                ws_capture_payload["upload_endpoint"] = f"/api/sessions/{session_id}/upload-focus-bracket"
         try:
             await hub.broadcast(
                 session_id,
@@ -11345,7 +11746,7 @@ async def _trigger_and_capture_shot(
                     return
 
             if received:
-                state["captured_photos"] = int(state.get("captured_photos") or 0) + len(received)
+                _record_autoscan_received_frames(state, received)
             # Auto-retry once if the frame came back blurry!
             if not blur_retried and received and all(r.get("analysis", {}).get("verdict") == "reject" for r in received):
                 blur_retried = True
@@ -11445,6 +11846,15 @@ async def _run_manual_arm_ring_loop(
     upload_timeout_s = float(state.get("upload_timeout_s") or 12.0)
     dry_run = bool(state.get("dry_run", False))
     auto_focus_platter = bool(state.get("auto_focus_platter", True))
+    capture_profile = str(state.get("capture_profile") or "standard_rear_1x")
+    zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    fb_count = _normalize_focus_bracket_count(state.get("focus_bracket_count"), default=1, strict=False)
+    explicit_fb_positions = bool(state.get("_explicit_focus_bracket_positions"))
+    fb_positions = _normalize_focus_bracket_positions(
+        state.get("focus_bracket_positions") if state.get("focus_bracket_positions") else None,
+        fb_count,
+        strict=False,
+    )
     ring_num = max(1, int(state.get("ring_index") or 1))
     guidance_angles = state.get("elevation_angles") or []
     pending_uploads: List[tuple[str, asyncio.Event, List[Dict]]] = []
@@ -11479,8 +11889,23 @@ async def _run_manual_arm_ring_loop(
         state["_ring_start_deg"] = cur_ring_start_deg
         state["_scan_sign"] = sign
 
+        if ring_num == 1 and start_step == 0 and (capture_profile != "standard_rear_1x" or fb_count > 1):
+            await hub.broadcast(
+                session_id,
+                _build_set_capture_profile_msg(
+                    capture_profile,
+                    lock_ae_wb=False,
+                    focus_bracket_count=fb_count,
+                    focus_bracket_positions=fb_positions,
+                ),
+                roles={"single", "studio"},
+            )
+
         if ring_num == 1 and start_step == 0 and auto_focus_platter:
-            await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+            locked_focus = await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+            if locked_focus is not None and fb_count > 1 and not explicit_fb_positions:
+                fb_positions = _compute_focus_bracket_positions(fb_count, center=locked_focus)
+                state["focus_bracket_positions"] = list(fb_positions)
             if state["stop_requested"] or hub.rig._stop_requested:
                 state["stop_requested"] = True
                 state["status"] = "stopped"
@@ -11507,6 +11932,14 @@ async def _run_manual_arm_ring_loop(
                 f"Ring {ring_num}   {int(state.get('ring_completed_shots') or 0)}/{shots_per_ring}",
                 f"TT:{int(round(target_angle)) % 360}d   Manual",
             )
+            manual_shot_kwargs: Dict[str, Any] = {}
+            if capture_profile != "standard_rear_1x":
+                manual_shot_kwargs["capture_profile"] = capture_profile
+            if zoom_hint is not None:
+                manual_shot_kwargs["zoom_factor"] = zoom_hint
+            if fb_count > 1:
+                manual_shot_kwargs["focus_bracket_count"] = fb_count
+                manual_shot_kwargs["focus_bracket_positions"] = fb_positions
             await _trigger_and_capture_shot(
                 session_id=session_id,
                 state=state,
@@ -11517,6 +11950,7 @@ async def _run_manual_arm_ring_loop(
                 dry_run=dry_run,
                 reconnect_grace_s=float(state.get("reconnect_grace_s") or 30.0),
                 pending_uploads=pending_uploads,
+                **manual_shot_kwargs,
             )
 
             if state["stop_requested"] or hub.rig._stop_requested:
@@ -11894,6 +12328,8 @@ async def _run_auto_scan_loop(
     auto_torch: bool = False,
     auto_torch_below_deg: float = 50.0,
     auto_focus_platter: bool = True,
+    focus_bracket_count: Optional[int] = None,
+    focus_bracket_positions: Optional[List[float]] = None,
     start_ring_idx: int = 0,
     start_shot_idx: int = 0,
     scan_start_deg: Optional[float] = None,
@@ -11903,6 +12339,28 @@ async def _run_auto_scan_loop(
     state.setdefault("manual_arm", False)
     state.setdefault("auto_reconstruct", auto_reconstruct)
     state.setdefault("capture_profile", capture_profile)
+    eff_fb_count = _normalize_focus_bracket_count(
+        focus_bracket_count if focus_bracket_count is not None else state.get("focus_bracket_count"),
+        default=1,
+        strict=False,
+    )
+    has_explicit_fb_positions = bool(
+        focus_bracket_positions is not None or state.get("_explicit_focus_bracket_positions")
+    )
+    eff_fb_positions = _normalize_focus_bracket_positions(
+        focus_bracket_positions
+        if focus_bracket_positions is not None
+        else (state.get("focus_bracket_positions") if state.get("focus_bracket_positions") else None),
+        eff_fb_count,
+        strict=False,
+    )
+    zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    state["focus_bracket_count"] = eff_fb_count
+    state["focus_bracket_positions"] = list(eff_fb_positions)
+    state.setdefault("focus_stacked_photos", 0)
+    state.setdefault("single_frame_fallback_photos", 0)
+    if zoom_hint is not None:
+        state["zoom_factor"] = zoom_hint
     state.setdefault("ring_index", 1)
     state.setdefault("total_rings", len(elevation_angles))
     state.setdefault("ring_completed_shots", 0)
@@ -11953,14 +12411,15 @@ async def _run_auto_scan_loop(
                 raise RigNotHomedError("Elevation stepper failed to confirm home position. Check 15° limit switch wiring.")
             await push()
 
-        if is_photometric or capture_profile != "standard_rear_1x":
+        if is_photometric or capture_profile != "standard_rear_1x" or eff_fb_count > 1:
             await hub.broadcast(
                 session_id,
-                {
-                    "type": "set_capture_profile",
-                    "profile": capture_profile,
-                    "lock_ae_wb": bool(is_photometric),
-                },
+                _build_set_capture_profile_msg(
+                    capture_profile,
+                    lock_ae_wb=bool(is_photometric),
+                    focus_bracket_count=eff_fb_count,
+                    focus_bracket_positions=eff_fb_positions,
+                ),
                 roles={"single", "studio"},
             )
 
@@ -12033,7 +12492,10 @@ async def _run_auto_scan_loop(
                     await asyncio.sleep(min(0.25, max(0.10, settle_ms / 1000.0)))
 
             if ring_idx == 0 and ring_first_step == 0 and auto_focus_platter:
-                await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+                locked_focus = await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
+                if locked_focus is not None and eff_fb_count > 1 and not has_explicit_fb_positions:
+                    eff_fb_positions = _compute_focus_bracket_positions(eff_fb_count, center=locked_focus)
+                    state["focus_bracket_positions"] = list(eff_fb_positions)
                 if state["stop_requested"] or hub.rig._stop_requested:
                     state["stop_requested"] = True
                     break
@@ -12121,6 +12583,11 @@ async def _run_auto_scan_loop(
                     if capture_profile != "standard_rear_1x":
                         w3_shot_kwargs["capture_profile"] = capture_profile
                         w3_shot_kwargs["depth_source"] = profile_depth_source
+                    if zoom_hint is not None:
+                        w3_shot_kwargs["zoom_factor"] = zoom_hint
+                    if eff_fb_count > 1:
+                        w3_shot_kwargs["focus_bracket_count"] = eff_fb_count
+                        w3_shot_kwargs["focus_bracket_positions"] = eff_fb_positions
                     await _trigger_and_capture_shot(
                         session_id=session_id,
                         state=state,

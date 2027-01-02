@@ -70,13 +70,33 @@ _PRESET_LIST: List[ReconPreset] = [
         default=False,
         est_seconds_hint="~45–90 s / pass",
     ),
+    ReconPreset(
+        id="macro_close_2x",
+        label="Macro Close 2x (Focus-Stacked)",
+        description=(
+            "Close-framed 2x telephoto 3-ring capture with 3-plane focus stacking for "
+            "high surface pixel density (~0.06–0.07 mm/px GSD) on small precision parts."
+        ),
+        detail="raw",
+        rings=[18.0, 38.0, 58.0],
+        shots_per_ring=24,
+        max_image_dim=4032,
+        max_polys=500_000,
+        cad_fast=False,
+        dual_pass=False,
+        default=False,
+        est_seconds_hint="~75–150 s",
+        capture_profile="close_2x_telephoto",
+        focus_bracket_count=3,
+        zoom_factor=2.0,
+    ),
 ]
 
 RECON_PRESETS: Dict[str, ReconPreset] = {p.id: p for p in _PRESET_LIST}
 
 
 def list_recon_presets() -> List[Dict[str, Any]]:
-    """Return all 4 curated presets as JSON-serializable dicts."""
+    """Return all curated presets as JSON-serializable dicts."""
     return [p.to_dict() for p in _PRESET_LIST]
 
 
