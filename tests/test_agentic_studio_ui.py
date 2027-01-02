@@ -31,6 +31,7 @@ STAGE_VIEW_JS = JS_DIR / "stage_view.js"
 SETUP_PANEL_JS = JS_DIR / "setup_panel.js"
 PRINTER_CONNECT_JS = JS_DIR / "printer_connect.js"
 CHECKPOINTS_JS = JS_DIR / "checkpoints.js"
+PRESCAN_SETUP_JS = JS_DIR / "prescan_setup.js"
 VIEWPORT3D_JS = JS_DIR / "viewport3d.js"
 
 
@@ -57,6 +58,7 @@ def test_new_frontend_modules_spdx_and_zero_innerhtml() -> None:
         SETUP_PANEL_JS,
         PRINTER_CONNECT_JS,
         CHECKPOINTS_JS,
+        PRESCAN_SETUP_JS,
     ):
         src = mod.read_text(encoding="utf-8")
         assert src.startswith("// SPDX-License-Identifier: AGPL-3.0-or-later"), mod.name

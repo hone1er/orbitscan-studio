@@ -122,10 +122,10 @@ function createStrictFakeDom() {
 }
 
 describe("normalizeStudioDefaults", () => {
-  it("returns exact 17-key canonical defaults when raw is empty or null", () => {
+  it("returns exact 18-key canonical defaults when raw is empty or null", () => {
     const norm = normalizeStudioDefaults(null);
     assert.deepEqual(Object.keys(norm).sort(), Object.keys(DEFAULT_STUDIO_PREFS).sort());
-    assert.equal(Object.keys(norm).length, 17);
+    assert.equal(Object.keys(norm).length, 18);
     assert.deepEqual(norm.default_checkpoints, {
       scan_approval: false,
       mesh_approval: false,
@@ -144,6 +144,7 @@ describe("normalizeStudioDefaults", () => {
     assert.equal(norm.default_autopilot_enabled, false);
     assert.equal(norm.default_autopilot_auto_cad, true);
     assert.equal(norm.default_autopilot_nbv_infill, false);
+    assert.equal(norm.default_ai_prescan_setup, false);
     assert.equal(norm.skip_preflight_when_defaults_ready, false);
     assert.deepEqual(STUDIO_MATERIALS, ["PETG", "PETG-CF", "ASA", "PLA", "TPU"]);
   });

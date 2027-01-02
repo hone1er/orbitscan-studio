@@ -172,6 +172,7 @@ from backend.extensions import (
 from backend.focus_stack import focus_stack_files
 from backend.flip_advisory import assess_flip_recommendation_from_stl
 from backend import active_vision_routes
+from backend import prescan_setup_routes
 from backend import rig_vibration
 from backend import geometry_routes
 from backend.guides import router as guides_router
@@ -870,6 +871,10 @@ class HubState:
         self.upload_waiters: Dict[tuple[str, str], tuple[asyncio.Event, List[Dict]]] = {}
         # (session_id, pair_id) -> active-vision cad_inspect upload intercept waiter (bypasses session["frames"])
         self.active_vision_inspect_waiters: Dict[tuple[str, str], Dict[str, Any]] = {}
+        # (session_id, pair_id) -> AI pre-scan setup probe upload intercept waiter (bypasses session["frames"])
+        self.prescan_probe_waiters: Dict[tuple[str, str], Dict[str, Any]] = {}
+        # session_id -> running AI pre-scan setup orchestrator task
+        self.prescan_setup_tasks: Dict[str, asyncio.Task] = {}
         # (session_id, pair_id) -> event set immediately when iPhone finishes shutter exposure
         self.shutter_waiters: Dict[tuple[str, str], asyncio.Event] = {}
         # session_id -> event set when iPhone completes a remote/auto focus sweep (`focus_complete`)
@@ -2705,6 +2710,18 @@ active_vision_routes.bind(
     load_global_rig_calibration=lambda: _load_global_rig_calibration(),
 )
 app.include_router(active_vision_routes.router)
+prescan_setup_routes.configure_context(
+    get_hub=lambda: hub,
+    get_scans_dir=lambda: SCANS_DIR,
+    session_dir=_session_dir,
+    load_session=_load_session,
+    save_session=_save_session,
+    now_ms=_now_ms,
+    start_auto_scan=lambda sid, pl: start_auto_scan(sid, pl),
+    load_global_rig_calibration=lambda: _load_global_rig_calibration(),
+    valid_capture_profiles=_CAPTURE_PROFILES,
+)
+app.include_router(prescan_setup_routes.router)
 
 
 @app.get("/api/health")
@@ -4455,6 +4472,12 @@ def _normalize_auto_pipeline(raw: Optional[Dict]) -> Dict:
         "skip_auto_pipelines": skip_auto_pipelines,
         "pipeline_overrides": pipeline_overrides,
         "dry_run": raw.get("dry_run") is True,
+        "ai_prescan_setup": raw.get("ai_prescan_setup") is True,
+        "prescan_optics_plan": (
+            prescan_setup_routes._normalize_plan_dict(raw.get("prescan_optics_plan"), strict=False)
+            if isinstance(raw.get("prescan_optics_plan"), dict)
+            else None
+        ),
         "ai_nbv_infill": raw.get("ai_nbv_infill") is True,
         "nbv_max_views": _clamp_int(raw.get("nbv_max_views"), 6, 1, 24),
         "nbv_min_views_threshold": _clamp_int(raw.get("nbv_min_views_threshold"), 2, 1, 20),
@@ -4665,6 +4688,7 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
     )
     seeded_ap: Dict[str, Any] = {
         "enabled": prefs["default_autopilot_enabled"],
+        "ai_prescan_setup": prefs["default_ai_prescan_setup"],
         "ai_nbv_infill": prefs["default_autopilot_nbv_infill"],
         "material": prefs["default_material"],
         "multi_material": {"support": prefs["default_support_material"]},
@@ -4701,6 +4725,8 @@ def _blank_session(session_id: str, payload: Dict) -> Dict:
         if isinstance(raw_goal, str) and raw_goal.strip() in CAD_CONTEXT_REBUILD_GOALS:
             seeded_ap["cad_context"]["rebuild_goal"] = raw_goal.strip()
 
+    if "ai_prescan_setup" in raw_ap and not isinstance(raw_ap["ai_prescan_setup"], bool):
+        raise HTTPException(status_code=400, detail="ai_prescan_setup must be a boolean")
     if "skip_auto_pipelines" in raw_ap and not isinstance(raw_ap["skip_auto_pipelines"], bool):
         raise HTTPException(status_code=400, detail="skip_auto_pipelines must be a boolean")
     if "pipeline_overrides" in raw_ap:
@@ -5120,6 +5146,8 @@ async def update_session_settings(session_id: str, payload: Dict) -> Dict:
                 ap_update["checkpoints"] = {**existing_chk, **validated_chk}
             elif "checkpoints" in ap_update and ap_update["checkpoints"] is None:
                 raise HTTPException(status_code=400, detail="checkpoints must be an object mapping gate ids to booleans")
+            if "ai_prescan_setup" in ap_update and not isinstance(ap_update["ai_prescan_setup"], bool):
+                raise HTTPException(status_code=400, detail="ai_prescan_setup must be a boolean")
             if "skip_auto_pipelines" in ap_update and not isinstance(ap_update["skip_auto_pipelines"], bool):
                 raise HTTPException(status_code=400, detail="skip_auto_pipelines must be a boolean")
             has_po_update = "pipeline_overrides" in ap_update
@@ -5424,6 +5452,18 @@ async def _ingest_frame(
     safe_pair_id = _sanitize_token(pair_id)
     if safe_pair_id and (session_id, safe_pair_id) in hub.active_vision_inspect_waiters:
         intercepted = await active_vision_routes.handle_cad_inspect_upload(
+            session_id=session_id,
+            pair_id=safe_pair_id,
+            file=file,
+            depth_file=depth_file,
+            depth_meta=depth_meta,
+            device_name=device_name,
+            capture_skew_ms=capture_skew_ms,
+        )
+        if intercepted is not None:
+            return intercepted
+    if safe_pair_id and (session_id, safe_pair_id) in hub.prescan_probe_waiters:
+        intercepted = await prescan_setup_routes.handle_prescan_probe_upload(
             session_id=session_id,
             pair_id=safe_pair_id,
             file=file,
@@ -6010,6 +6050,7 @@ _WORKFLOW_PREFS_BOOL_KEYS: tuple[str, ...] = (
     "default_autopilot_enabled",
     "default_autopilot_auto_cad",
     "default_autopilot_nbv_infill",
+    "default_ai_prescan_setup",
     "skip_preflight_when_defaults_ready",
 )
 DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
@@ -6029,6 +6070,7 @@ DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_autopilot_enabled": False,
     "default_autopilot_auto_cad": True,
     "default_autopilot_nbv_infill": False,
+    "default_ai_prescan_setup": False,
     "skip_preflight_when_defaults_ready": False,
 }
 
@@ -10394,6 +10436,7 @@ def _build_set_capture_profile_msg(
     lock_ae_wb: bool = False,
     focus_bracket_count: int = 1,
     focus_bracket_positions: Optional[List[float]] = None,
+    zoom_factor_override: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Construct `set_capture_profile` WS payload (preserving exact legacy schema for existing profiles)."""
     msg: Dict[str, Any] = {
@@ -10401,9 +10444,16 @@ def _build_set_capture_profile_msg(
         "profile": str(capture_profile),
         "lock_ae_wb": bool(lock_ae_wb),
     }
-    zoom_hint = _capture_profile_zoom_hint(capture_profile)
-    if zoom_hint is not None:
-        msg["zoom_factor"] = zoom_hint
+    if (
+        zoom_factor_override is not None
+        and not isinstance(zoom_factor_override, bool)
+        and math.isfinite(float(zoom_factor_override))
+    ):
+        msg["zoom_factor"] = round(float(zoom_factor_override), 2)
+    else:
+        zoom_hint = _capture_profile_zoom_hint(capture_profile)
+        if zoom_hint is not None:
+            msg["zoom_factor"] = zoom_hint
     fb_count = _normalize_focus_bracket_count(focus_bracket_count, default=1, strict=False)
     if fb_count > 1:
         msg["focus_bracket_count"] = fb_count
@@ -10682,6 +10732,20 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
 
     manual_arm = _parse_strict_bool(payload, "manual_arm", False)
     auto_reconstruct = _parse_strict_bool(payload, "auto_reconstruct", True)
+    skip_prescan_setup = _parse_strict_bool(payload, "skip_prescan_setup", False)
+    dry_run = bool(payload.get("dry_run", False))
+    norm_ap = _normalize_auto_pipeline(session_data_for_pass.get("auto_pipeline"))
+    if "ai_prescan_setup" in payload and payload.get("ai_prescan_setup") is not None:
+        ai_prescan_setup = _parse_strict_bool(payload, "ai_prescan_setup", False)
+    else:
+        ai_prescan_setup = bool(norm_ap.get("ai_prescan_setup", False))
+    if ai_prescan_setup and not dry_run and not skip_prescan_setup:
+        return await prescan_setup_routes.start_prescan_setup_then_scan(session_id, dict(payload))
+    prescan_optics_plan = (
+        dict(norm_ap["prescan_optics_plan"])
+        if isinstance(norm_ap.get("prescan_optics_plan"), dict)
+        else None
+    )
 
     angles_raw = payload.get("elevation_angles")
     if manual_arm:
@@ -10744,6 +10808,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     raw_capture_profile = payload.get("capture_profile")
     if raw_capture_profile is None and bool(payload.get("photometric_4led", False)):
         capture_profile = "photometric_4led"
+    elif (
+        raw_capture_profile is None
+        and isinstance(prescan_optics_plan, dict)
+        and isinstance(prescan_optics_plan.get("capture_profile"), str)
+        and prescan_optics_plan["capture_profile"] in _CAPTURE_PROFILES
+    ):
+        capture_profile = str(prescan_optics_plan["capture_profile"]).strip().lower()
     elif raw_capture_profile is None and preset_obj is not None and preset_obj.capture_profile:
         capture_profile = str(preset_obj.capture_profile).strip().lower()
     else:
@@ -10755,21 +10826,34 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         )
 
     default_fb_count = int(preset_obj.focus_bracket_count) if preset_obj is not None else 1
+    raw_fb_count = payload.get("focus_bracket_count")
+    raw_fb_positions = payload.get("focus_bracket_positions")
+    if raw_fb_count is None and isinstance(prescan_optics_plan, dict) and int(prescan_optics_plan.get("focus_bracket_count") or 1) > 1:
+        raw_fb_count = int(prescan_optics_plan["focus_bracket_count"])
+        if raw_fb_positions is None and isinstance(prescan_optics_plan.get("focus_bracket_positions"), list) and prescan_optics_plan["focus_bracket_positions"]:
+            raw_fb_positions = list(prescan_optics_plan["focus_bracket_positions"])
     focus_bracket_count = _normalize_focus_bracket_count(
-        payload.get("focus_bracket_count"),
+        raw_fb_count,
         default=default_fb_count,
         strict=True,
     )
-    has_explicit_fb_positions = payload.get("focus_bracket_positions") is not None
+    has_explicit_fb_positions = raw_fb_positions is not None
     focus_bracket_positions = _normalize_focus_bracket_positions(
-        payload.get("focus_bracket_positions"),
+        raw_fb_positions,
         focus_bracket_count,
         strict=True,
     )
     zoom_hint = _capture_profile_zoom_hint(capture_profile)
-    zoom_factor = zoom_hint if zoom_hint is not None else (
-        round(float(preset_obj.zoom_factor), 2) if (preset_obj is not None and float(preset_obj.zoom_factor) > 0.0) else 1.0
-    )
+    if (
+        isinstance(prescan_optics_plan, dict)
+        and isinstance(prescan_optics_plan.get("zoom_factor"), (int, float))
+        and not isinstance(prescan_optics_plan.get("zoom_factor"), bool)
+    ):
+        zoom_factor = round(float(prescan_optics_plan["zoom_factor"]), 2)
+    else:
+        zoom_factor = zoom_hint if zoom_hint is not None else (
+            round(float(preset_obj.zoom_factor), 2) if (preset_obj is not None and float(preset_obj.zoom_factor) > 0.0) else 1.0
+        )
 
     prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
         payload.get("prescan_scale_reference"),
@@ -10819,7 +10903,6 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 ),
             )
 
-    dry_run = bool(payload.get("dry_run", False))
     recon_detail = str(payload.get("detail") or "full")
     recon_max_polys = _normalize_poly_budget(
         payload.get("max_polys")
@@ -10829,7 +10912,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     recon_cpu_mode = _normalize_recon_cpu_mode(payload.get("cpu_mode"))
     raw_auto_torch = payload.get("auto_torch")
     default_auto_torch = bool(not dry_run and capture_profile == "standard_rear_1x")
-    if raw_auto_torch is None:
+    if raw_auto_torch is None and isinstance(prescan_optics_plan, dict) and isinstance(prescan_optics_plan.get("auto_torch"), bool):
+        auto_torch = bool(
+            prescan_optics_plan["auto_torch"]
+            and not dry_run
+            and capture_profile != "photometric_4led"
+        )
+    elif raw_auto_torch is None:
         auto_torch = default_auto_torch
     else:
         auto_torch = bool(
@@ -10841,6 +10930,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         _parse_bounded_num("auto_torch_below_deg", 50.0, 0.0, 90.0, as_int=False, reject_below=0.0)
     )
     auto_focus_platter = _parse_strict_bool(payload, "auto_focus_platter", True)
+    if (
+        isinstance(prescan_optics_plan, dict)
+        and prescan_optics_plan.get("focus_mode") == "manual"
+        and isinstance(prescan_optics_plan.get("focus_position"), (int, float))
+        and not isinstance(prescan_optics_plan.get("focus_position"), bool)
+    ):
+        auto_focus_platter = False
 
     # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
     hub.rig._stop_requested = False
@@ -10862,6 +10958,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "single_frame_fallback_photos": 0,
             "prescan_scale_reference": dict(prescan_scale_ref) if prescan_scale_ref is not None else None,
             "calibration_scale_mm_per_unit": calibration_scale_mm_per_unit,
+            "prescan_optics_plan": dict(prescan_optics_plan) if prescan_optics_plan is not None else None,
             "surface_mode": surface_mode,
             "auto_focus_platter": auto_focus_platter,
             "led_mask": int(hub.rig.led_mask),
@@ -10931,6 +11028,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         "single_frame_fallback_photos": 0,
         "prescan_scale_reference": dict(prescan_scale_ref) if prescan_scale_ref is not None else None,
         "calibration_scale_mm_per_unit": calibration_scale_mm_per_unit,
+        "prescan_optics_plan": dict(prescan_optics_plan) if prescan_optics_plan is not None else None,
         "surface_mode": surface_mode,
         "auto_torch": bool(auto_torch and effective_capture_mode != "continuous_sweep"),
         "auto_torch_below_deg": auto_torch_below_deg,
@@ -11095,6 +11193,10 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     else:
         state["message"] = f"360° Manual-Arm Scan Complete ({rings} {ring_word} · {photos} photos saved)."
 
+    if isinstance(state.get("prescan_optics_plan"), dict):
+        await _reset_prescan_optics_after_scan(session_id)
+        state["torch_enabled"] = False
+
     await hub.broadcast(
         session_id,
         {
@@ -11127,6 +11229,7 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
 
 @app.post("/api/sessions/{session_id}/auto-scan/stop")
 async def stop_auto_scan(session_id: str) -> Dict:
+    await prescan_setup_routes.cancel_prescan_setup_if_active(session_id)
     state = hub.auto_scans.get(session_id)
     if state:
         state["stop_requested"] = True
@@ -11890,6 +11993,60 @@ async def _focus_phone_on_platter(
     return locked_pos
 
 
+async def _apply_prescan_optics_plan_to_phone(
+    session_id: str,
+    plan: Dict[str, Any],
+    *,
+    is_photometric: bool = False,
+) -> Dict[str, Any]:
+    """Apply locked continuous `prescan_optics_plan` to connected phone without snapping zoom."""
+    applied: Dict[str, Any] = {"zoom_factor": None, "torch_on": False, "manual_focus": False}
+    raw_zoom = plan.get("zoom_factor")
+    if isinstance(raw_zoom, (int, float)) and not isinstance(raw_zoom, bool) and math.isfinite(float(raw_zoom)):
+        exact_zoom = round(float(raw_zoom), 2)
+        await hub.broadcast(session_id, {"type": "set_zoom", "zoom": exact_zoom}, roles={"single"})
+        applied["zoom_factor"] = exact_zoom
+    focus_mode = str(plan.get("focus_mode") or "auto").strip().lower()
+    raw_fp = plan.get("focus_position")
+    if (
+        focus_mode == "manual"
+        and isinstance(raw_fp, (int, float))
+        and not isinstance(raw_fp, bool)
+        and math.isfinite(float(raw_fp))
+    ):
+        await hub.broadcast(
+            session_id,
+            {"type": "set_focus", "focus_position": round(float(raw_fp), 4)},
+            roles={"single"},
+        )
+        applied["manual_focus"] = True
+    raw_ev = plan.get("ev_bias")
+    if isinstance(raw_ev, (int, float)) and not isinstance(raw_ev, bool) and math.isfinite(float(raw_ev)):
+        await hub.broadcast(
+            session_id,
+            {"type": "set_exposure_bias", "ev_bias": round(float(raw_ev), 3)},
+            roles={"single"},
+        )
+    if plan.get("torch") is True and not is_photometric:
+        await hub.broadcast(session_id, {"type": "set_torch", "enabled": True}, roles={"single"})
+        applied["torch_on"] = True
+    return applied
+
+
+async def _reset_prescan_optics_after_scan(session_id: str) -> None:
+    """Best-effort reset phone optics after an Auto-Scan that used `prescan_optics_plan`."""
+    for msg in (
+        {"type": "set_torch", "enabled": False},
+        {"type": "set_zoom", "zoom": 1.0},
+        {"type": "set_focus", "focus_position": "auto"},
+        {"type": "set_exposure_bias", "ev_bias": 0.0},
+    ):
+        try:
+            await hub.broadcast(session_id, msg, roles={"single"})
+        except Exception as exc:
+            logger.warning("Failed to reset optics (%s) in Auto-Scan finally for %s: %s", msg["type"], session_id, exc)
+
+
 async def _run_manual_arm_ring_loop(
     session_id: str,
     *,
@@ -11903,9 +12060,27 @@ async def _run_manual_arm_ring_loop(
     settle_ms = int(state.get("settle_ms") if state.get("settle_ms") is not None else 200)
     upload_timeout_s = float(state.get("upload_timeout_s") or 12.0)
     dry_run = bool(state.get("dry_run", False))
-    auto_focus_platter = bool(state.get("auto_focus_platter", True))
+    prescan_plan = state.get("prescan_optics_plan") if isinstance(state.get("prescan_optics_plan"), dict) else None
+    prescan_manual_focus = bool(
+        prescan_plan is not None
+        and prescan_plan.get("focus_mode") == "manual"
+        and isinstance(prescan_plan.get("focus_position"), (int, float))
+        and not isinstance(prescan_plan.get("focus_position"), bool)
+    )
+    auto_focus_platter = bool(state.get("auto_focus_platter", True)) and not prescan_manual_focus
     capture_profile = str(state.get("capture_profile") or "standard_rear_1x")
     zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    plan_zoom: Optional[float] = (
+        round(float(prescan_plan["zoom_factor"]), 2)
+        if (
+            prescan_plan is not None
+            and isinstance(prescan_plan.get("zoom_factor"), (int, float))
+            and not isinstance(prescan_plan.get("zoom_factor"), bool)
+        )
+        else None
+    )
+    eff_zoom_factor = plan_zoom if plan_zoom is not None else zoom_hint
+    prescan_optics_applied = False
     fb_count = _normalize_focus_bracket_count(state.get("focus_bracket_count"), default=1, strict=False)
     explicit_fb_positions = bool(state.get("_explicit_focus_bracket_positions"))
     fb_positions = _normalize_focus_bracket_positions(
@@ -11955,9 +12130,18 @@ async def _run_manual_arm_ring_loop(
                     lock_ae_wb=False,
                     focus_bracket_count=fb_count,
                     focus_bracket_positions=fb_positions,
+                    zoom_factor_override=plan_zoom,
                 ),
                 roles={"single", "studio"},
             )
+
+        if not dry_run and prescan_plan is not None and start_step == 0:
+            applied = await _apply_prescan_optics_plan_to_phone(session_id, prescan_plan, is_photometric=False)
+            prescan_optics_applied = True
+            if applied.get("zoom_factor") is not None:
+                state["zoom_factor"] = applied["zoom_factor"]
+            if applied.get("torch_on"):
+                state["torch_enabled"] = True
 
         if ring_num == 1 and start_step == 0 and auto_focus_platter:
             locked_focus = await _focus_phone_on_platter(session_id, state, push, dry_run=dry_run)
@@ -11993,8 +12177,8 @@ async def _run_manual_arm_ring_loop(
             manual_shot_kwargs: Dict[str, Any] = {}
             if capture_profile != "standard_rear_1x":
                 manual_shot_kwargs["capture_profile"] = capture_profile
-            if zoom_hint is not None:
-                manual_shot_kwargs["zoom_factor"] = zoom_hint
+            if eff_zoom_factor is not None:
+                manual_shot_kwargs["zoom_factor"] = eff_zoom_factor
             if fb_count > 1:
                 manual_shot_kwargs["focus_bracket_count"] = fb_count
                 manual_shot_kwargs["focus_bracket_positions"] = fb_positions
@@ -12133,6 +12317,9 @@ async def _run_manual_arm_ring_loop(
         await push()
     finally:
         _cleanup_pending_waiters(session_id, pending_uploads)
+        if prescan_optics_applied and state.get("status") in ("stopped", "failed", "stop_failed", "completed"):
+            await _reset_prescan_optics_after_scan(session_id)
+            state["torch_enabled"] = False
 
 
 async def _run_continuous_sweep_loop(
@@ -12412,12 +12599,35 @@ async def _run_auto_scan_loop(
         eff_fb_count,
         strict=False,
     )
+    prescan_plan = state.get("prescan_optics_plan") if isinstance(state.get("prescan_optics_plan"), dict) else None
+    prescan_manual_focus = bool(
+        prescan_plan is not None
+        and prescan_plan.get("focus_mode") == "manual"
+        and isinstance(prescan_plan.get("focus_position"), (int, float))
+        and not isinstance(prescan_plan.get("focus_position"), bool)
+    )
+    if prescan_manual_focus:
+        auto_focus_platter = False
+    plan_zoom: Optional[float] = (
+        round(float(prescan_plan["zoom_factor"]), 2)
+        if (
+            prescan_plan is not None
+            and isinstance(prescan_plan.get("zoom_factor"), (int, float))
+            and not isinstance(prescan_plan.get("zoom_factor"), bool)
+        )
+        else None
+    )
     zoom_hint = _capture_profile_zoom_hint(capture_profile)
+    eff_zoom_factor = plan_zoom if plan_zoom is not None else zoom_hint
+    prescan_force_torch = bool(prescan_plan is not None and prescan_plan.get("torch") is True)
+    prescan_optics_applied = False
     state["focus_bracket_count"] = eff_fb_count
     state["focus_bracket_positions"] = list(eff_fb_positions)
     state.setdefault("focus_stacked_photos", 0)
     state.setdefault("single_frame_fallback_photos", 0)
-    if zoom_hint is not None:
+    if plan_zoom is not None:
+        state["zoom_factor"] = plan_zoom
+    elif zoom_hint is not None:
         state["zoom_factor"] = zoom_hint
     state.setdefault("ring_index", 1)
     state.setdefault("total_rings", len(elevation_angles))
@@ -12477,9 +12687,24 @@ async def _run_auto_scan_loop(
                     lock_ae_wb=bool(is_photometric),
                     focus_bracket_count=eff_fb_count,
                     focus_bracket_positions=eff_fb_positions,
+                    zoom_factor_override=plan_zoom,
                 ),
                 roles={"single", "studio"},
             )
+
+        if not dry_run and prescan_plan is not None:
+            applied = await _apply_prescan_optics_plan_to_phone(
+                session_id,
+                prescan_plan,
+                is_photometric=is_photometric,
+            )
+            prescan_optics_applied = True
+            if applied.get("zoom_factor") is not None:
+                state["zoom_factor"] = applied["zoom_factor"]
+            if applied.get("torch_on"):
+                torch_is_on = True
+                torch_touched = True
+                state["torch_enabled"] = True
 
         cur_scan_start_deg = float(scan_start_deg) if scan_start_deg is not None else float(hub.rig.turntable_deg)
         total_sweep_deg = float(len(elevation_angles)) * 360.0
@@ -12532,10 +12757,12 @@ async def _run_auto_scan_loop(
                 await asyncio.sleep(max(0.15, settle_ms / 1000.0))
 
             want_torch = bool(
-                auto_torch
-                and not dry_run
+                not dry_run
                 and not is_photometric
-                and float(arm_deg) < float(auto_torch_below_deg)
+                and (
+                    prescan_force_torch
+                    or (auto_torch and float(arm_deg) < float(auto_torch_below_deg))
+                )
             )
             if want_torch != torch_is_on:
                 await hub.broadcast(
@@ -12641,8 +12868,8 @@ async def _run_auto_scan_loop(
                     if capture_profile != "standard_rear_1x":
                         w3_shot_kwargs["capture_profile"] = capture_profile
                         w3_shot_kwargs["depth_source"] = profile_depth_source
-                    if zoom_hint is not None:
-                        w3_shot_kwargs["zoom_factor"] = zoom_hint
+                    if eff_zoom_factor is not None:
+                        w3_shot_kwargs["zoom_factor"] = eff_zoom_factor
                     if eff_fb_count > 1:
                         w3_shot_kwargs["focus_bracket_count"] = eff_fb_count
                         w3_shot_kwargs["focus_bracket_positions"] = eff_fb_positions
@@ -12773,7 +13000,10 @@ async def _run_auto_scan_loop(
             except Exception as led_exc:
                 logger.warning("Failed to drive LEDs OFF in photometric_4led finally for %s: %s", session_id, led_exc)
             state["led_mask"] = 0
-        if torch_touched or torch_is_on:
+        if prescan_optics_applied:
+            await _reset_prescan_optics_after_scan(session_id)
+            state["torch_enabled"] = False
+        elif torch_touched or torch_is_on:
             try:
                 await hub.broadcast(
                     session_id,

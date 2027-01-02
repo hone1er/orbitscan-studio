@@ -40,6 +40,7 @@ EXPECTED_DEFAULT_WORKFLOW_PREFS: Dict[str, Any] = {
     "default_autopilot_enabled": False,
     "default_autopilot_auto_cad": True,
     "default_autopilot_nbv_infill": False,
+    "default_ai_prescan_setup": False,
     "skip_preflight_when_defaults_ready": False,
 }
 
@@ -54,7 +55,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
     monkeypatch.delenv("ORBITSCAN_API_TOKEN", raising=False)
 
     assert set(server.DEFAULT_WORKFLOW_PREFS.keys()) == set(EXPECTED_DEFAULT_WORKFLOW_PREFS.keys())
-    assert len(server.DEFAULT_WORKFLOW_PREFS) == 17
+    assert len(server.DEFAULT_WORKFLOW_PREFS) == 18
 
     with TestClient(server.app) as client:
         r_get = client.get("/api/workflow/preferences")
@@ -83,6 +84,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             "default_autopilot_enabled": True,
             "default_autopilot_auto_cad": False,
             "default_autopilot_nbv_infill": True,
+            "default_ai_prescan_setup": True,
             "skip_preflight_when_defaults_ready": True,
         }
         r_post = client.post("/api/workflow/preferences", json=update_payload)
@@ -109,6 +111,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
         assert saved["default_autopilot_enabled"] is True
         assert saved["default_autopilot_auto_cad"] is False
         assert saved["default_autopilot_nbv_infill"] is True
+        assert saved["default_ai_prescan_setup"] is True
         assert saved["skip_preflight_when_defaults_ready"] is True
 
         # Reload via GET matches saved state
@@ -139,6 +142,7 @@ def test_workflow_preferences_defaults_roundtrip_clamping_and_strict_validation(
             {"default_autopilot_auto_cad": "false"},
             {"default_mat_preset": "bogus_mat"},
             {"default_autopilot_nbv_infill": None},
+            {"default_ai_prescan_setup": "yes"},
             {"skip_preflight_when_defaults_ready": 1},
             {"default_material": "NYLON"},
             {"default_material": 123},

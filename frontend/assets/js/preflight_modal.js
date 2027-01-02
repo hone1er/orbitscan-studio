@@ -58,6 +58,7 @@ export const DEFAULT_STUDIO_PREFS = Object.freeze({
   default_autopilot_enabled: false,
   default_autopilot_auto_cad: true,
   default_autopilot_nbv_infill: false,
+  default_ai_prescan_setup: false,
   skip_preflight_when_defaults_ready: false,
 });
 
@@ -146,7 +147,7 @@ function normalizeNextStep(raw) {
 }
 
 /**
- * Normalize a raw preferences payload into the canonical 17-key Studio Defaults object.
+ * Normalize a raw preferences payload into the canonical 18-key Studio Defaults object.
  */
 export function normalizeStudioDefaults(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -192,6 +193,7 @@ export function normalizeStudioDefaults(raw) {
         ? DEFAULT_STUDIO_PREFS.default_autopilot_auto_cad
         : Boolean(src.default_autopilot_auto_cad),
     default_autopilot_nbv_infill: Boolean(src.default_autopilot_nbv_infill),
+    default_ai_prescan_setup: Boolean(src.default_ai_prescan_setup),
     skip_preflight_when_defaults_ready: Boolean(src.skip_preflight_when_defaults_ready),
   };
 }
@@ -695,6 +697,9 @@ export function createPreflightModalController({
     const autopilotNbvInfill = useDefsDirectly
       ? defs.default_autopilot_nbv_infill
       : Boolean(live.autoPipeline?.ai_nbv_infill);
+    const aiPrescanSetup = useDefsDirectly
+      ? defs.default_ai_prescan_setup
+      : Boolean(live.autoPipeline?.ai_prescan_setup);
     const checkpoints = useDefsDirectly
       ? normalizeCheckpoints(defs.default_checkpoints)
       : normalizeCheckpoints(live.checkpoints ?? live.autoPipeline?.checkpoints);
@@ -732,6 +737,7 @@ export function createPreflightModalController({
       autopilotEnabled,
       autopilotAutoCad,
       autopilotNbvInfill,
+      aiPrescanSetup,
       checkpoints,
       skipAutoPipelines: pipelineOverrides.mode === "none",
       pipelineOverrides,
@@ -787,6 +793,7 @@ export function createPreflightModalController({
       default_autopilot_enabled: Boolean(draft.autopilotEnabled),
       default_autopilot_auto_cad: Boolean(draft.autopilotAutoCad),
       default_autopilot_nbv_infill: Boolean(draft.autopilotNbvInfill),
+      default_ai_prescan_setup: Boolean(draft.aiPrescanSetup),
       skip_preflight_when_defaults_ready: Boolean(draft.skipPreflight),
     };
   }
@@ -816,6 +823,7 @@ export function createPreflightModalController({
       autopilotEnabled: Boolean(draft.autopilotEnabled),
       autopilotAutoCad: Boolean(draft.autopilotAutoCad),
       autopilotNbvInfill: Boolean(draft.autopilotNbvInfill),
+      aiPrescanSetup: Boolean(draft.aiPrescanSetup),
       aiProvider: String(draft.aiProvider || "").trim(),
       model: String(draft.model || "").trim(),
       confirmPreflight: Boolean(confirmPreflight),
@@ -1344,9 +1352,23 @@ export function createPreflightModalController({
       apNbvLbl.appendChild(chkApNbv);
       apNbvLbl.appendChild(makeNode(d, "span", "", "AI Active Vision NBV mesh infill"));
 
+      const apPrescanLbl = makeNode(d, "label", "check-pill preflight-check-pill");
+      const chkApPrescan = makeNode(d, "input");
+      chkApPrescan.type = "checkbox";
+      chkApPrescan.id = "pfAiPrescanSetup";
+      chkApPrescan.checked = Boolean(draft.aiPrescanSetup);
+      chkApPrescan.addEventListener("change", () => {
+        draft.aiPrescanSetup = Boolean(chkApPrescan.checked);
+        syncDynamicSections();
+      });
+      refs.aiPrescanSetup = chkApPrescan;
+      apPrescanLbl.appendChild(chkApPrescan);
+      apPrescanLbl.appendChild(makeNode(d, "span", "", "AI Scan Setup (Auto-Zoom, Focus & Light)"));
+
       apChecks.appendChild(apEnLbl);
       apChecks.appendChild(apCadLbl);
       apChecks.appendChild(apNbvLbl);
+      apChecks.appendChild(apPrescanLbl);
       sec2.appendChild(apChecks);
 
       const apRigNote = makeNode(d, "div", "preflight-hint", "");

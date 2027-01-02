@@ -3791,6 +3791,9 @@
   <!-- Live Workflow Checkpoints Approval Banner / Gate Strip (visible across all 4 stages) -->
   <div id="workflowCheckpointBanner" class="ai-rig-banner checkpoint-banner" data-testid="workflow-checkpoint-banner" role="region" aria-label="Workflow Checkpoints" hidden></div>
 
+  <!-- Live AI Pre-Scan Setup Banner (probing, scale calibration pause, locked optics summary) -->
+  <div id="prescanSetupBanner" class="ai-rig-banner prescan-setup-banner" data-testid="prescan-setup-banner" role="region" aria-label="AI Pre-Scan Setup" hidden></div>
+
   <!-- =================================================================== -->
   <!-- UNIFIED STUDIO WORKSPACE SHELL + PERSISTENT 3D STAGE + AGENT CHAT   -->
   <!-- =================================================================== -->
@@ -4010,6 +4013,13 @@
             </div>
 
             <div id="s1PostRunPipelinesHost" class="s1-postrun-exec-row" data-testid="s1-post-run-pipelines-host"></div>
+
+            <div class="s1-ap-row" data-testid="s1-ai-prescan-row">
+              <label class="s1-inline-check" for="s1AiPrescanSetup" title="Automatically probes framing, continuous zoom, focus, and torch before starting 360° capture">
+                <input type="checkbox" id="s1AiPrescanSetup" data-testid="s1-ai-prescan-setup" />
+                <span>AI Scan Setup (Auto-Zoom, Focus &amp; Light)</span>
+              </label>
+            </div>
 
             <div class="s1-ap-row" data-testid="s1-shot-budget">
               <div>

@@ -1530,7 +1530,7 @@ export function createStudioShell({
       const defs = lastState.studioDefaults || {};
       frag.appendChild(mkSection(
         "Studio Defaults & First-Run Setup",
-        "All 17 Studio Defaults (printer, filament, support material, rebuild goal, surface, capture profile, scan preset, detail, engine, reviewer gate, workflow checkpoints, and autopilot) pre-fill every new project.",
+        "All 18 Studio Defaults (printer, filament, support material, rebuild goal, surface, capture profile, scan preset, detail, engine, reviewer gate, workflow checkpoints, AI scan setup, and autopilot) pre-fill every new project.",
         [
           mkActionRow(
             "Edit Full Studio Defaults",

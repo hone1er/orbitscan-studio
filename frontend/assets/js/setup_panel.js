@@ -161,7 +161,7 @@ export function isProjectEmpty(session) {
 }
 
 /** The one-line summary shown while the setup is collapsed. */
-export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, needsArm = false, checkpointsSummary = "", skipAutoPipelines = false, pipelineOverridesMode = "auto" } = {}) {
+export function summarizeSetup({ name = "", quality = "", dualPass = false, surface = "standard", filament = "", goal = "", notes = "", autopilot = false, aiPrescanSetup = false, needsArm = false, checkpointsSummary = "", skipAutoPipelines = false, pipelineOverridesMode = "auto" } = {}) {
   const effectiveMode = skipAutoPipelines ? "none" : (pipelineOverridesMode || "auto");
   const chips = [
     { key: "name", text: name },
@@ -171,6 +171,7 @@ export function summarizeSetup({ name = "", quality = "", dualPass = false, surf
     { key: "filament", text: filament },
     { key: "goal", text: GOAL_LABELS[goal] || "" },
     { key: "autopilot", text: autopilot ? "Autopilot on" : "" },
+    aiPrescanSetup && { key: "ai_prescan_setup", text: "AI Scan Setup" },
     checkpointsSummary && { key: "checkpoints", text: checkpointsSummary },
     effectiveMode === "none" && { key: "skip_auto_pipelines", text: "Auto-pipelines off", warn: true },
     effectiveMode === "custom" && { key: "pipeline_overrides", text: "Custom pipelines" },
@@ -391,6 +392,7 @@ export function createSetupPanel({
     setValue($("s1ScanQuality"), $($("s1ScanQuality")?.dataset.kind === "manual" ? "manualArmShotsSelect" : "autoScanRecipe")?.value || "high");
     pressGoal(callbacks.getGoal?.() || "exact_replica");
     if ($("s1DualPass")) $("s1DualPass").checked = Boolean(callbacks.isDualPass?.());
+    if ($("s1AiPrescanSetup")) $("s1AiPrescanSetup").checked = Boolean(saveTimer?.patch?.ai_prescan_setup ?? s?.auto_pipeline?.ai_prescan_setup);
     setValue($("s1AgentNotes"), callbacks.getProjectNotes?.() || "");
   }
 
@@ -449,7 +451,7 @@ export function createSetupPanel({
     const pendingSession = !draft && (creatingProject || !s?.id);
     create.hidden = !(draft || empty || creatingProject);
     create.disabled = creating || pendingSession;
-    for (const id of ["s1PartName", "s1ScaleSelect", "s1SurfaceSelect", "s1FilamentSelect", "s1SupportMaterial", "s1ScanQuality", "s1DualPass", "s1AgentNotes"]) {
+    for (const id of ["s1PartName", "s1ScaleSelect", "s1SurfaceSelect", "s1FilamentSelect", "s1SupportMaterial", "s1ScanQuality", "s1DualPass", "s1AiPrescanSetup", "s1AgentNotes"]) {
       const field = $(id);
       if (field) field.disabled = pendingSession;
     }
@@ -518,6 +520,7 @@ export function createSetupPanel({
       goal: pressedGoal(),
       notes: $("s1AgentNotes")?.value,
       autopilot: ap.enabled,
+      aiPrescanSetup: Boolean($("s1AiPrescanSetup")?.checked),
       checkpointsSummary: summarizeEnabledCheckpoints(chkValues),
       skipAutoPipelines: skipAuto,
       pipelineOverridesMode: pipeOv.mode,
@@ -608,6 +611,7 @@ export function createSetupPanel({
       $("s1SupportMaterial").value = normalizeSupportMaterial(defs.default_support_material);
       if ($("s1ScanQuality").dataset.kind !== "manual") $("s1ScanQuality").value = "high";
       $("s1DualPass").checked = false;
+      if ($("s1AiPrescanSetup")) $("s1AiPrescanSetup").checked = Boolean(defs.default_ai_prescan_setup);
       pressGoal(defs.default_cad_goal || "exact_replica");
       onDraftChange(true);
       sync();
@@ -656,6 +660,7 @@ export function createSetupPanel({
       scanRecipe: manual ? $("autoScanRecipe")?.value || "high" : $("s1ScanQuality").value || "high",
       manualShots: manual ? $("s1ScanQuality").value : null,
       dualPass,
+      aiPrescanSetup: Boolean($("s1AiPrescanSetup")?.checked),
       autopilot: ap,
       budget,
       fresh: Boolean(draft),
@@ -765,6 +770,10 @@ export function createSetupPanel({
         callbacks.setDualPass?.(e.target.checked);
         saveSoon();
       }
+      sync();
+    });
+    on("s1AiPrescanSetup", "change", (e) => {
+      if (!draft) saveNow({ ai_prescan_setup: Boolean(e.target.checked) });
       sync();
     });
     on("s1AgentNotes", "input", (e) => {

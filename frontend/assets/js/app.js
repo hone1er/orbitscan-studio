@@ -163,6 +163,7 @@ import {
   renderCheckpointApprovalBanner,
   resolveCheckpointSummary,
 } from "./checkpoints.js";
+import { renderPrescanSetupBanner } from "./prescan_setup.js";
 import { createPinManager } from "./pin_manager.js";
 import { createAgentChatPanel } from "./agent_chat_panel.js";
 import { createStudioShell } from "./studio_shell.js";
@@ -3040,6 +3041,7 @@ import {
       hydrateProjectBriefFromSession(s, { switchedSession });
       renderAutopilotUI(s);
       renderWorkflowCheckpointsUI(s);
+      renderPrescanSetupUI(s);
       syncSaveAsDefaultButton();
       if (s.active_vision_activity !== undefined) {
         applyActiveVisionActivity(s.active_vision_activity || null);
@@ -3071,6 +3073,95 @@ import {
     let checkpointBusyGate = null;
     let checkpointBlockedGates = [];
     let checkpointBlockedSessionId = null;
+    let prescanSetupBusy = false;
+
+    function renderPrescanSetupUI(sessionArg = currentSession) {
+      const bannerEl = document.getElementById("prescanSetupBanner");
+      if (!bannerEl) return;
+      const ps = sessionArg?.prescan_setup || null;
+      const opticsPlan = sessionArg?.auto_pipeline?.prescan_optics_plan || null;
+      renderPrescanSetupBanner(document, bannerEl, {
+        prescanSetup: ps,
+        opticsPlan,
+        busy: prescanSetupBusy,
+        onPartRemoved: () => { void sendPrescanCalibrationAck("part_removed"); },
+        onOverrideSkip: () => { void sendPrescanCalibrationAck("override_skip"); },
+        onPartReplaced: () => { void sendPrescanCalibrationAck("part_replaced"); },
+        onCancel: () => { void cancelPrescanSetupFlow(); },
+      });
+    }
+
+    async function sendPrescanCalibrationAck(action) {
+      if (!currentSession?.id || prescanSetupBusy) return;
+      prescanSetupBusy = true;
+      renderPrescanSetupUI(currentSession);
+      try {
+        const res = await projectFetch(
+          `/api/sessions/${encodeURIComponent(currentSession.id)}/prescan-setup/calibration-ack`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action }),
+          }
+        );
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Pre-scan calibration step failed", out.detail || res.statusText, "error");
+          return;
+        }
+        if (currentSession && out.prescan_setup) {
+          currentSession.prescan_setup = out.prescan_setup;
+        }
+        if (currentSession && out.applied_plan && currentSession.auto_pipeline) {
+          currentSession.auto_pipeline.prescan_optics_plan = out.applied_plan;
+        }
+        if (out.auto_scan) {
+          renderRigState(null, out.auto_scan);
+        }
+        if (action === "part_removed") {
+          showToast("Empty platter calibrated ✓", "Place the part back on the turntable and click Start Scan.", "ok");
+        } else if (action === "override_skip") {
+          showToast("Calibration skipped", out.scan_started ? "Starting 360° scan with locked AI optics…" : "AI optics plan locked.", "ok");
+        } else if (action === "part_replaced") {
+          showToast("Scan started ✓", "Capturing 360° scan with calibrated scale and locked AI optics.", "ok");
+        }
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) {
+          showToast("Pre-scan calibration error", String(err?.message || err), "error");
+        }
+      } finally {
+        prescanSetupBusy = false;
+        renderPrescanSetupUI(currentSession);
+      }
+    }
+
+    async function cancelPrescanSetupFlow() {
+      if (!currentSession?.id || prescanSetupBusy) return;
+      prescanSetupBusy = true;
+      renderPrescanSetupUI(currentSession);
+      try {
+        const res = await projectFetch(
+          `/api/sessions/${encodeURIComponent(currentSession.id)}/prescan-setup/cancel`,
+          { method: "POST" }
+        );
+        const out = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast("Could not cancel pre-scan setup", out.detail || res.statusText, "error");
+          return;
+        }
+        if (currentSession && out.prescan_setup) {
+          currentSession.prescan_setup = out.prescan_setup;
+        }
+        showToast("AI Pre-Scan Setup cancelled", "Camera optics reset to 1.0× default.", "ok");
+      } catch (err) {
+        if (!(err instanceof ProjectChanged)) {
+          showToast("Pre-scan cancel error", String(err?.message || err), "error");
+        }
+      } finally {
+        prescanSetupBusy = false;
+        renderPrescanSetupUI(currentSession);
+      }
+    }
 
     function renderWorkflowCheckpointsUI(sessionArg = currentSession) {
       const bannerEl = document.getElementById("workflowCheckpointBanner");
@@ -3773,6 +3864,9 @@ import {
         auto_pipeline: {
           ...existingAp,
           enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : Boolean(document.getElementById("chkAutopilotEnabled")?.checked),
+          ai_prescan_setup: patch.ai_prescan_setup !== undefined
+            ? Boolean(patch.ai_prescan_setup)
+            : Boolean(document.getElementById("s1AiPrescanSetup")?.checked ?? existingAp.ai_prescan_setup),
           ai_nbv_infill: patch.ai_nbv_infill !== undefined ? Boolean(patch.ai_nbv_infill) : Boolean(document.getElementById("chkAutopilotNbv")?.checked),
           nbv_max_views: Number(document.getElementById("autopilotNbvViews")?.value) || 6,
           clean_mesh: patch.clean_mesh !== undefined ? Boolean(patch.clean_mesh) : document.getElementById("chkAutopilotClean")?.checked !== false,
@@ -3868,6 +3962,7 @@ import {
         }
         renderAutopilotUI(updated);
         renderWorkflowCheckpointsUI(updated);
+        renderPrescanSetupUI(updated);
         syncStudioShellState();
         syncSaveAsDefaultButton();
         if (payload.auto_pipeline.enabled && !activeVisionStatus) {
@@ -5373,6 +5468,30 @@ import {
             fetchActiveVisionStatus(avSid);
             renderAutopilotUI(currentSession);
           }
+        } else if (msg.type === "prescan_setup_updated" && msg.prescan_setup) {
+          const psSid = msg.session_id || sid;
+          if (currentSession?.id === psSid) {
+            currentSession.prescan_setup = msg.prescan_setup;
+            if (msg.prescan_setup.applied_plan && currentSession.auto_pipeline) {
+              currentSession.auto_pipeline.prescan_optics_plan = msg.prescan_setup.applied_plan;
+            }
+            renderPrescanSetupUI(currentSession);
+            if (msg.prescan_setup.status === "awaiting_part_removal") {
+              showToast(
+                "Scale calibration needed",
+                String(msg.prescan_setup.calibration_request?.reason || "Remove the part briefly or click Override to continue."),
+                "warn",
+                9000
+              );
+            } else if (msg.prescan_setup.status === "awaiting_part_replace") {
+              showToast(
+                "Scale calibrated ✓",
+                "Place the part back on the platter and click Start Scan.",
+                "ok",
+                7000
+              );
+            }
+          }
         } else if (msg.type === "part_flip_requested" && msg.flip_request) {
           const flipSid = msg.session_id || sid;
           if (currentSession?.id === flipSid) {
@@ -5487,6 +5606,7 @@ import {
       if (typeof setProjectNotes === "function") setProjectNotes("");
       document.getElementById("cadConfirmScale1to1").checked = false;
       renderAiFlipRequestBanner(null);
+      renderPrescanSetupUI(null);
       if (!preserveCadContext && typeof resetCadContextForm === "function") {
         resetCadContextForm({ includeGoal: true, collapseDrawer: true, markDirty: false });
       }
@@ -6437,7 +6557,22 @@ import {
           showToast("Auto-Scan could not start", err.detail || res.statusText, "error");
           return;
         }
-        renderRigState(null, await res.json());
+        const startOut = await res.json();
+        if (startOut && startOut.status === "prescan_setup") {
+          if (currentSession && startOut.prescan_setup) {
+            currentSession.prescan_setup = startOut.prescan_setup;
+          }
+          renderPrescanSetupUI(currentSession);
+          if (!fromPhysicalButton) {
+            showToast(
+              "AI Pre-Scan Setup Started",
+              String(startOut.message || "Probing part framing, zoom, focus, and light before scanning…"),
+              "ok",
+            );
+          }
+          return;
+        }
+        renderRigState(null, startOut);
         if (typeof announceRunBrief === "function") announceRunBrief("360° scan");
         if (!fromPhysicalButton) {
           showToast(
@@ -17997,6 +18132,7 @@ import {
           enabled: Boolean(brief.autopilotEnabled),
           auto_cad: Boolean(brief.autopilotAutoCad),
           ai_nbv_infill: Boolean(brief.autopilotNbvInfill),
+          ai_prescan_setup: Boolean(brief.aiPrescanSetup),
           material: brief.material,
           multi_material: { support: brief.supportMaterial },
           checkpoints: normalizeCheckpoints(brief.checkpoints),
@@ -18447,6 +18583,7 @@ import {
               surface_mode: v.surfaceMode,
               notes: v.notes,
               enabled: v.autopilot.enabled,
+              ai_prescan_setup: Boolean(v.aiPrescanSetup),
               ai_nbv_infill: v.autopilot.infill,
               clean_mesh: v.autopilot.clean,
               auto_cad: v.autopilot.cad,
@@ -18470,6 +18607,7 @@ import {
             notes: v.notes,
             auto_pipeline: {
               enabled: v.autopilot.enabled,
+              ai_prescan_setup: Boolean(v.aiPrescanSetup),
               ai_nbv_infill: v.autopilot.infill,
               clean_mesh: v.autopilot.clean,
               auto_cad: v.autopilot.cad,
