@@ -4305,7 +4305,7 @@ import {
       dlStl.textContent = (isCalibrated || isImportedMesh) ? "Download STL (mm)" : "Download STL (Unscaled)";
       const dlObj = document.getElementById("dlObj");
       if (dlObj) {
-        if (m.outputs?.obj || !isImportedMesh) {
+        if (m.outputs?.obj) {
           dlObj.href = `/api/sessions/${encodeURIComponent(sid)}/artifacts/calibrated_part_mm.obj`;
           dlObj.style.display = "inline-flex";
         } else {

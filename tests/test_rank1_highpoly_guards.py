@@ -270,3 +270,16 @@ def test_poly_budget_ui_copy_is_truthful_and_has_no_innerhtml() -> None:
     assert "platter" in budget_js.lower()
     assert "16 GB RackMac safe image caps" in budget_js
     assert "innerHTML" not in budget_js
+
+
+def test_dl_obj_button_is_strictly_gated_on_exported_obj() -> None:
+    """#dlObj must only be shown when metrology actually exported an OBJ file."""
+    repo_root = Path(__file__).resolve().parents[1]
+    app_js = (repo_root / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
+
+    start = app_js.index('const dlObj = document.getElementById("dlObj");')
+    end = app_js.index('const dlUsdz = document.getElementById("dlUsdz");', start)
+    dl_obj_block = app_js[start:end]
+
+    assert "if (m.outputs?.obj)" in dl_obj_block
+    assert "!isImportedMesh" not in dl_obj_block

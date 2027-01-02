@@ -830,3 +830,33 @@ def test_swift_cli_boxed_raw_flags_and_validation(tmp_path: Path) -> None:
     assert proc_sym.returncode == 1
     sym_ev = json.loads(proc_sym.stdout.strip().splitlines()[0])
     assert "symlink" in sym_ev["message"].lower()
+
+
+def test_swift_obb_converts_world_center_to_local_frame() -> None:
+    """BoxedRawHelpers.swift must rotate world-space `parsed.center` into local frame before constructing OrientedBoundingBox."""
+    swift_src = (ROOT / "swift-engine" / "Sources" / "OrbitScanEngine" / "BoxedRawHelpers.swift").read_text(encoding="utf-8")
+    assert "let localCenter = parsed.rotation.inverse.act(parsed.center)" in swift_src
+    assert "BoundingBox(min: localCenter - half, max: localCenter + half)" in swift_src
+    assert "BoundingBox(min: parsed.center - half, max: parsed.center + half)" not in swift_src
+
+    # Verify mathematical equivalence against obb_corners_world() for non-zero center + non-identity rotation.
+    center_world = np.array([10.0, 3.0, -5.0], dtype=np.float64)
+    extent = np.array([4.0, 2.0, 1.0], dtype=np.float64)
+    half = 0.5 * extent
+    rot = _euler_xyz_matrix(22.0, -47.0, 61.0)
+    quat = boxed_raw.rotation_matrix_to_quat_xyzw(rot)
+    r_mat = boxed_raw.quat_xyzw_to_rotation_matrix(quat)
+
+    local_center = r_mat.T @ center_world
+    signs = np.array(
+        [[sx, sy, sz] for sz in (-1.0, 1.0) for sy in (-1.0, 1.0) for sx in (-1.0, 1.0)],
+        dtype=np.float64,
+    )
+    local_corners = local_center[None, :] + signs * half[None, :]
+    # RealityKit transforms OrientedBoundingBox corners by p_world = q.act(p_local).
+    rk_world_corners = local_corners @ r_mat.T
+    expected_corners = boxed_raw.obb_corners_world(center_world, extent, quat)
+
+    np.testing.assert_allclose(rk_world_corners.mean(axis=0), center_world, atol=1e-9)
+    for pt in expected_corners:
+        assert np.min(np.linalg.norm(rk_world_corners - pt[None, :], axis=1)) < 1e-9
