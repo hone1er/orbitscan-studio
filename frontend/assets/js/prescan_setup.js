@@ -9,6 +9,7 @@
 export const PRESCAN_STATUS_LABELS = Object.freeze({
   idle: "Idle",
   probing: "AI Pre-Scan Setup — Probing Optics",
+  awaiting_agent: "AI Pre-Scan Setup — Waiting for MCP Agent",
   awaiting_part_removal: "Scale Calibration Needed",
   calibrating: "Calibrating Empty Platter (1.0×)",
   awaiting_part_replace: "Scale Calibrated — Place Part Back",
@@ -147,6 +148,7 @@ export function renderPrescanSetupBanner(
 
   const toneByStatus = {
     probing: "tone-live",
+    awaiting_agent: "tone-plan",
     calibrating: "tone-live",
     awaiting_part_removal: "tone-warn",
     awaiting_part_replace: "tone-plan",
@@ -173,6 +175,15 @@ export function renderPrescanSetupBanner(
   );
   heading.setAttribute("data-testid", "prescan-banner-title");
   titleRow.appendChild(heading);
+
+  const aiProv = typeof ps.ai_provider === "string" ? ps.ai_provider.trim() : "";
+  const aiModel = typeof ps.ai_model === "string" ? ps.ai_model.trim() : "";
+  if (aiProv || aiModel) {
+    const badgeLabel = [aiProv, aiModel].filter(Boolean).join(" · ");
+    const badgeEl = makeEl(doc, "span", "ai-rig-chip", badgeLabel);
+    badgeEl.setAttribute("data-testid", "prescan-agent-badge");
+    titleRow.appendChild(badgeEl);
+  }
   leftCol.appendChild(titleRow);
 
   const msgText =
@@ -188,6 +199,13 @@ export function renderPrescanSetupBanner(
     const msgEl = makeEl(doc, "div", "prescan-banner-message", msgText);
     msgEl.setAttribute("data-testid", "prescan-banner-message");
     leftCol.appendChild(msgEl);
+  }
+
+  const agentSummary = typeof ps.agent_summary === "string" ? ps.agent_summary.trim() : "";
+  if (agentSummary && agentSummary !== msgText) {
+    const sumEl = makeEl(doc, "div", "prescan-banner-message muted", agentSummary);
+    sumEl.setAttribute("data-testid", "prescan-agent-summary");
+    leftCol.appendChild(sumEl);
   }
 
   // Render locked/recommended optics chip row whenever a plan is available
@@ -216,7 +234,7 @@ export function renderPrescanSetupBanner(
     return btn;
   };
 
-  if (status === "probing" || status === "calibrating") {
+  if (status === "probing" || status === "calibrating" || status === "awaiting_agent") {
     addBtn("Cancel", "ghost", "prescan-cancel-btn", onCancel);
   } else if (status === "awaiting_part_removal") {
     addBtn("Part Removed — Calibrate", "emerald", "prescan-part-removed-btn", onPartRemoved);

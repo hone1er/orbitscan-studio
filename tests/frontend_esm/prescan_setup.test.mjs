@@ -228,4 +228,29 @@ describe("renderPrescanSetupBanner states & callbacks", () => {
     assert.ok(banner.byTestId("prescan-optics-chips").textContent.includes("Zoom 1.75×"));
     assert.equal(banner.byTestId("prescan-cancel-btn"), null);
   });
+
+  it("renders awaiting_agent state, active AI provider/model badge, and agent summary", () => {
+    const doc = createStrictFakeDom();
+    const banner = doc.createElement("div");
+    let cancelled = 0;
+
+    renderPrescanSetupBanner(doc, banner, {
+      prescanSetup: {
+        status: "awaiting_agent",
+        ai_provider: "external_agent",
+        ai_model: "external-mcp-agent",
+        message: "Waiting for your External MCP Agent…",
+        agent_summary: "Probed 1.0× and chose 1.73×.",
+      },
+      onCancel: () => { cancelled += 1; },
+    });
+
+    assert.equal(banner.hidden, false);
+    assert.ok(banner.className.includes("tone-plan"));
+    assert.equal(banner.byTestId("prescan-banner-title").textContent, "AI Pre-Scan Setup — Waiting for MCP Agent");
+    assert.equal(banner.byTestId("prescan-agent-badge").textContent, "external_agent · external-mcp-agent");
+    assert.equal(banner.byTestId("prescan-agent-summary").textContent, "Probed 1.0× and chose 1.73×.");
+    banner.byTestId("prescan-cancel-btn").click();
+    assert.equal(cancelled, 1);
+  });
 });

@@ -4010,10 +4010,14 @@ def probe_prescan_view(
     torch: Optional[bool] = None,
     ev_bias: Optional[float] = None,
     keep_optics: Optional[bool] = None,
+    include_cv_metrics: bool = True,
+    include_image_data: bool = True,
 ) -> Dict[str, Any]:
     """Capture a pre-scan probe view with fine continuous zoom control (0.50..8.00, 0.01 precision)."""
     sid = _validate_active_vision_session_id(session_id)
-    payload: Dict[str, Any] = {}
+    payload: Dict[str, Any] = {
+        "include_cv_metrics": _require_bool(include_cv_metrics, "include_cv_metrics"),
+    }
     if turntable_deg is not None:
         payload["turntable_deg"] = _require_finite_float(turntable_deg, "turntable_deg", min_val=-720.0, max_val=720.0)
     if arm_deg is not None:
@@ -4032,11 +4036,37 @@ def probe_prescan_view(
     if keep_optics is not None:
         payload["keep_optics"] = _require_bool(keep_optics, "keep_optics")
 
-    return _active_vision_http_request(
+    res = _active_vision_http_request(
         "POST",
         f"/api/sessions/{sid}/prescan-setup/probe",
         payload=payload,
     )
+    want_img = _require_bool(include_image_data, "include_image_data")
+    if want_img and isinstance(res, dict) and isinstance(res.get("probe"), dict):
+        saved_rel = str(res["probe"].get("saved_path") or "").strip()
+        if saved_rel:
+            sdir = _mcp_scans_dir() / sid
+            raw_cand = sdir / saved_rel
+            if raw_cand.is_symlink():
+                raise ValueError("Refusing symlinked probe image path")
+            if raw_cand.exists():
+                import base64 as _b64
+                import io as _io
+                from PIL import Image, ImageOps
+
+                safe_path = _reject_symlink_chain_within(sdir, raw_cand, "prescan probe image")
+                if safe_path.is_file():
+                    with Image.open(safe_path) as im:
+                        rgb = ImageOps.exif_transpose(im).convert("RGB")
+                        if max(rgb.size) > 1024:
+                            rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+                        buf = _io.BytesIO()
+                        rgb.save(buf, format="JPEG", quality=82, optimize=True)
+                    res["_mcp_image_content"] = {
+                        "data": _b64.b64encode(buf.getvalue()).decode("ascii"),
+                        "mimeType": "image/jpeg",
+                    }
+    return res
 
 
 def run_prescan_optics_analysis(
@@ -4070,6 +4100,7 @@ def request_part_removal_calibration(
     session_id: str,
     reason: str,
     allow_override: bool = True,
+    planned_optics: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Request that the user remove the part for empty-platter calibration (user-overridable by default)."""
     sid = _validate_active_vision_session_id(session_id)
@@ -4078,6 +4109,10 @@ def request_part_removal_calibration(
         "reason": clean_reason,
         "allow_override": _require_bool(allow_override, "allow_override"),
     }
+    if planned_optics is not None:
+        if not isinstance(planned_optics, dict):
+            raise ValueError("planned_optics must be a JSON object")
+        payload["planned_optics"] = dict(planned_optics)
     return _active_vision_http_request(
         "POST",
         f"/api/sessions/{sid}/prescan-setup/request-calibration",
@@ -5241,13 +5276,15 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                 "torch": {"type": "boolean", "description": "Optional camera torch on/off override."},
                 "ev_bias": {"type": "number", "minimum": -2.0, "maximum": 2.0, "description": "Optional exposure bias in EV (-2.0..2.0)."},
                 "keep_optics": {"type": "boolean", "description": "If true, retain probe optics on the camera instead of resetting after the shot."},
+                "include_cv_metrics": {"type": "boolean", "default": True, "description": "Optional deterministic CV metrics alongside the probe image (default true)."},
+                "include_image_data": {"type": "boolean", "default": True, "description": "Attach resized probe JPEG as an MCP image content block for direct visual inspection (default true)."},
             },
             "required": ["session_id"],
         },
     },
     {
         "name": "run_prescan_optics_analysis",
-        "description": "Run deterministic pre-scan CV/optics analysis over captured probe views to compute the optimal continuous zoom, focus/bracketing, torch/EV, and empty-platter calibration requirement.",
+        "description": "OPTIONAL deterministic CV/optics helper tool the AI agent may call whenever it wants quantitative OpenCV bounding-box, margin, sharpness, glare, zoom, focus, torch, and calibration metrics to complement its visual inspection.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5268,7 +5305,7 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
     },
     {
         "name": "request_part_removal_calibration",
-        "description": "Ask the user to temporarily remove the part from the platter so OrbitScan can lock an empty-platter metric calibration before a zoomed-in scan (user-overridable when allow_override=true).",
+        "description": "Ask the user to temporarily remove the part from the platter so OrbitScan can lock an empty-platter metric calibration before a zoomed-in scan (user-overridable when allow_override=true). Optionally pass planned_optics to lock the agent's chosen settings for after calibration or override.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5278,6 +5315,10 @@ MCP_TOOLS_SPEC: List[Dict[str, Any]] = [
                     "type": "boolean",
                     "default": True,
                     "description": "Allow the user to skip/override calibration and proceed anyway.",
+                },
+                "planned_optics": {
+                    "type": "object",
+                    "description": "Optional finalized optics plan (zoom_factor, focus_mode, focus_position, focus_bracket_count, focus_bracket_positions, torch, auto_torch, ev_bias, capture_profile, notes) to persist for post-calibration or override launch.",
                 },
             },
             "required": ["session_id", "reason"],
@@ -5538,7 +5579,9 @@ def _mcp_trace_summarize_result(tool_name: str, result: Any, *, ok: bool, error:
     if tool_name == "request_part_flip":
         return "Flip requested · user notified"
     if tool_name == "probe_prescan_view":
-        zf = result.get("zoom_factor")
+        probe_obj = result.get("probe") if isinstance(result.get("probe"), dict) else {}
+        optics_obj = probe_obj.get("optics") if isinstance(probe_obj.get("optics"), dict) else {}
+        zf = result.get("zoom_factor") if result.get("zoom_factor") is not None else optics_obj.get("zoom_factor")
         return f"Probed {zf}× view" if zf is not None else "Probed view"
     if tool_name == "apply_prescan_optics":
         zf = result.get("zoom_factor")
@@ -5561,8 +5604,14 @@ def _mcp_trace_extract_thumbnail_rel(result: Any, sdir: Optional[Path]) -> Optio
         resolved_sdir = sdir.resolve()
     except OSError:
         return None
-    for key in ("jpg_saved_path", "saved_path", "out_png_path", "out_png", "comparison_png", "sheet_path"):
-        raw = result.get(key)
+    candidates: List[Any] = [
+        result.get(key)
+        for key in ("jpg_saved_path", "saved_path", "out_png_path", "out_png", "comparison_png", "sheet_path")
+    ]
+    probe_obj = result.get("probe")
+    if isinstance(probe_obj, dict):
+        candidates.append(probe_obj.get("saved_path"))
+    for raw in candidates:
         if not isinstance(raw, str) or not raw.strip():
             continue
         p = Path(raw.strip())

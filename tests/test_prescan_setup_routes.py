@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
@@ -437,272 +436,92 @@ def test_prescan_strict_400_validation_and_analyze_and_cancel(
         assert any(e["msg"] == {"type": "set_exposure_bias", "ev_bias": 0.0} for e in ws_events)
 
 
-def test_automated_orchestrator_calibration_part_removal_and_override_skip_flows(
+def test_request_calibration_planned_optics_and_include_cv_metrics_false(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify start_auto_scan(ai_prescan_setup=True) -> 3-phase probing -> calibration pause -> part_removed/part_replaced AND override_skip."""
-    _, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
+    """Verify agent-provided `planned_optics` persists through calibration/override and `include_cv_metrics=False` skips CV."""
+    scans_dir, _, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
     _install_auto_probe_upload_broadcast(
         monkeypatch,
         ws_events,
-        # Small centered foreground box (~30% fill) triggers >1.35x continuous zoom -> calibration needed!
         jpeg_factory=lambda _msg: _make_jpeg_bytes(width=160, height=120, fg_box=(56, 42, 104, 78)),
     )
-
-    notify_calls: List[Dict[str, Any]] = []
-
-    async def _fake_notify(event_type: str, session_id: str, **kwargs: Any) -> Dict[str, Any]:
-        notify_calls.append({"event_type": event_type, "session_id": session_id, **kwargs})
-        return {"ok": True}
-
-    monkeypatch.setattr(notifier, "notify_event", _fake_notify)
+    monkeypatch.setattr(notifier, "notify_event", lambda *a, **kw: asyncio.sleep(0, result={"ok": True}))
 
     launched_scans: List[Dict[str, Any]] = []
 
     async def _fake_start_auto_scan(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         launched_scans.append({"session_id": session_id, "payload": dict(payload)})
-        return {"status": "running", "session_id": session_id, "skip_prescan_setup": payload.get("skip_prescan_setup")}
+        return {"status": "running", "session_id": session_id}
 
     monkeypatch.setitem(prescan_routes._CTX, "start_auto_scan", _fake_start_auto_scan)
 
     with TestClient(server.app) as client:
-        # ---- Flow A: Full part-removal calibration -> part_replaced -> Auto-Scan launched ----
-        sid_a = client.post(
-            "/api/sessions",
-            json={"name": "Small Bracket A", "auto_pipeline": {"ai_prescan_setup": True}},
-        ).json()["id"]
+        sid = client.post("/api/sessions", json={"name": "Small Bracket", "auto_pipeline": {"ai_prescan_setup": True}}).json()["id"]
 
-        r_start_a = client.post(
-            f"/api/sessions/{sid_a}/auto-scan/start",
-            json={"elevation_angles": [20.0, 45.0], "shots_per_ring": 6, "settle_ms": 0, "auto_reconstruct": False},
+        # 1. Probe with include_cv_metrics=False skips analyze_prescan_probe and exposes repo-relative image_path
+        r_probe = client.post(
+            f"/api/sessions/{sid}/prescan-setup/probe",
+            json={"zoom_factor": 1.88, "include_cv_metrics": False, "settle_ms": 0},
         )
-        assert r_start_a.status_code == 200, r_start_a.text
-        assert r_start_a.json()["status"] == "prescan_setup"
+        assert r_probe.status_code == 200, r_probe.text
+        probe = r_probe.json()["probe"]
+        assert probe["image_path"].startswith(f"scans/{sid}/prescan_probes/")
+        assert probe["analysis"]["cv_metrics_skipped"] is True
 
-        def _wait_prescan(sid: str) -> None:
-            _wait_until(
-                lambda: (
-                    server.hub.prescan_setup_tasks.get(sid) is None
-                    or server.hub.prescan_setup_tasks[sid].done()
-                ),
-                timeout_s=10.0,
-            )
+        # 2. request-calibration persists agent-chosen planned_optics strictly (and rejects invalid planned_optics)
+        assert client.post(
+            f"/api/sessions/{sid}/prescan-setup/request-calibration",
+            json={"reason": "Bad plan", "planned_optics": {"zoom_factor": 99.0}},
+        ).status_code == 400
+        r_req = client.post(
+            f"/api/sessions/{sid}/prescan-setup/request-calibration",
+            json={
+                "reason": "1.88× hides ArUco markers.",
+                "allow_override": True,
+                "planned_optics": {
+                    "zoom_factor": 1.88,
+                    "focus_mode": "manual",
+                    "focus_position": 0.49,
+                    "torch": False,
+                    "auto_torch": True,
+                    "ev_bias": 0.1,
+                },
+            },
+        )
+        assert r_req.status_code == 200, r_req.text
+        st = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
+        assert st["status"] == "awaiting_part_removal"
+        assert st["prescan_setup"]["recommended_plan"]["zoom_factor"] == 1.88
 
-        _wait_prescan(sid_a)
-
-        st_a = client.get(f"/api/sessions/{sid_a}/prescan-setup/status").json()
-        assert st_a["status"] == "awaiting_part_removal"
-        assert st_a["prescan_setup"]["calibration_request"]["allow_override"] is True
-        assert any(c["event_type"] == "prescan_calibration_requested" and c["session_id"] == sid_a for c in notify_calls)
-        assert len(launched_scans) == 0
-
-        # User removes part -> calibrates empty platter at 1.0x -> awaiting_part_replace
+        # 3. part_removed -> part_replaced preserves agent planned_optics
         r_rem = client.post(
-            f"/api/sessions/{sid_a}/prescan-setup/calibration-ack",
+            f"/api/sessions/{sid}/prescan-setup/calibration-ack",
             json={"action": "part_removed", "settle_ms": 0},
         )
-        assert r_rem.status_code == 200, r_rem.text
+        assert r_rem.status_code == 200
         assert r_rem.json()["prescan_setup"]["status"] == "awaiting_part_replace"
-        assert r_rem.json()["calibration_scale_mm_per_unit"] > 0
-        assert r_rem.json()["prescan_scale_reference"]["source"] == "prescan_mat"
-
-        # User replaces part -> locks plan & launches queued Auto-Scan with skip_prescan_setup=True
-        r_rep = client.post(
-            f"/api/sessions/{sid_a}/prescan-setup/calibration-ack",
-            json={"action": "part_replaced"},
-        )
-        assert r_rep.status_code == 200, r_rep.text
-        assert r_rep.json()["scan_started"] is True
-        assert len(launched_scans) == 1
-        assert launched_scans[0]["session_id"] == sid_a
-        assert launched_scans[0]["payload"]["skip_prescan_setup"] is True
-        assert launched_scans[0]["payload"]["calibration_scale_mm_per_unit"] == r_rem.json()["calibration_scale_mm_per_unit"]
-        # Session frames were NEVER polluted by probes
-        assert client.get(f"/api/sessions/{sid_a}").json()["frames"] == []
-
-        # ---- Flow B: override_skip records calibration_overridden=True & launches scan immediately ----
-        sid_b = client.post(
-            "/api/sessions",
-            json={"name": "Small Bracket B", "auto_pipeline": {"ai_prescan_setup": True}},
-        ).json()["id"]
-
-        r_start_b = client.post(
-            f"/api/sessions/{sid_b}/auto-scan/start",
-            json={"elevation_angles": [25.0, 50.0], "shots_per_ring": 6, "settle_ms": 0, "auto_reconstruct": False},
-        )
-        assert r_start_b.status_code == 200
-        _wait_prescan(sid_b)
-        assert client.get(f"/api/sessions/{sid_b}/prescan-setup/status").json()["status"] == "awaiting_part_removal"
-
-        r_ov = client.post(
-            f"/api/sessions/{sid_b}/prescan-setup/calibration-ack",
-            json={"action": "override_skip", "user_note": "Part glued to fixture"},
-        )
-        assert r_ov.status_code == 200, r_ov.text
-        assert r_ov.json()["calibration_overridden"] is True
-        assert r_ov.json()["applied_plan"]["calibration_overridden"] is True
-        assert r_ov.json()["scan_started"] is True
-        assert len(launched_scans) == 2
-        assert launched_scans[1]["session_id"] == sid_b
-        assert launched_scans[1]["payload"]["skip_prescan_setup"] is True
+        r_rep = client.post(f"/api/sessions/{sid}/prescan-setup/calibration-ack", json={"action": "part_replaced"})
+        assert r_rep.status_code == 200
+        assert r_rep.json()["applied_plan"]["zoom_factor"] == 1.88
+        assert r_rep.json()["applied_plan"]["focus_position"] == 0.49
+        assert (scans_dir / sid / probe["saved_path"]).is_file()
 
 
-def test_orchestrator_phase2_fine_zoom_stepdown_and_estop_cleanup(
+def test_real_prescan_optics_helper_endpoint_via_agent_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify Phase 2 fine step-down (-0.10/-0.05) on clipped edges and E-stop mid-probing optics cleanup."""
-    scans_dir, fake_rig, ws_events = _setup_isolated_server(tmp_path, monkeypatch)
-    # Seed valid global rig calibration so calibration pause is skipped and scan auto-launches
-    (scans_dir / "_rig_calibration.json").write_text(json.dumps({"valid": True}), encoding="utf-8")
-
-    # Custom fake optics engine: recommends 2.25x, clips until zoom <= 2.05 (so steps down 2.25 -> 2.15 -> 2.05!)
-    class _SteppingOptics:
-        @staticmethod
-        def analyze_prescan_probe(image_path: str, *, zoom_factor: float = 1.0, **_: Any) -> Dict[str, Any]:
-            return {
-                "ok": True,
-                "zoom_factor": zoom_factor,
-                "fill_ratio": 0.70,
-                "edge_clipped": zoom_factor > 2.06,
-                "mean_luma": 135.0,
-                "shadow_frac": 0.05,
-                "highlight_clip_frac": 0.0,
-                "sharpness": 180.0 if abs(float(_.get("focus_position", 0.5) if isinstance(_.get("focus_position"), (int, float)) else 0.5) - 0.55) < 0.05 else 90.0,
-                "detected_markers": 4,
-            }
-
-        @staticmethod
-        def recommend_best_zoom(*_: Any, **__: Any) -> Dict[str, Any]:
-            return {"recommended_zoom": 2.25, "reason": "Fine continuous 2.25x"}
-
-        @staticmethod
-        def evaluate_focus_sweep(*_: Any, **__: Any) -> Dict[str, Any]:
-            return {
-                "focus_mode": "manual",
-                "best_focus_position": 0.55,
-                "focus_bracket_count": 1,
-                "focus_bracket_positions": [],
-            }
-
-        @staticmethod
-        def assess_calibration_need(*_: Any, **__: Any) -> Dict[str, Any]:
-            return {"calibration_needed": False, "reason": "Rig calibrated", "allow_override": True}
-
-        @staticmethod
-        def build_prescan_setup_plan(*_: Any, zoom_factor: float = 2.05, **__: Any) -> Dict[str, Any]:
-            return {
-                "zoom_factor": zoom_factor,
-                "focus_mode": "manual",
-                "focus_position": 0.55,
-                "focus_bracket_count": 1,
-                "focus_bracket_positions": [],
-                "torch": False,
-                "auto_torch": True,
-                "ev_bias": 0.0,
-                "capture_profile": "standard_rear_1x",
-                "calibration_needed": False,
-            }
-
-    monkeypatch.setattr(prescan_routes, "_load_prescan_optics", lambda: _SteppingOptics)
-    _install_auto_probe_upload_broadcast(monkeypatch, ws_events)
-
-    launched: List[Dict[str, Any]] = []
-
-    async def _fake_start(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        launched.append({"session_id": session_id, "payload": dict(payload)})
-        return {"status": "running"}
-
-    monkeypatch.setitem(prescan_routes._CTX, "start_auto_scan", _fake_start)
-
-    with TestClient(server.app) as client:
-        sid = client.post(
-            "/api/sessions",
-            json={"name": "Fine Stepdown Part", "auto_pipeline": {"ai_prescan_setup": True}},
-        ).json()["id"]
-
-        r = client.post(
-            f"/api/sessions/{sid}/auto-scan/start",
-            json={"elevation_angles": [20.0, 45.0], "shots_per_ring": 6, "settle_ms": 0},
-        )
-        assert r.status_code == 200
-
-        def _wait_prescan(target_sid: str) -> None:
-            _wait_until(
-                lambda: (
-                    server.hub.prescan_setup_tasks.get(target_sid) is None
-                    or server.hub.prescan_setup_tasks[target_sid].done()
-                ),
-                timeout_s=10.0,
-            )
-
-        _wait_prescan(sid)
-
-        st = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
-        assert st["status"] == "completed"
-        assert st["prescan_optics_plan"]["zoom_factor"] == 2.05
-        assert len(launched) == 1
-        zoom_seq = [e["msg"]["zoom"] for e in ws_events if e["msg"].get("type") == "set_zoom"]
-        assert 2.25 in zoom_seq and 2.15 in zoom_seq and 2.05 in zoom_seq
-
-        # E-stop during probing aborts cleanly & resets optics
-        ws_events.clear()
-        orig_move = fake_rig.move
-        move_count = 0
-
-        async def _estop_on_second_move(**kwargs: Any) -> Dict[str, Any]:
-            nonlocal move_count
-            move_count += 1
-            if move_count >= 2:
-                fake_rig._stop_requested = True
-            return await orig_move(**kwargs)
-
-        monkeypatch.setattr(fake_rig, "move", _estop_on_second_move)
-        sid_e = client.post(
-            "/api/sessions",
-            json={"name": "Estop Part", "auto_pipeline": {"ai_prescan_setup": True}},
-        ).json()["id"]
-        assert client.post(
-            f"/api/sessions/{sid_e}/auto-scan/start",
-            json={"elevation_angles": [20.0, 45.0], "shots_per_ring": 6, "settle_ms": 0},
-        ).status_code == 200
-        _wait_prescan(sid_e)
-
-        st_e = client.get(f"/api/sessions/{sid_e}/prescan-setup/status").json()
-        assert st_e["status"] == "cancelled"
-        assert st_e["prescan_setup"]["pending_scan_payload"] is None
-        assert ws_events[-4:] and any(e["msg"] == {"type": "set_zoom", "zoom": 1.0} for e in ws_events[-6:])
-        assert any(e["msg"] == {"type": "set_torch", "enabled": False} for e in ws_events[-6:])
-
-
-def test_real_unmocked_prescan_optics_integration_and_override_skip(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """End-to-end unmocked integration: real `backend.prescan_optics` + routes + orchestrator + override_skip."""
-    # Confirm real module is loaded (never fallback)
+    """Confirm real `backend.prescan_optics` still works strictly as an optional helper tool via `/analyze`."""
     optics_mod = prescan_routes._load_prescan_optics()
     assert optics_mod.__name__ == "backend.prescan_optics"
 
     _setup_isolated_server(tmp_path, monkeypatch)
     ws_events: List[Dict[str, Any]] = []
-    # Small centered dark part on bright background (no ArUco markers) so real CV finds it and zooms > 1.25x
     small_part_jpg = _make_jpeg_bytes(width=320, height=240, bg_rgb=(220, 220, 220), fg_box=(126, 94, 194, 146), fg_rgb=(45, 50, 58))
     _install_auto_probe_upload_broadcast(monkeypatch, ws_events, jpeg_factory=lambda _m: small_part_jpg)
 
-    launched: List[Dict[str, Any]] = []
-
-    async def _fake_start(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        launched.append({"session_id": session_id, "payload": dict(payload)})
-        return {"status": "running", "session_id": session_id}
-
-    monkeypatch.setitem(prescan_routes._CTX, "start_auto_scan", _fake_start)
-
     with TestClient(server.app) as client:
-        sid = client.post(
-            "/api/sessions",
-            json={"name": "Real CV Part", "auto_pipeline": {"ai_prescan_setup": True}},
-        ).json()["id"]
-
-        # 1. Real POST /probe runs analyze_prescan_probe(image_rgb=...) from backend.prescan_optics
+        sid = client.post("/api/sessions", json={"name": "Real CV Helper Part"}).json()["id"]
         r_probe = client.post(
             f"/api/sessions/{sid}/prescan-setup/probe",
             json={"turntable_deg": 0.0, "arm_deg": 20.0, "zoom_factor": 1.0, "settle_ms": 0},
@@ -710,10 +529,8 @@ def test_real_unmocked_prescan_optics_integration_and_override_skip(
         assert r_probe.status_code == 200, r_probe.text
         an = r_probe.json()["probe"]["analysis"]
         assert an["object_found"] is True
-        assert an["aruco_markers_visible"] == 0
         assert "roi_sharpness" in an and "edge_margins" in an
 
-        # 2. Real POST /analyze filters by probe_ids, forwards camera_capabilities, and computes zoom > 1.25
         pid = r_probe.json()["probe"]["id"]
         r_an = client.post(
             f"/api/sessions/{sid}/prescan-setup/analyze",
@@ -723,34 +540,3 @@ def test_real_unmocked_prescan_optics_integration_and_override_skip(
         plan_an = r_an.json()["recommended_plan"]
         assert plan_an["zoom_factor"] > 1.25
         assert plan_an["needs_part_removal_calibration"] is True
-        assert plan_an["calibration_needed"] is True
-
-        # 3. Real orchestrator pauses cleanly at awaiting_part_removal (never silently skips calibration!)
-        r_start = client.post(
-            f"/api/sessions/{sid}/auto-scan/start",
-            json={"elevation_angles": [20.0, 45.0], "shots_per_ring": 6, "settle_ms": 0},
-        )
-        assert r_start.status_code == 200
-        _wait_until(
-            lambda: (
-                server.hub.prescan_setup_tasks.get(sid) is None
-                or server.hub.prescan_setup_tasks[sid].done()
-            ),
-            timeout_s=10.0,
-        )
-        st = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
-        assert st["status"] == "awaiting_part_removal", st
-        rec_zoom = st["prescan_setup"]["recommended_plan"]["zoom_factor"]
-        assert rec_zoom > 1.25
-        assert not launched
-
-        # 4. User override_skip locks continuous zoom and launches queued Auto-Scan cleanly
-        r_ov = client.post(
-            f"/api/sessions/{sid}/prescan-setup/calibration-ack",
-            json={"action": "override_skip", "user_note": "Scale already known"},
-        )
-        assert r_ov.status_code == 200, r_ov.text
-        assert r_ov.json()["applied_plan"]["zoom_factor"] == rec_zoom
-        assert r_ov.json()["applied_plan"]["calibration_overridden"] is True
-        assert len(launched) == 1
-        assert launched[0]["payload"]["skip_prescan_setup"] is True

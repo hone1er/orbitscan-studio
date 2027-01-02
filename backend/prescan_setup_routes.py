@@ -90,6 +90,7 @@ VALID_STATUSES = frozenset(
     {
         "idle",
         "probing",
+        "awaiting_agent",
         "awaiting_part_removal",
         "calibrating",
         "awaiting_part_replace",
@@ -940,6 +941,12 @@ def _default_prescan_setup() -> Dict[str, Any]:
         "status": "idle",
         "phase": "idle",
         "message": "",
+        "ai_provider": None,
+        "ai_model": None,
+        "agent_thread_id": None,
+        "agent_thread_link": None,
+        "agent_rounds": 0,
+        "agent_summary": "",
         "probes": [],
         "focus_samples": [],
         "recommended_plan": None,
@@ -963,6 +970,12 @@ def _normalize_prescan_setup_state(raw: Any) -> Dict[str, Any]:
         out["probes"] = []
     if not isinstance(out.get("focus_samples"), list):
         out["focus_samples"] = []
+    try:
+        out["agent_rounds"] = max(0, int(out.get("agent_rounds") or 0))
+    except (TypeError, ValueError):
+        out["agent_rounds"] = 0
+    if not isinstance(out.get("agent_summary"), str):
+        out["agent_summary"] = ""
     out["calibration_overridden"] = bool(out.get("calibration_overridden", False))
     return out
 
@@ -1381,8 +1394,9 @@ async def _capture_and_analyze_probe(
     purpose: str = "framing",
     manual_arm: bool = False,
     record_focus_sample: bool = False,
+    include_cv_metrics: bool = True,
 ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """Capture 1 probe into `prescan_probes/`, analyze via `prescan_optics`, and persist metadata."""
+    """Capture 1 probe into `prescan_probes/`, optionally compute CV metrics, and persist metadata."""
     hub = _require_ctx("get_hub")()
     load_session = _require_ctx("load_session")
     save_session = _require_ctx("save_session")
@@ -1486,31 +1500,34 @@ async def _capture_and_analyze_probe(
         mat_preset = str(session_snap.get("mat_preset") or "standard")
         rig_cal = _resolve_rig_calibration(session_snap)
 
-        image_rgb = await asyncio.to_thread(_load_probe_rgb, readable_path)
-        probe_kwargs: Dict[str, Any] = {
-            "image_path": str(readable_path),
-            "probe_path": str(readable_path),
-            "path": str(readable_path),
-            "zoom_factor": exact_zoom,
-            "arm_deg": actual_pose.get("arm_deg"),
-            "turntable_deg": actual_pose.get("turntable_deg"),
-            "torch": bool(torch),
-            "focus_mode": focus_mode,
-            "focus_position": focus_position,
-            "ev_bias": round(float(ev_bias), 3),
-            "pose": actual_pose,
-            "mat_preset": mat_preset,
-            "rig_calibration": rig_cal,
-            "session_data": session_snap,
-        }
-        if image_rgb is not None:
-            probe_kwargs["image_rgb"] = image_rgb
-        analysis = await asyncio.to_thread(
-            _invoke_optics,
-            "analyze_prescan_probe",
-            probe_kwargs,
-        )
-        analysis["zoom_factor"] = exact_zoom
+        if include_cv_metrics:
+            image_rgb = await asyncio.to_thread(_load_probe_rgb, readable_path)
+            probe_kwargs: Dict[str, Any] = {
+                "image_path": str(readable_path),
+                "probe_path": str(readable_path),
+                "path": str(readable_path),
+                "zoom_factor": exact_zoom,
+                "arm_deg": actual_pose.get("arm_deg"),
+                "turntable_deg": actual_pose.get("turntable_deg"),
+                "torch": bool(torch),
+                "focus_mode": focus_mode,
+                "focus_position": focus_position,
+                "ev_bias": round(float(ev_bias), 3),
+                "pose": actual_pose,
+                "mat_preset": mat_preset,
+                "rig_calibration": rig_cal,
+                "session_data": session_snap,
+            }
+            if image_rgb is not None:
+                probe_kwargs["image_rgb"] = image_rgb
+            analysis = await asyncio.to_thread(
+                _invoke_optics,
+                "analyze_prescan_probe",
+                probe_kwargs,
+            )
+            analysis["zoom_factor"] = exact_zoom
+        else:
+            analysis = {"zoom_factor": exact_zoom, "cv_metrics_skipped": True}
 
         probe_entry: Dict[str, Any] = {
             "id": rec["id"],
@@ -1518,6 +1535,7 @@ async def _capture_and_analyze_probe(
             "purpose": purpose,
             "filename": rec["filename"],
             "saved_path": rec["saved_path"],
+            "image_path": f"scans/{session_id}/{rec['saved_path']}",
             "meta_path": rec.get("meta_path"),
             "pose": actual_pose,
             "optics": optics_dict,
@@ -1683,445 +1701,114 @@ async def _lock_plan_and_maybe_launch(
 
 
 # ---------------------------------------------------------------------------
-# Built-in Automated 3-Phase Orchestrator
+# AI-driven pre-scan launch & cancellation (delegates to backend.prescan_agent)
 # ---------------------------------------------------------------------------
-
-
-def _extract_recommended_zoom(raw: Dict[str, Any], default: float = 1.0) -> float:
-    for key in ("recommended_zoom", "zoom_factor"):
-        val = raw.get(key)
-        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
-            return _clamp_zoom_continuous(float(val))
-    return _clamp_zoom_continuous(default)
-
-
-async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[str, Any]) -> None:
-    """Automated 3-phase pre-scan framing, lighting, focus, and calibration check."""
-    hub = _require_ctx("get_hub")()
-    load_session = _require_ctx("load_session")
-    save_session = _require_ctx("save_session")
-    manual_arm = bool(scan_payload.get("manual_arm", False))
-    settle_ms = int(scan_payload.get("prescan_settle_ms", min(250, int(scan_payload.get("settle_ms", 200)))))
-    settle_ms = max(SETTLE_MS_MIN, min(SETTLE_MS_MAX, settle_ms))
-    upload_timeout_s = float(scan_payload.get("upload_timeout_s", DEFAULT_UPLOAD_TIMEOUT_S))
-    upload_timeout_s = max(UPLOAD_TIMEOUT_MIN_S, min(UPLOAD_TIMEOUT_MAX_S, upload_timeout_s))
-
-    async def _set_phase(phase: str, message: str, *, status: str = "probing") -> None:
-        async with hub.session_lock(session_id):
-            d = load_session(session_id)
-            ps_cur = _normalize_prescan_setup_state(d.get("prescan_setup"))
-            ps_cur["status"] = status
-            ps_cur["phase"] = phase
-            ps_cur["message"] = message
-            ps_cur["updated_at"] = _now_iso()
-            d["prescan_setup"] = ps_cur
-            save_session(session_id, d)
-        await _broadcast_prescan_setup(session_id, ps_cur)
-
-    try:
-        # ---- Phase 1: Strategic 1.0x framing discovery ----
-        if manual_arm:
-            phase1_poses: List[Tuple[Optional[float], Optional[float]]] = [(None, None)]
-        else:
-            raw_angles = scan_payload.get("elevation_angles")
-            if isinstance(raw_angles, list) and raw_angles:
-                angles = [_clamp_arm_deg(float(a)) for a in raw_angles if not isinstance(a, bool)]
-            else:
-                angles = [20.0, 50.0]
-            min_elev = min(angles) if angles else 20.0
-            max_elev = max(angles) if angles else 50.0
-            phase1_poses = [
-                (0.0, min_elev),
-                (90.0, min_elev),
-                (0.0, max_elev),
-            ]
-
-        phase1_probes: List[Dict[str, Any]] = []
-        for idx, (tt_deg, arm_deg) in enumerate(phase1_poses, start=1):
-            await _set_phase(
-                "phase1_framing",
-                f"AI Pre-Scan Setup: probing framing ({idx}/{len(phase1_poses)}) at 1.00×…",
-            )
-            probe_entry, _, _ = await _capture_and_analyze_probe(
-                session_id,
-                turntable_deg=tt_deg,
-                arm_deg=arm_deg,
-                zoom_factor=1.0,
-                focus_mode="auto",
-                focus_position="auto",
-                torch=False,
-                ev_bias=0.0,
-                keep_optics=True,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                purpose="framing_1x",
-                manual_arm=manual_arm,
-            )
-            phase1_probes.append(probe_entry)
-
-        flat_phase1 = _flatten_probes_for_optics(phase1_probes)
-        zoom_rec = await asyncio.to_thread(
-            _invoke_optics,
-            "recommend_best_zoom",
-            {
-                "probes": flat_phase1,
-                "probe_analyses": flat_phase1,
-                "min_zoom": ZOOM_MIN,
-                "max_zoom": ZOOM_MAX,
-            },
-        )
-        cur_zoom = _extract_recommended_zoom(zoom_rec, default=1.0)
-
-        # ---- Phase 2: Fine continuous framing verification, lighting/torch, 3-point focus ----
-        await _set_phase(
-            "phase2_verify_zoom",
-            f"Verifying continuous framing at {cur_zoom:.2f}×…",
-        )
-        verify_probe, verify_analysis, _ = await _capture_and_analyze_probe(
-            session_id,
-            turntable_deg=None,
-            arm_deg=None,
-            zoom_factor=cur_zoom,
-            focus_mode="auto",
-            focus_position="auto",
-            torch=False,
-            ev_bias=0.0,
-            keep_optics=True,
-            settle_ms=settle_ms,
-            upload_timeout_s=upload_timeout_s,
-            purpose="framing_verify",
-            manual_arm=manual_arm,
-        )
-
-        # Step down in fine continuous increments (-0.10 or -0.05) if any edge is clipped
-        step_attempts = 0
-        while _is_probe_edge_clipped(verify_analysis) and cur_zoom > 1.0 and step_attempts < 6:
-            step_attempts += 1
-            step_delta = 0.10 if cur_zoom >= 1.25 else 0.05
-            cur_zoom = _clamp_zoom_continuous(max(1.0, cur_zoom - step_delta))
-            await _set_phase(
-                "phase2_verify_zoom",
-                f"Edge clipped — stepping zoom down finely to {cur_zoom:.2f}×…",
-            )
-            verify_probe, verify_analysis, _ = await _capture_and_analyze_probe(
-                session_id,
-                turntable_deg=None,
-                arm_deg=None,
-                zoom_factor=cur_zoom,
-                focus_mode="auto",
-                focus_position="auto",
-                torch=False,
-                ev_bias=0.0,
-                keep_optics=True,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                purpose="framing_backoff",
-                manual_arm=manual_arm,
-            )
-
-        # Test torch if dark/shadowed without glare blowout
-        chosen_torch = False
-        chosen_ev_bias = 0.0
-        base_luma = float(verify_analysis.get("mean_luma") or 128.0)
-        if verify_analysis.get("shadow_clipped_pct") is not None:
-            base_shadow = float(verify_analysis.get("shadow_clipped_pct") or 0.0) / 100.0
-        else:
-            base_shadow = float(verify_analysis.get("shadow_frac") or 0.0)
-        if verify_analysis.get("torch_recommended") is True or base_luma < 85.0 or base_shadow > 0.30:
-            await _set_phase("phase2_lighting", f"Part looks dark — testing torch at {cur_zoom:.2f}×…")
-            _, torch_analysis, _ = await _capture_and_analyze_probe(
-                session_id,
-                turntable_deg=None,
-                arm_deg=None,
-                zoom_factor=cur_zoom,
-                focus_mode="auto",
-                focus_position="auto",
-                torch=True,
-                ev_bias=0.0,
-                keep_optics=True,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                purpose="lighting_torch",
-                manual_arm=manual_arm,
-            )
-            optics_mod = _load_prescan_optics()
-            if callable(getattr(optics_mod, "select_torch_setting", None)):
-                torch_sel = await asyncio.to_thread(
-                    _invoke_optics,
-                    "select_torch_setting",
-                    {"probes": [verify_analysis, torch_analysis]},
-                )
-                if isinstance(torch_sel.get("torch"), bool):
-                    chosen_torch = torch_sel["torch"]
-                ev_val = torch_sel.get("ev_bias")
-                if isinstance(ev_val, (int, float)) and not isinstance(ev_val, bool) and math.isfinite(float(ev_val)):
-                    chosen_ev_bias = round(max(EV_BIAS_MIN, min(EV_BIAS_MAX, float(ev_val))), 3)
-            else:
-                torch_clip_pct = float(
-                    torch_analysis["highlight_clipped_pct"]
-                    if torch_analysis.get("highlight_clipped_pct") is not None
-                    else float(torch_analysis.get("highlight_clip_frac") or 0.0) * 100.0
-                )
-                specular_pct = float(torch_analysis.get("specular_glare_pct") or 0.0)
-                torch_luma = float(torch_analysis.get("mean_luma") or base_luma)
-                if torch_clip_pct < 8.0 and specular_pct < 4.0 and torch_luma >= base_luma + 5.0:
-                    chosen_torch = True
-
-        # Quick 3-point focus check
-        focus_targets = [0.35, 0.55, 0.75]
-        focus_samples: List[Dict[str, Any]] = []
-        for f_idx, f_pos in enumerate(focus_targets, start=1):
-            await _set_phase(
-                "phase2_focus",
-                f"Checking focus sharpness ({f_idx}/{len(focus_targets)} @ {f_pos:.2f})…",
-            )
-            f_probe, f_analysis, _ = await _capture_and_analyze_probe(
-                session_id,
-                turntable_deg=None,
-                arm_deg=None,
-                zoom_factor=cur_zoom,
-                focus_mode="manual",
-                focus_position=f_pos,
-                torch=chosen_torch,
-                ev_bias=chosen_ev_bias,
-                keep_optics=True,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                purpose="focus_sweep",
-                manual_arm=manual_arm,
-                record_focus_sample=True,
-            )
-            sharp_val = f_analysis.get("roi_sharpness", f_analysis.get("sharpness"))
-            focus_samples.append(
-                {
-                    "probe_id": f_probe["id"],
-                    "focus_position": f_pos,
-                    "roi_sharpness": sharp_val,
-                    "edge_p95_sharpness": f_analysis.get("edge_p95_sharpness"),
-                    "sharpness": sharp_val,
-                    "zoom_factor": cur_zoom,
-                    "analysis": f_analysis,
-                }
-            )
-
-        focus_eval = await asyncio.to_thread(
-            _invoke_optics,
-            "evaluate_focus_sweep",
-            {
-                "focus_samples": focus_samples,
-                "samples": focus_samples,
-                "recommended_zoom": cur_zoom,
-                "zoom_factor": cur_zoom,
-            },
-        )
-
-        # ---- Phase 3: Build plan + Assess calibration need ----
-        await _set_phase("phase3_plan", "Finalizing optimal optics plan & checking scale calibration…")
-        session_snap = load_session(session_id)
-        ps_snap = _normalize_prescan_setup_state(session_snap.get("prescan_setup"))
-        all_probes = list(ps_snap.get("probes") or [])
-        flat_all_probes = _flatten_probes_for_optics(all_probes)
-        rig_cal = _resolve_rig_calibration(session_snap)
-
-        built_plan = await asyncio.to_thread(
-            _invoke_optics,
-            "build_prescan_setup_plan",
-            {
-                "probes": flat_all_probes,
-                "focus_samples": focus_samples,
-                "rig_calibration": rig_cal,
-                "session_data": session_snap,
-                "zoom_factor": cur_zoom,
-                "torch": chosen_torch,
-                "focus_eval": focus_eval,
-            },
-        )
-        if verify_analysis.get("aruco_markers_visible") is not None:
-            aruco_vis = int(verify_analysis.get("aruco_markers_visible") or 0)
-        else:
-            aruco_candidates = [
-                int(fp.get("aruco_markers_visible") or 0)
-                for fp in flat_all_probes
-                if fp.get("aruco_markers_visible") is not None
-                and abs(float(fp.get("zoom_factor") or 0.0) - cur_zoom) <= 0.15
-            ]
-            aruco_vis = max(aruco_candidates) if aruco_candidates else 0
-        cal_need = await asyncio.to_thread(
-            _invoke_optics,
-            "assess_calibration_need",
-            {
-                "probes": flat_all_probes,
-                "recommended_zoom": cur_zoom,
-                "aruco_visible_at_zoom": aruco_vis,
-                "zoom_factor": cur_zoom,
-                "rig_calibration": rig_cal,
-                "session_data": session_snap,
-            },
-        )
-
-        # Keep verified continuous zoom, lighting, and focus sweep results
-        merged_plan_raw = {
-            **built_plan,
-            "zoom_factor": cur_zoom,
-            "torch": chosen_torch,
-            "auto_torch": not chosen_torch,
-            "ev_bias": chosen_ev_bias,
-        }
-        if focus_eval.get("focus_mode") in ("auto", "manual"):
-            merged_plan_raw["focus_mode"] = focus_eval["focus_mode"]
-        if focus_eval.get("best_focus_position") is not None:
-            merged_plan_raw["focus_position"] = focus_eval["best_focus_position"]
-        elif focus_eval.get("focus_position") is not None:
-            merged_plan_raw["focus_position"] = focus_eval["focus_position"]
-        if focus_eval.get("focus_bracket_count") is not None:
-            merged_plan_raw["focus_bracket_count"] = focus_eval["focus_bracket_count"]
-        if focus_eval.get("focus_bracket_positions") is not None:
-            merged_plan_raw["focus_bracket_positions"] = focus_eval["focus_bracket_positions"]
-
-        cal_needed = bool(
-            cal_need.get(
-                "needs_part_removal_calibration",
-                cal_need.get(
-                    "calibration_needed",
-                    cal_need.get(
-                        "needs_calibration",
-                        built_plan.get(
-                            "needs_part_removal_calibration",
-                            built_plan.get("calibration_needed", False),
-                        ),
-                    ),
-                ),
-            )
-        )
-        cal_reason = str(
-            cal_need.get("reason")
-            or built_plan.get("calibration_reason")
-            or DEFAULT_CALIBRATION_REASON
-        )
-        allow_override = bool(cal_need.get("allow_override", True))
-
-        merged_plan_raw["calibration_needed"] = cal_needed
-        merged_plan_raw["needs_part_removal_calibration"] = cal_needed
-        merged_plan_raw["calibration_reason"] = cal_reason
-        recommended_plan = _normalize_plan_dict(merged_plan_raw, strict=False)
-
-        async with hub.session_lock(session_id):
-            d = load_session(session_id)
-            ps_cur = _normalize_prescan_setup_state(d.get("prescan_setup"))
-            ps_cur["recommended_plan"] = recommended_plan
-            ps_cur["updated_at"] = _now_iso()
-            d["prescan_setup"] = ps_cur
-            save_session(session_id, d)
-
-        if cal_needed:
-            # Pause cleanly for user part-removal calibration OR override
-            await _reset_prescan_optics(session_id)
-            await _transition_to_awaiting_part_removal(
-                session_id,
-                reason=cal_reason,
-                allow_override=allow_override,
-            )
-            return
-
-        # No calibration needed — lock plan & launch queued Auto-Scan automatically!
-        await _lock_plan_and_maybe_launch(
-            session_id,
-            recommended_plan,
-            start_queued_scan=True,
-        )
-
-    except asyncio.CancelledError:
-        await _reset_prescan_optics(session_id)
-        try:
-            async with hub.session_lock(session_id):
-                d = load_session(session_id)
-                ps_cur = _normalize_prescan_setup_state(d.get("prescan_setup"))
-                ps_cur["status"] = "cancelled"
-                ps_cur["phase"] = "cancelled"
-                ps_cur["pending_scan_payload"] = None
-                ps_cur["message"] = "AI pre-scan setup cancelled."
-                ps_cur["updated_at"] = _now_iso()
-                d["prescan_setup"] = ps_cur
-                save_session(session_id, d)
-            await _broadcast_prescan_setup(session_id, ps_cur)
-        except Exception:
-            pass
-        raise
-    except HTTPException as exc:
-        await _reset_prescan_optics(session_id)
-        is_estop = bool(getattr(hub.rig, "_stop_requested", False))
-        term_status = "cancelled" if is_estop else "failed"
-        try:
-            async with hub.session_lock(session_id):
-                d = load_session(session_id)
-                ps_cur = _normalize_prescan_setup_state(d.get("prescan_setup"))
-                ps_cur["status"] = term_status
-                ps_cur["phase"] = term_status
-                ps_cur["pending_scan_payload"] = None
-                ps_cur["error"] = None if is_estop else str(exc.detail)
-                ps_cur["message"] = (
-                    "AI pre-scan setup halted by Emergency Stop."
-                    if is_estop
-                    else f"AI pre-scan setup failed: {exc.detail}"
-                )
-                ps_cur["updated_at"] = _now_iso()
-                d["prescan_setup"] = ps_cur
-                save_session(session_id, d)
-            await _broadcast_prescan_setup(session_id, ps_cur)
-        except Exception:
-            pass
-    except Exception as exc:
-        is_estop = bool(getattr(hub.rig, "_stop_requested", False))
-        if not is_estop:
-            logger.exception("Pre-scan setup orchestrator failed for session %s: %s", session_id, exc)
-        await _reset_prescan_optics(session_id)
-        term_status = "cancelled" if is_estop else "failed"
-        try:
-            async with hub.session_lock(session_id):
-                d = load_session(session_id)
-                ps_cur = _normalize_prescan_setup_state(d.get("prescan_setup"))
-                ps_cur["status"] = term_status
-                ps_cur["phase"] = term_status
-                ps_cur["pending_scan_payload"] = None
-                ps_cur["error"] = None if is_estop else str(exc)
-                ps_cur["message"] = (
-                    "AI pre-scan setup halted by Emergency Stop."
-                    if is_estop
-                    else f"AI pre-scan setup failed: {exc}"
-                )
-                ps_cur["updated_at"] = _now_iso()
-                d["prescan_setup"] = ps_cur
-                save_session(session_id, d)
-            await _broadcast_prescan_setup(session_id, ps_cur)
-        except Exception:
-            pass
-    finally:
-        tasks = _get_setup_tasks(hub)
-        cur_task = asyncio.current_task()
-        if tasks.get(session_id) is cur_task:
-            tasks.pop(session_id, None)
 
 
 async def start_prescan_setup_then_scan(
     session_id: str,
     scan_payload: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Start the tracked cancellable AI Pre-Scan Setup orchestrator, then auto-launch Auto-Scan."""
+    """Start the configured real AI agent for pre-scan setup, then launch Auto-Scan.
+
+    Fail-closed with zero silent deterministic fallback:
+    - Harnesses (`t3_code`, `claude_code`, `opencode`) require local agent execution consent.
+    - Cloud providers requiring an API key fail with HTTP 400 when no key is configured.
+    - `external_agent` writes `mcp.json` + `prescan_prompt.md` and pauses in `awaiting_agent`.
+    """
+    from backend import prescan_agent
+    from backend.cad_adapters import is_cad_code_exec_enabled
+
     hub = _require_ctx("get_hub")()
     load_session = _require_ctx("load_session")
     save_session = _require_ctx("save_session")
-    _require_ctx("session_dir")(session_id)
+    sdir = Path(_require_ctx("session_dir")(session_id))
+    scans_dir = Path(_require_ctx("get_scans_dir")())
 
     payload_copy = dict(scan_payload or {})
     manual_arm = bool(payload_copy.get("manual_arm", False))
     _check_hardware_interlocks(hub, manual_arm=manual_arm)
 
+    session_snap = load_session(session_id)
+    ai_cfg = prescan_agent.resolve_prescan_ai_config(session_snap, scans_dir=scans_dir)
+    provider_id = str(ai_cfg["provider_id"])
+    model = str(ai_cfg["model"])
+    kind = str(ai_cfg["kind"])
+
+    async def _fail_closed(detail: str, status_code: int) -> None:
+        async with hub.session_lock(session_id):
+            d_fail = load_session(session_id)
+            ps_fail = _default_prescan_setup()
+            ps_fail["status"] = "failed"
+            ps_fail["phase"] = "failed"
+            ps_fail["ai_provider"] = provider_id
+            ps_fail["ai_model"] = model
+            ps_fail["error"] = detail
+            ps_fail["message"] = detail
+            ps_fail["updated_at"] = _now_iso()
+            d_fail["prescan_setup"] = ps_fail
+            save_session(session_id, d_fail)
+        await _broadcast_prescan_setup(session_id, ps_fail, session_data=d_fail)
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    if kind == "harness" and not is_cad_code_exec_enabled():
+        await _fail_closed(
+            f"AI Pre-Scan Setup is configured to use '{provider_id}' ({model}), but local agent "
+            "execution is turned off. Enable 1-Click Local Agent Execution in Settings (or set "
+            "ORBITSCAN_ALLOW_CAD_CODE_EXEC=1), or switch to a Cloud/Local API provider or External MCP Agent.",
+            409,
+        )
+
+    if ai_cfg.get("requires_api_key") and not ai_cfg.get("api_key"):
+        await _fail_closed(
+            f"AI Pre-Scan Setup requires an API key for '{provider_id}' ({model}). "
+            "Add your API key in AI Agent Settings or switch providers (no deterministic fallback used).",
+            400,
+        )
+
+    if provider_id == "external_agent":
+        prompt_text = prescan_agent.build_prescan_agent_prompt(
+            session_id,
+            session_snap,
+            payload_copy,
+            is_cli_harness=True,
+        )
+        await asyncio.to_thread(prescan_agent.write_prescan_mcp_bundle, session_id, sdir, prompt_text)
+        async with hub.session_lock(session_id):
+            data = load_session(session_id)
+            ps = _default_prescan_setup()
+            ps["status"] = "awaiting_agent"
+            ps["phase"] = "awaiting_agent"
+            ps["ai_provider"] = provider_id
+            ps["ai_model"] = model
+            ps["message"] = (
+                "Waiting for your External MCP Agent to inspect probe views and apply optics "
+                f"(MCP bundle ready in scans/{session_id}/prescan_probes/mcp.json)."
+            )
+            ps["pending_scan_payload"] = payload_copy
+            ps["updated_at"] = _now_iso()
+            data["prescan_setup"] = ps
+            save_session(session_id, data)
+        await _broadcast_prescan_setup(session_id, ps, session_data=data)
+        return {
+            "ok": True,
+            "status": "prescan_setup",
+            "session_id": session_id,
+            "manual_arm": manual_arm,
+            "ai_provider": provider_id,
+            "ai_model": model,
+            "message": ps["message"],
+            "prescan_setup": ps,
+        }
+
     async with hub.session_lock(session_id):
         data = load_session(session_id)
         ps = _default_prescan_setup()
         ps["status"] = "probing"
-        ps["phase"] = "phase1_framing"
-        ps["message"] = "AI Pre-Scan Setup starting — probing part framing at 1.00×…"
+        ps["phase"] = "ai_agent_running"
+        ps["ai_provider"] = provider_id
+        ps["ai_model"] = model
+        ps["message"] = f"AI Pre-Scan Setup running via {provider_id} ({model})…"
         ps["pending_scan_payload"] = payload_copy
         ps["updated_at"] = _now_iso()
         data["prescan_setup"] = ps
@@ -2130,7 +1817,7 @@ async def start_prescan_setup_then_scan(
     await _broadcast_prescan_setup(session_id, ps, session_data=data)
 
     tasks = _get_setup_tasks(hub)
-    task = asyncio.create_task(_run_prescan_setup_orchestrator(session_id, payload_copy))
+    task = asyncio.create_task(prescan_agent.run_prescan_ai_agent(session_id, payload_copy, ai_cfg))
     tasks[session_id] = task
 
     return {
@@ -2138,6 +1825,8 @@ async def start_prescan_setup_then_scan(
         "status": "prescan_setup",
         "session_id": session_id,
         "manual_arm": manual_arm,
+        "ai_provider": provider_id,
+        "ai_model": model,
         "message": ps["message"],
         "prescan_setup": ps,
     }
@@ -2176,14 +1865,27 @@ async def get_prescan_setup_status(session_id: str) -> Dict[str, Any]:
     tasks = _get_setup_tasks(hub)
     task = tasks.get(session_id)
     task_running = bool(task is not None and not task.done())
+    from backend import prescan_agent
+
     devices = hub.connected_devices(session_id) if callable(getattr(hub, "connected_devices", None)) else []
     rig_cal = _resolve_rig_calibration(data)
+    scans_dir = Path(_require_ctx("get_scans_dir")())
+    try:
+        ai_cfg = prescan_agent.resolve_prescan_ai_config(data, scans_dir=scans_dir)
+        ai_provider = str(ai_cfg["provider_id"])
+        ai_model = str(ai_cfg["model"])
+    except Exception:
+        ai_provider = ps.get("ai_provider")
+        ai_model = ps.get("ai_model")
 
     return {
         "ok": True,
         "session_id": session_id,
         "status": ps["status"],
-        "active": bool(task_running or ps["status"] in ("probing", "calibrating")),
+        "active": bool(task_running or ps["status"] in ("probing", "calibrating", "awaiting_agent")),
+        "ai_provider": ai_provider,
+        "ai_model": ai_model,
+        "camera_capabilities": prescan_agent._format_camera_caps(hub, session_id),
         "prescan_setup": ps,
         "prescan_optics_plan": (data.get("auto_pipeline") or {}).get("prescan_optics_plan"),
         "rig_connected": bool(getattr(hub.rig, "connected", False)),
@@ -2250,12 +1952,17 @@ async def capture_prescan_probe(
         if body.get("upload_timeout_s") is not None
         else DEFAULT_UPLOAD_TIMEOUT_S
     )
+    include_cv_metrics = (
+        _parse_strict_bool(body.get("include_cv_metrics"), "include_cv_metrics")
+        if body.get("include_cv_metrics") is not None
+        else True
+    )
     raw_purpose = body.get("purpose", "probe")
     if not isinstance(raw_purpose, str):
         raise HTTPException(status_code=400, detail="purpose must be a string")
     purpose = _strip_ctrl_chars(raw_purpose, max_len=64) or "probe"
 
-    _check_hardware_interlocks(hub, manual_arm=manual_arm)
+    _check_hardware_interlocks(hub, manual_arm=manual_arm, allow_own_prescan_session=session_id)
 
     probe_entry, analysis, ps = await _capture_and_analyze_probe(
         session_id,
@@ -2272,6 +1979,7 @@ async def capture_prescan_probe(
         purpose=purpose,
         manual_arm=manual_arm,
         record_focus_sample=(focus_mode == "manual" and purpose in ("focus", "focus_sweep")),
+        include_cv_metrics=include_cv_metrics,
     )
 
     return {
@@ -2381,6 +2089,22 @@ async def request_prescan_calibration(
         if body.get("allow_override") is not None
         else True
     )
+
+    raw_planned = body.get("planned_optics")
+    if raw_planned is not None:
+        if not isinstance(raw_planned, dict):
+            raise HTTPException(status_code=400, detail="planned_optics must be an object")
+        validated_planned = _normalize_plan_dict(raw_planned, strict=True)
+        hub = _require_ctx("get_hub")()
+        load_session = _require_ctx("load_session")
+        save_session = _require_ctx("save_session")
+        async with hub.session_lock(session_id):
+            d_plan = load_session(session_id)
+            ps_plan = _normalize_prescan_setup_state(d_plan.get("prescan_setup"))
+            ps_plan["recommended_plan"] = validated_planned
+            ps_plan["updated_at"] = _now_iso()
+            d_plan["prescan_setup"] = ps_plan
+            save_session(session_id, d_plan)
 
     cal_req, ps, notif_res = await _transition_to_awaiting_part_removal(
         session_id,

@@ -720,3 +720,70 @@ def test_prescan_mcp_tools_validation_ssrf_and_error_scrubbing(
     assert err_res["status_code"] == 409
     assert secret_tok not in json.dumps(err_res)
     assert "[REDACTED]" in json.dumps(err_res)
+
+
+def test_prescan_mcp_probe_image_content_cli_strip_and_planned_optics(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify probe_prescan_view attaches MCP JPEG image blocks, strips them in --cli, and forwards planned_optics."""
+    scans_dir = tmp_path / "scans"
+    probe_dir = scans_dir / "scan_img_01" / "prescan_probes"
+    probe_dir.mkdir(parents=True, exist_ok=True)
+    probe_path = probe_dir / "prescan_abc.jpg"
+    from PIL import Image
+
+    Image.new("RGB", (64, 48), (120, 150, 180)).save(probe_path, format="JPEG", quality=85)
+
+    recorded: List[Dict[str, Any]] = []
+
+    class _ImgOpener:
+        def open(self, req: urllib.request.Request, timeout: float = 0.0) -> Any:
+            body = json.loads(req.data.decode("utf-8")) if req.data else None
+            recorded.append({"url": req.full_url, "body": body})
+            if req.full_url.endswith("/probe"):
+                return _FakeHTTPResponse(
+                    {
+                        "ok": True,
+                        "probe": {
+                            "id": "psp_1",
+                            "saved_path": "prescan_probes/prescan_abc.jpg",
+                            "optics": {"zoom_factor": 1.62},
+                        },
+                    }
+                )
+            return _FakeHTTPResponse({"ok": True})
+
+    monkeypatch.setenv("ORBITSCAN_SCANS_DIR", str(scans_dir))
+    monkeypatch.setenv("ORBITSCAN_STUDIO_URL", "https://127.0.0.1:8443")
+    monkeypatch.setenv("ORBITSCAN_API_TOKEN", "tok-img")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_h: _ImgOpener())
+
+    rpc_resp = mcp_mesh_tools._handle_jsonrpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "probe_prescan_view",
+                "arguments": {"session_id": "scan_img_01", "zoom_factor": 1.62, "include_cv_metrics": False},
+            },
+        }
+    )
+    assert rpc_resp is not None
+    content = rpc_resp["result"]["content"]
+    assert any(c.get("type") == "image" and c.get("mimeType") == "image/jpeg" and c.get("data") for c in content)
+    assert "_mcp_image_content" not in rpc_resp["result"]["structuredContent"]
+    assert recorded[0]["body"]["include_cv_metrics"] is False
+
+    # --cli mode strips _mcp_image_content cleanly
+    assert mcp_mesh_tools.main(["--cli", "probe_prescan_view", "--args", json.dumps({"session_id": "scan_img_01", "zoom_factor": 1.62})]) == 0
+
+    # request_part_removal_calibration forwards planned_optics
+    r_cal = mcp_mesh_tools.request_part_removal_calibration(
+        "scan_img_01",
+        reason="Need empty platter scale.",
+        allow_override=True,
+        planned_optics={"zoom_factor": 1.62, "focus_mode": "auto"},
+    )
+    assert r_cal["ok"] is True
+    assert recorded[-1]["body"]["planned_optics"] == {"zoom_factor": 1.62, "focus_mode": "auto"}
