@@ -41,10 +41,12 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import uuid
 
 from fastapi import APIRouter, Body, HTTPException
+import numpy as np
+from PIL import Image
 
 from backend import notifier
 from backend.process_launcher import run_cmd as _run_cmd
@@ -861,6 +863,62 @@ def _load_prescan_optics() -> Any:
         return _FallbackPrescanOptics
 
 
+def _load_probe_rgb(path: Path) -> Optional[np.ndarray]:
+    """Load a probe image as uint8 RGB ndarray via vision_pipeline (with PIL fallback)."""
+    try:
+        vp = importlib.import_module("backend.vision_pipeline")
+        img_rgb, _ = vp.load_image_rgb_and_exif(path)
+        if isinstance(img_rgb, np.ndarray) and img_rgb.size > 0:
+            return img_rgb
+    except Exception:
+        pass
+    try:
+        with Image.open(path) as im:
+            return np.asarray(im.convert("RGB"), dtype=np.uint8)
+    except Exception:
+        return None
+
+
+def _flatten_probes_for_optics(probes: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Flatten stored probe wrappers (`{id, pose, optics, analysis}`) into flat optics dicts."""
+    flat: List[Dict[str, Any]] = []
+    for p in probes or []:
+        if not isinstance(p, dict):
+            continue
+        an = p.get("analysis") if isinstance(p.get("analysis"), dict) else None
+        if an is None:
+            flat.append(dict(p))
+            continue
+        optics = p.get("optics") if isinstance(p.get("optics"), dict) else {}
+        pose = p.get("pose") if isinstance(p.get("pose"), dict) else {}
+        merged: Dict[str, Any] = {}
+        for k in ("zoom_factor", "torch", "focus_position", "ev_bias", "arm_deg", "turntable_deg"):
+            if p.get(k) is not None:
+                merged[k] = p[k]
+            elif k in optics and optics.get(k) is not None:
+                merged[k] = optics[k]
+            elif k in pose and pose.get(k) is not None:
+                merged[k] = pose[k]
+        merged.update(an)
+        if merged.get("zoom_factor") is None and optics.get("zoom_factor") is not None:
+            merged["zoom_factor"] = optics["zoom_factor"]
+        flat.append(merged)
+    return flat
+
+
+def _is_probe_edge_clipped(analysis: Dict[str, Any]) -> bool:
+    """Return True across both fallback and CV engine schemas when the object clips a frame edge."""
+    if not isinstance(analysis, dict):
+        return False
+    if analysis.get("edge_clipped") is True:
+        return True
+    if bool(analysis.get("clipped_edges")):
+        return True
+    if analysis.get("object_found") is True and analysis.get("in_frame") is False:
+        return True
+    return False
+
+
 def _invoke_optics(fn_name: str, candidate_kwargs: Dict[str, Any]) -> Dict[str, Any]:
     mod = _load_prescan_optics()
     fn = getattr(mod, fn_name, None)
@@ -1036,8 +1094,10 @@ def _normalize_plan_dict(raw: Dict[str, Any], *, strict: bool = True) -> Dict[st
         "calibration_overridden": cal_overridden,
         "notes": notes,
     }
-    if "calibration_needed" in raw:
-        out["calibration_needed"] = bool(raw["calibration_needed"])
+    if "needs_part_removal_calibration" in raw or "calibration_needed" in raw:
+        cal_flag = bool(raw.get("needs_part_removal_calibration", raw.get("calibration_needed")))
+        out["calibration_needed"] = cal_flag
+        out["needs_part_removal_calibration"] = cal_flag
     if isinstance(raw.get("calibration_reason"), str):
         out["calibration_reason"] = _strip_ctrl_chars(raw["calibration_reason"], max_len=400)
     return out
@@ -1426,23 +1486,29 @@ async def _capture_and_analyze_probe(
         mat_preset = str(session_snap.get("mat_preset") or "standard")
         rig_cal = _resolve_rig_calibration(session_snap)
 
+        image_rgb = await asyncio.to_thread(_load_probe_rgb, readable_path)
+        probe_kwargs: Dict[str, Any] = {
+            "image_path": str(readable_path),
+            "probe_path": str(readable_path),
+            "path": str(readable_path),
+            "zoom_factor": exact_zoom,
+            "arm_deg": actual_pose.get("arm_deg"),
+            "turntable_deg": actual_pose.get("turntable_deg"),
+            "torch": bool(torch),
+            "focus_mode": focus_mode,
+            "focus_position": focus_position,
+            "ev_bias": round(float(ev_bias), 3),
+            "pose": actual_pose,
+            "mat_preset": mat_preset,
+            "rig_calibration": rig_cal,
+            "session_data": session_snap,
+        }
+        if image_rgb is not None:
+            probe_kwargs["image_rgb"] = image_rgb
         analysis = await asyncio.to_thread(
             _invoke_optics,
             "analyze_prescan_probe",
-            {
-                "image_path": str(readable_path),
-                "probe_path": str(readable_path),
-                "path": str(readable_path),
-                "zoom_factor": exact_zoom,
-                "torch": bool(torch),
-                "focus_mode": focus_mode,
-                "focus_position": focus_position,
-                "ev_bias": round(float(ev_bias), 3),
-                "pose": actual_pose,
-                "mat_preset": mat_preset,
-                "rig_calibration": rig_cal,
-                "session_data": session_snap,
-            },
+            probe_kwargs,
         )
         analysis["zoom_factor"] = exact_zoom
 
@@ -1693,12 +1759,13 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
             )
             phase1_probes.append(probe_entry)
 
+        flat_phase1 = _flatten_probes_for_optics(phase1_probes)
         zoom_rec = await asyncio.to_thread(
             _invoke_optics,
             "recommend_best_zoom",
             {
-                "probes": phase1_probes,
-                "probe_analyses": [p["analysis"] for p in phase1_probes],
+                "probes": flat_phase1,
+                "probe_analyses": flat_phase1,
                 "min_zoom": ZOOM_MIN,
                 "max_zoom": ZOOM_MAX,
             },
@@ -1728,7 +1795,7 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
 
         # Step down in fine continuous increments (-0.10 or -0.05) if any edge is clipped
         step_attempts = 0
-        while verify_analysis.get("edge_clipped") is True and cur_zoom > 1.0 and step_attempts < 6:
+        while _is_probe_edge_clipped(verify_analysis) and cur_zoom > 1.0 and step_attempts < 6:
             step_attempts += 1
             step_delta = 0.10 if cur_zoom >= 1.25 else 0.05
             cur_zoom = _clamp_zoom_continuous(max(1.0, cur_zoom - step_delta))
@@ -1754,9 +1821,13 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
 
         # Test torch if dark/shadowed without glare blowout
         chosen_torch = False
+        chosen_ev_bias = 0.0
         base_luma = float(verify_analysis.get("mean_luma") or 128.0)
-        base_shadow = float(verify_analysis.get("shadow_frac") or 0.0)
-        if base_luma < 85.0 or base_shadow > 0.30:
+        if verify_analysis.get("shadow_clipped_pct") is not None:
+            base_shadow = float(verify_analysis.get("shadow_clipped_pct") or 0.0) / 100.0
+        else:
+            base_shadow = float(verify_analysis.get("shadow_frac") or 0.0)
+        if verify_analysis.get("torch_recommended") is True or base_luma < 85.0 or base_shadow > 0.30:
             await _set_phase("phase2_lighting", f"Part looks dark — testing torch at {cur_zoom:.2f}×…")
             _, torch_analysis, _ = await _capture_and_analyze_probe(
                 session_id,
@@ -1773,10 +1844,28 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
                 purpose="lighting_torch",
                 manual_arm=manual_arm,
             )
-            torch_clip = float(torch_analysis.get("highlight_clip_frac") or 0.0)
-            torch_luma = float(torch_analysis.get("mean_luma") or base_luma)
-            if torch_clip < 0.08 and torch_luma >= base_luma + 5.0:
-                chosen_torch = True
+            optics_mod = _load_prescan_optics()
+            if callable(getattr(optics_mod, "select_torch_setting", None)):
+                torch_sel = await asyncio.to_thread(
+                    _invoke_optics,
+                    "select_torch_setting",
+                    {"probes": [verify_analysis, torch_analysis]},
+                )
+                if isinstance(torch_sel.get("torch"), bool):
+                    chosen_torch = torch_sel["torch"]
+                ev_val = torch_sel.get("ev_bias")
+                if isinstance(ev_val, (int, float)) and not isinstance(ev_val, bool) and math.isfinite(float(ev_val)):
+                    chosen_ev_bias = round(max(EV_BIAS_MIN, min(EV_BIAS_MAX, float(ev_val))), 3)
+            else:
+                torch_clip_pct = float(
+                    torch_analysis["highlight_clipped_pct"]
+                    if torch_analysis.get("highlight_clipped_pct") is not None
+                    else float(torch_analysis.get("highlight_clip_frac") or 0.0) * 100.0
+                )
+                specular_pct = float(torch_analysis.get("specular_glare_pct") or 0.0)
+                torch_luma = float(torch_analysis.get("mean_luma") or base_luma)
+                if torch_clip_pct < 8.0 and specular_pct < 4.0 and torch_luma >= base_luma + 5.0:
+                    chosen_torch = True
 
         # Quick 3-point focus check
         focus_targets = [0.35, 0.55, 0.75]
@@ -1794,7 +1883,7 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
                 focus_mode="manual",
                 focus_position=f_pos,
                 torch=chosen_torch,
-                ev_bias=0.0,
+                ev_bias=chosen_ev_bias,
                 keep_optics=True,
                 settle_ms=settle_ms,
                 upload_timeout_s=upload_timeout_s,
@@ -1802,11 +1891,14 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
                 manual_arm=manual_arm,
                 record_focus_sample=True,
             )
+            sharp_val = f_analysis.get("roi_sharpness", f_analysis.get("sharpness"))
             focus_samples.append(
                 {
                     "probe_id": f_probe["id"],
                     "focus_position": f_pos,
-                    "sharpness": f_analysis.get("sharpness"),
+                    "roi_sharpness": sharp_val,
+                    "edge_p95_sharpness": f_analysis.get("edge_p95_sharpness"),
+                    "sharpness": sharp_val,
                     "zoom_factor": cur_zoom,
                     "analysis": f_analysis,
                 }
@@ -1818,6 +1910,7 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
             {
                 "focus_samples": focus_samples,
                 "samples": focus_samples,
+                "recommended_zoom": cur_zoom,
                 "zoom_factor": cur_zoom,
             },
         )
@@ -1827,13 +1920,14 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
         session_snap = load_session(session_id)
         ps_snap = _normalize_prescan_setup_state(session_snap.get("prescan_setup"))
         all_probes = list(ps_snap.get("probes") or [])
+        flat_all_probes = _flatten_probes_for_optics(all_probes)
         rig_cal = _resolve_rig_calibration(session_snap)
 
         built_plan = await asyncio.to_thread(
             _invoke_optics,
             "build_prescan_setup_plan",
             {
-                "probes": all_probes,
+                "probes": flat_all_probes,
                 "focus_samples": focus_samples,
                 "rig_calibration": rig_cal,
                 "session_data": session_snap,
@@ -1842,11 +1936,23 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
                 "focus_eval": focus_eval,
             },
         )
+        if verify_analysis.get("aruco_markers_visible") is not None:
+            aruco_vis = int(verify_analysis.get("aruco_markers_visible") or 0)
+        else:
+            aruco_candidates = [
+                int(fp.get("aruco_markers_visible") or 0)
+                for fp in flat_all_probes
+                if fp.get("aruco_markers_visible") is not None
+                and abs(float(fp.get("zoom_factor") or 0.0) - cur_zoom) <= 0.15
+            ]
+            aruco_vis = max(aruco_candidates) if aruco_candidates else 0
         cal_need = await asyncio.to_thread(
             _invoke_optics,
             "assess_calibration_need",
             {
-                "probes": all_probes,
+                "probes": flat_all_probes,
+                "recommended_zoom": cur_zoom,
+                "aruco_visible_at_zoom": aruco_vis,
                 "zoom_factor": cur_zoom,
                 "rig_calibration": rig_cal,
                 "session_data": session_snap,
@@ -1859,6 +1965,7 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
             "zoom_factor": cur_zoom,
             "torch": chosen_torch,
             "auto_torch": not chosen_torch,
+            "ev_bias": chosen_ev_bias,
         }
         if focus_eval.get("focus_mode") in ("auto", "manual"):
             merged_plan_raw["focus_mode"] = focus_eval["focus_mode"]
@@ -1872,7 +1979,19 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
             merged_plan_raw["focus_bracket_positions"] = focus_eval["focus_bracket_positions"]
 
         cal_needed = bool(
-            cal_need.get("calibration_needed", cal_need.get("needs_calibration", built_plan.get("calibration_needed", False)))
+            cal_need.get(
+                "needs_part_removal_calibration",
+                cal_need.get(
+                    "calibration_needed",
+                    cal_need.get(
+                        "needs_calibration",
+                        built_plan.get(
+                            "needs_part_removal_calibration",
+                            built_plan.get("calibration_needed", False),
+                        ),
+                    ),
+                ),
+            )
         )
         cal_reason = str(
             cal_need.get("reason")
@@ -1882,6 +2001,7 @@ async def _run_prescan_setup_orchestrator(session_id: str, scan_payload: Dict[st
         allow_override = bool(cal_need.get("allow_override", True))
 
         merged_plan_raw["calibration_needed"] = cal_needed
+        merged_plan_raw["needs_part_removal_calibration"] = cal_needed
         merged_plan_raw["calibration_reason"] = cal_reason
         recommended_plan = _normalize_plan_dict(merged_plan_raw, strict=False)
 
@@ -2183,23 +2303,41 @@ async def analyze_prescan_setup(
     data = load_session(session_id)
     ps = _normalize_prescan_setup_state(data.get("prescan_setup"))
     probes = body.get("probes") if isinstance(body.get("probes"), list) else list(ps.get("probes") or [])
+    if body.get("probe_ids") is not None:
+        if not isinstance(body["probe_ids"], list) or not all(isinstance(x, str) for x in body["probe_ids"]):
+            raise HTTPException(status_code=400, detail="probe_ids must be a list of strings")
+        allowed_ids = {x.strip() for x in body["probe_ids"] if x.strip()}
+        if allowed_ids:
+            probes = [
+                p for p in probes
+                if isinstance(p, dict) and str(p.get("id") or p.get("probe_id") or "") in allowed_ids
+            ]
+    camera_caps = body.get("camera_capabilities")
+    if camera_caps is not None and not isinstance(camera_caps, dict):
+        raise HTTPException(status_code=400, detail="camera_capabilities must be an object")
+
     focus_samples = (
         body.get("focus_samples")
         if isinstance(body.get("focus_samples"), list)
         else list(ps.get("focus_samples") or [])
     )
     rig_cal = _resolve_rig_calibration(data)
+    flat_probes = _flatten_probes_for_optics(probes)
+
+    analyze_kwargs: Dict[str, Any] = {
+        "probes": flat_probes,
+        "focus_samples": focus_samples,
+        "rig_calibration": rig_cal,
+        "session_data": data,
+        "target_fill": target_fill,
+    }
+    if camera_caps is not None:
+        analyze_kwargs["camera_capabilities"] = camera_caps
 
     raw_plan = await asyncio.to_thread(
         _invoke_optics,
         "build_prescan_setup_plan",
-        {
-            "probes": probes,
-            "focus_samples": focus_samples,
-            "rig_calibration": rig_cal,
-            "session_data": data,
-            "target_fill": target_fill,
-        },
+        analyze_kwargs,
     )
     recommended_plan = _normalize_plan_dict(raw_plan, strict=False)
 

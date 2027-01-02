@@ -672,3 +672,85 @@ def test_orchestrator_phase2_fine_zoom_stepdown_and_estop_cleanup(
         assert st_e["prescan_setup"]["pending_scan_payload"] is None
         assert ws_events[-4:] and any(e["msg"] == {"type": "set_zoom", "zoom": 1.0} for e in ws_events[-6:])
         assert any(e["msg"] == {"type": "set_torch", "enabled": False} for e in ws_events[-6:])
+
+
+def test_real_unmocked_prescan_optics_integration_and_override_skip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End-to-end unmocked integration: real `backend.prescan_optics` + routes + orchestrator + override_skip."""
+    # Confirm real module is loaded (never fallback)
+    optics_mod = prescan_routes._load_prescan_optics()
+    assert optics_mod.__name__ == "backend.prescan_optics"
+
+    _setup_isolated_server(tmp_path, monkeypatch)
+    ws_events: List[Dict[str, Any]] = []
+    # Small centered dark part on bright background (no ArUco markers) so real CV finds it and zooms > 1.25x
+    small_part_jpg = _make_jpeg_bytes(width=320, height=240, bg_rgb=(220, 220, 220), fg_box=(126, 94, 194, 146), fg_rgb=(45, 50, 58))
+    _install_auto_probe_upload_broadcast(monkeypatch, ws_events, jpeg_factory=lambda _m: small_part_jpg)
+
+    launched: List[Dict[str, Any]] = []
+
+    async def _fake_start(session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        launched.append({"session_id": session_id, "payload": dict(payload)})
+        return {"status": "running", "session_id": session_id}
+
+    monkeypatch.setitem(prescan_routes._CTX, "start_auto_scan", _fake_start)
+
+    with TestClient(server.app) as client:
+        sid = client.post(
+            "/api/sessions",
+            json={"name": "Real CV Part", "auto_pipeline": {"ai_prescan_setup": True}},
+        ).json()["id"]
+
+        # 1. Real POST /probe runs analyze_prescan_probe(image_rgb=...) from backend.prescan_optics
+        r_probe = client.post(
+            f"/api/sessions/{sid}/prescan-setup/probe",
+            json={"turntable_deg": 0.0, "arm_deg": 20.0, "zoom_factor": 1.0, "settle_ms": 0},
+        )
+        assert r_probe.status_code == 200, r_probe.text
+        an = r_probe.json()["probe"]["analysis"]
+        assert an["object_found"] is True
+        assert an["aruco_markers_visible"] == 0
+        assert "roi_sharpness" in an and "edge_margins" in an
+
+        # 2. Real POST /analyze filters by probe_ids, forwards camera_capabilities, and computes zoom > 1.25
+        pid = r_probe.json()["probe"]["id"]
+        r_an = client.post(
+            f"/api/sessions/{sid}/prescan-setup/analyze",
+            json={"probe_ids": [pid], "camera_capabilities": {"min_zoom": 0.5, "max_zoom": 5.0}},
+        )
+        assert r_an.status_code == 200, r_an.text
+        plan_an = r_an.json()["recommended_plan"]
+        assert plan_an["zoom_factor"] > 1.25
+        assert plan_an["needs_part_removal_calibration"] is True
+        assert plan_an["calibration_needed"] is True
+
+        # 3. Real orchestrator pauses cleanly at awaiting_part_removal (never silently skips calibration!)
+        r_start = client.post(
+            f"/api/sessions/{sid}/auto-scan/start",
+            json={"elevation_angles": [20.0, 45.0], "shots_per_ring": 6, "settle_ms": 0},
+        )
+        assert r_start.status_code == 200
+        _wait_until(
+            lambda: (
+                server.hub.prescan_setup_tasks.get(sid) is None
+                or server.hub.prescan_setup_tasks[sid].done()
+            ),
+            timeout_s=10.0,
+        )
+        st = client.get(f"/api/sessions/{sid}/prescan-setup/status").json()
+        assert st["status"] == "awaiting_part_removal", st
+        rec_zoom = st["prescan_setup"]["recommended_plan"]["zoom_factor"]
+        assert rec_zoom > 1.25
+        assert not launched
+
+        # 4. User override_skip locks continuous zoom and launches queued Auto-Scan cleanly
+        r_ov = client.post(
+            f"/api/sessions/{sid}/prescan-setup/calibration-ack",
+            json={"action": "override_skip", "user_note": "Scale already known"},
+        )
+        assert r_ov.status_code == 200, r_ov.text
+        assert r_ov.json()["applied_plan"]["zoom_factor"] == rec_zoom
+        assert r_ov.json()["applied_plan"]["calibration_overridden"] is True
+        assert len(launched) == 1
+        assert launched[0]["payload"]["skip_prescan_setup"] is True
