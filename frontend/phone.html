@@ -1710,6 +1710,8 @@
         torch_available: Boolean(caps.torch),
         zoom_factor: trackSettings.zoom ?? 1,
         zoom_stops: zoomChoices(caps.zoom),
+        min_zoom: caps.zoom?.min,
+        max_zoom: caps.zoom?.max,
         focus_supported: Boolean(hasManualFocus),
         focus_locked: Boolean(aeafLocked),
         focus_position: "auto",

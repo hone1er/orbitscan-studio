@@ -403,7 +403,7 @@ def test_poly_budget_routing_above_and_below_250k_and_cad_fast(
             assert b["max_polys"] == budget
             assert b["boxed_raw_requested"] is False
 
-        # 2. > 250k routes to 2-pass boxed .raw (NEVER silently to .custom)
+        # 2. > 250k routes to single-pass undecimated .raw by default (boxed opt-in via use_boxed_raw=True)
         for budget in (250_001, 350_000, 1_000_000, 5_000_000):
             server.hub.active_jobs.pop(sid, None)
             r = client.post(
@@ -414,11 +414,12 @@ def test_poly_budget_routing_above_and_below_250k_and_cad_fast(
             b = r.json()
             assert b["detail"] == "raw"
             assert b["max_polys"] == budget
-            assert b["boxed_raw_requested"] is True
+            assert b["high_poly_raw_requested"] is True
+            assert b["boxed_raw_requested"] is False
             assert b["cad_fast"] is False
             assert 3024 <= b["max_image_dim"] <= 3600
 
-        # 3. Explicit detail="custom" with > 250k (and cad_fast=False) also upgrades to boxed .raw
+        # 3. Explicit detail="custom" with > 250k (and cad_fast=False) also upgrades to single-pass .raw
         server.hub.active_jobs.pop(sid, None)
         r_cust = client.post(
             f"/api/sessions/{sid}/reconstruct",
@@ -426,7 +427,19 @@ def test_poly_budget_routing_above_and_below_250k_and_cad_fast(
         )
         assert r_cust.status_code == 200
         assert r_cust.json()["detail"] == "raw"
-        assert r_cust.json()["boxed_raw_requested"] is True
+        assert r_cust.json()["high_poly_raw_requested"] is True
+        assert r_cust.json()["boxed_raw_requested"] is False
+
+        # 3b. Opt-in use_boxed_raw=True enables 2-pass boxed .raw
+        server.hub.active_jobs.pop(sid, None)
+        r_opt = client.post(
+            f"/api/sessions/{sid}/reconstruct",
+            json={"engine": "realitykit", "detail": "full", "max_polys": 500_000, "use_boxed_raw": True},
+        )
+        assert r_opt.status_code == 200
+        assert r_opt.json()["detail"] == "raw"
+        assert r_opt.json()["high_poly_raw_requested"] is True
+        assert r_opt.json()["boxed_raw_requested"] is True
 
         # 4. Explicit cad_fast=True stays on .custom even above 250k
         server.hub.active_jobs.pop(sid, None)
@@ -439,7 +452,7 @@ def test_poly_budget_routing_above_and_below_250k_and_cad_fast(
         assert r_cf.json()["cad_fast"] is True
         assert r_cf.json()["boxed_raw_requested"] is False
 
-        # 5. extreme_multi preset (detail="raw", max_polys=1_000_000) enables boxed .raw
+        # 5. extreme_multi preset (detail="raw", max_polys=1_000_000) enables single-pass high_poly .raw
         server.hub.active_jobs.pop(sid, None)
         r_pre = client.post(
             f"/api/sessions/{sid}/reconstruct",
@@ -447,7 +460,8 @@ def test_poly_budget_routing_above_and_below_250k_and_cad_fast(
         )
         assert r_pre.status_code == 200
         assert r_pre.json()["detail"] == "raw"
-        assert r_pre.json()["boxed_raw_requested"] is True
+        assert r_pre.json()["high_poly_raw_requested"] is True
+        assert r_pre.json()["boxed_raw_requested"] is False
         assert 3024 <= r_pre.json()["max_image_dim"] <= 3600
 
 
@@ -491,7 +505,7 @@ def test_16gb_rackmac_pixel_cap_and_unsafe_raw_guard(
         }
 
     async def _run() -> None:
-        # 1. 16 GB host + 48 frames + max_polys=2M -> boxed .raw safely capped to 3600 px (allowed)
+        # 1. 16 GB host + 48 frames + max_polys=2M -> single-pass .raw safely capped to 3600 px (allowed)
         monkeypatch.setattr(server, "get_host_resources", lambda: {"ram_total_mb": 16384.0, "ram_available_mb": 9000.0})
         server.hub.active_jobs.clear()
         job_48 = await server._launch_reconstruction_job(
@@ -500,10 +514,11 @@ def test_16gb_rackmac_pixel_cap_and_unsafe_raw_guard(
             preloaded_data=_make_data(48),
         )
         assert job_48["detail"] == "raw"
-        assert job_48["boxed_raw_requested"] is True
+        assert job_48["high_poly_raw_requested"] is True
+        assert job_48["boxed_raw_requested"] is False
         assert job_48["max_image_dim"] == 3600
 
-        # 2. 16 GB host + 96 frames + max_polys=2M -> boxed .raw capped tighter to 3024 px
+        # 2. 16 GB host + 96 frames + max_polys=2M -> single-pass .raw capped tighter to 3024 px
         server.hub.active_jobs.clear()
         job_96 = await server._launch_reconstruction_job(
             "scan_cap",
@@ -511,7 +526,8 @@ def test_16gb_rackmac_pixel_cap_and_unsafe_raw_guard(
             preloaded_data=_make_data(96),
         )
         assert job_96["detail"] == "raw"
-        assert job_96["boxed_raw_requested"] is True
+        assert job_96["high_poly_raw_requested"] is True
+        assert job_96["boxed_raw_requested"] is False
         assert job_96["max_image_dim"] == 3024
 
         # 3. 32 GB host + 48 frames + max_polys=2M -> allows 4032 px
@@ -523,7 +539,8 @@ def test_16gb_rackmac_pixel_cap_and_unsafe_raw_guard(
             preloaded_data=_make_data(48),
         )
         assert job_32g["detail"] == "raw"
-        assert job_32g["boxed_raw_requested"] is True
+        assert job_32g["high_poly_raw_requested"] is True
+        assert job_32g["boxed_raw_requested"] is False
         assert job_32g["max_image_dim"] == 4032
 
         # 4. 16 GB host + 48 frames + explicit unclamped max_image_dim=0 without allow_unsafe_raw -> HTTP 400
@@ -660,7 +677,20 @@ if "--poses-only" in args:
 (out_dir / "obj").mkdir(parents=True, exist_ok=True)
 (out_dir / "obj" / "model.obj").write_text("v 0 0 0\\nv 1 0 0\\nv 0 1 0\\nf 1 2 3\\n", encoding="utf-8")
 if "--export-poses" in args:
-    pathlib.Path(args[args.index("--export-poses") + 1]).write_text(json.dumps({{"poses": []}}), encoding="utf-8")
+    staged_imgs = sorted(p.name for p in in_dir.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    p2_recs = []
+    for idx, name in enumerate(staged_imgs):
+        pos = None
+        for orig, p_xyz in scene_map["rk_pos_by_orig"].items():
+            if name.endswith(orig):
+                pos = list(p_xyz)
+                break
+        if pos is None:
+            pos = [float(idx), 0.0, 0.0]
+        if mode == "drift_pass2":
+            pos[1] += 0.2405
+        p2_recs.append({{"id": idx, "filename": name, "position": pos, "rotation_quat_xyzw": [0.0, 0.0, 0.0, 1.0]}})
+    pathlib.Path(args[args.index("--export-poses") + 1]).write_text(json.dumps({{"poses": p2_recs}}), encoding="utf-8")
 print(json.dumps({{"event": "progress", "fraction": 0.5}}), flush=True)
 print(json.dumps({{"event": "completed", "bbox_applied": "--bbox-json" in args}}), flush=True)
 """,
@@ -740,7 +770,7 @@ print(json.dumps({{"event": "completed", "bbox_applied": "--bbox-json" in args}}
         assert saved["boxed_raw_used"] is True
         assert saved["boxed_raw_fallback_reason"] is None
         assert isinstance(saved["bbox_summary"], dict)
-        assert saved["bbox_summary"]["mat_bounds_mm"]["z_min"] == pytest.approx(0.5, abs=1e-3)
+        assert saved["bbox_summary"]["mat_bounds_mm"]["z_min"] == pytest.approx(-10.0, abs=1e-3)
 
         # Case B: Sim(3) fails in Pass 1 -> safe fallback to unboxed .raw with telemetry reason
         invocations_log.unlink()
@@ -780,6 +810,44 @@ print(json.dumps({{"event": "completed", "bbox_applied": "--bbox-json" in args}}
         assert saved_fb["bbox_summary"] is None
         assert isinstance(saved_fb["boxed_raw_fallback_reason"], str)
         assert saved_fb["boxed_raw_fallback_reason"].startswith("sim3_failed:")
+
+        # Case C: Pass-2 frame drifts (+103 mm equivalent in Y) -> automatic fallback to unboxed .raw
+        invocations_log.unlink()
+        mode_flag.write_text("drift_pass2", encoding="utf-8")
+        server.hub.active_jobs[sid] = {
+            "status": "running",
+            "stage": "staging",
+            "progress": 0.02,
+            "boxed_raw_requested": True,
+            "boxed_raw_used": False,
+            "bbox_summary": None,
+            "boxed_raw_fallback_reason": None,
+            "log": ["init"],
+        }
+        await server._run_reconstruction_pipeline(
+            session_id=sid,
+            selected_frames=frames,
+            engine="realitykit",
+            detail="raw",
+            sensitivity="high",
+            object_masking=False,
+            use_lens_undistort=False,
+            z_crop_mm=0.45,
+            cpu_mode="max",
+            max_image_dim=3600,
+            detect_aruco_mat=True,
+            cad_fast=False,
+            max_polys=2_000_000,
+            engine_capabilities=caps_v2,
+        )
+        inv_drift = json.loads(invocations_log.read_text(encoding="utf-8"))
+        assert len(inv_drift) == 3  # Pass 1, Pass 2 boxed (rejected), Pass 3 unboxed fallback
+        assert "--poses-only" in inv_drift[0]
+        assert "--bbox-json" in inv_drift[1]
+        assert "--bbox-json" not in inv_drift[2]
+        saved_drift = server._load_session(sid)["reconstruction"]
+        assert saved_drift["boxed_raw_used"] is False
+        assert str(saved_drift["boxed_raw_fallback_reason"]).startswith("pass2_frame_drift_")
 
     asyncio.run(_run_both())
 
@@ -843,31 +911,38 @@ def test_swift_cli_boxed_raw_flags_and_validation(tmp_path: Path) -> None:
     assert "symlink" in sym_ev["message"].lower()
 
 
-def test_swift_obb_converts_world_center_to_local_frame() -> None:
-    """BoxedRawHelpers.swift must rotate world-space `parsed.center` into local frame before constructing OrientedBoundingBox."""
+def test_swift_obb_preserves_world_space_center() -> None:
+    """BoxedRawHelpers.swift must pass world-space `parsed.center` directly to BoundingBox (never pre-rotate)."""
     swift_src = (ROOT / "swift-engine" / "Sources" / "OrbitScanEngine" / "BoxedRawHelpers.swift").read_text(encoding="utf-8")
-    assert "let localCenter = parsed.rotation.inverse.act(parsed.center)" in swift_src
-    assert "BoundingBox(min: localCenter - half, max: localCenter + half)" in swift_src
-    assert "BoundingBox(min: parsed.center - half, max: parsed.center + half)" not in swift_src
+    assert "BoundingBox(min: parsed.center - half, max: parsed.center + half)" in swift_src
+    assert "parsed.rotation.inverse.act(parsed.center)" not in swift_src
+    assert "let localCenter" not in swift_src
 
-    # Verify mathematical equivalence against obb_corners_world() for non-zero center + non-identity rotation.
-    center_world = np.array([10.0, 3.0, -5.0], dtype=np.float64)
-    extent = np.array([4.0, 2.0, 1.0], dtype=np.float64)
-    half = 0.5 * extent
-    rot = _euler_xyz_matrix(22.0, -47.0, 61.0)
-    quat = boxed_raw.rotation_matrix_to_quat_xyzw(rot)
-    r_mat = boxed_raw.quat_xyzw_to_rotation_matrix(quat)
 
-    local_center = r_mat.T @ center_world
-    signs = np.array(
-        [[sx, sy, sz] for sz in (-1.0, 1.0) for sy in (-1.0, 1.0) for sx in (-1.0, 1.0)],
-        dtype=np.float64,
-    )
-    local_corners = local_center[None, :] + signs * half[None, :]
-    # RealityKit transforms OrientedBoundingBox corners by p_world = q.act(p_local).
-    rk_world_corners = local_corners @ r_mat.T
-    expected_corners = boxed_raw.obb_corners_world(center_world, extent, quat)
+def test_verify_pass2_boxed_raw_alignment_detects_drift(tmp_path: Path) -> None:
+    """Pass-2 median pose shift > 15 mm triggers fallback; aligned Pass-2 passes cleanly."""
+    p1 = tmp_path / "p1.json"
+    p2_ok = tmp_path / "p2_ok.json"
+    p2_drift = tmp_path / "p2_drift.json"
 
-    np.testing.assert_allclose(rk_world_corners.mean(axis=0), center_world, atol=1e-9)
-    for pt in expected_corners:
-        assert np.min(np.linalg.norm(rk_world_corners - pt[None, :], axis=1)) < 1e-9
+    base_poses = [
+        {"id": i, "filename": f"f{i}.jpg", "position": [0.1 * i, 0.2, 0.3], "rotation_quat_xyzw": [0, 0, 0, 1]}
+        for i in range(6)
+    ]
+    drifted_poses = [
+        {"id": i, "filename": f"f{i}.jpg", "position": [0.1 * i, 0.2 + 0.2405, 0.3], "rotation_quat_xyzw": [0, 0, 0, 1]}
+        for i in range(6)
+    ]
+    p1.write_text(json.dumps({"poses": base_poses}), encoding="utf-8")
+    p2_ok.write_text(json.dumps({"poses": base_poses}), encoding="utf-8")
+    p2_drift.write_text(json.dumps({"poses": drifted_poses}), encoding="utf-8")
+
+    summary = {"sim3": {"scale_mm_per_rk": 420.0}}
+    ok_res = boxed_raw.verify_pass2_boxed_raw_alignment(p1, p2_ok, summary, max_drift_mm=15.0)
+    assert ok_res["ok"] is True
+    assert ok_res["drift_mm"] == pytest.approx(0.0, abs=1e-3)
+
+    drift_res = boxed_raw.verify_pass2_boxed_raw_alignment(p1, p2_drift, summary, max_drift_mm=15.0)
+    assert drift_res["ok"] is False
+    assert drift_res["drift_mm"] == pytest.approx(101.01, abs=0.5)
+    assert str(drift_res["reason"]).startswith("pass2_frame_drift_")

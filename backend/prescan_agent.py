@@ -232,7 +232,7 @@ def _format_camera_caps(hub: Any, session_id: str) -> Dict[str, Any]:
     dev = devices[0] if devices else {}
     raw_caps = dev.get("camera_capabilities") if isinstance(dev.get("camera_capabilities"), dict) else {}
     caps: Dict[str, Any] = dict(raw_caps)
-    for k in ("zoom_stops", "available_zooms", "min_zoom", "max_zoom", "focus_supported", "torch_available"):
+    for k in ("zoom_stops", "available_zooms", "min_zoom", "max_zoom", "zoom_factor", "lens", "focus_supported", "torch_available"):
         if k in dev and k not in caps:
             caps[k] = dev[k]
     if "supports_manual_focus" not in caps and "focus_supported" in dev:
@@ -269,7 +269,8 @@ def build_prescan_agent_prompt(
         "Your job is to inspect the actual part on the turntable visually and choose the optimal capture setup:",
         "1. Call `prescan_setup_status` first to inspect rig/phone readiness, camera capabilities, and whether metric calibration is already locked (`has_rig_calibration` / `has_prescan_scale_reference`).",
         f"2. Capture strategic probes with `probe_prescan_view` (`zoom_factor` supports fine continuous 0.01 precision across `0.50..8.00`, e.g. `1.37`, `1.73`, `2.42` — NEVER restrict yourself to 0.5/1/2/4 stops unless optimal). Scan elevations planned: `{angles_str}` (`manual_arm={manual_arm}`).",
-        "3. Visually inspect every returned probe image: find the part, ensure it stays fully inside the frame with comfortable margin across ALL scan angles/elevations, maximize sensor fill without clipping edges, check exposure & specular glare before enabling `torch`, and evaluate focus sharpness (optionally sweep manual `focus_position` 0.0..1.0 and use `focus_bracket_count` 1..5 if depth of field is shallow at close zoom).",
+        "   - Always inspect `actual_camera_zoom`, `actual_lens`, and `zoom_mismatch_warning` on every `probe_prescan_view` response! If a requested zoom `< 1.0` (e.g. `0.86`) stayed on `1.0×` `wide`, request the exact `0.50` ultra-wide stop (`zoom_factor: 0.5`) so the iPhone actually switches to its ultra-wide lens.",
+        "3. Visually inspect every returned probe image: find the part, ensure it stays fully inside the frame with comfortable margin across ALL scan angles/elevations, maximize sensor fill without clipping edges, check exposure & specular glare before enabling `torch`, and evaluate focus sharpness ON THE PART's own raised/near edges (not the platter or ArUco markers behind it). For deep/tall parts, prefer `focus_mode=\"auto\"` or multi-plane focus bracketing (`focus_bracket_count` 1..5) over locking manual focus on the platter.",
         "4. `run_prescan_optics_analysis` is available as an OPTIONAL deterministic CV helper tool if you want OpenCV bounding-box, margin, sharpness, glare, or suggested-zoom measurements to complement your visual judgment — it is strictly optional; you decide.",
         "5. Keep probing practical (typically 3–10 probes total). Immediately stop if an E-stop or hardware error occurs.",
         "6. Decide whether empty-platter metric calibration is needed:",

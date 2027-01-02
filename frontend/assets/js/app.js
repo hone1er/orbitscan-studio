@@ -6809,12 +6809,12 @@ import {
           ...baseInfo,
           tone: lowRamHost ? "danger" : "caution",
           badge: lowRamHost ? "Raw · Swap Risk" : "Raw · Uncapped",
-          headline: "Raw MVS ignores any polygon cap — un-decimated full scene (platter included).",
+          headline: "Raw MVS ignores any polygon cap — single-pass undecimated full scene (all ArUco markers kept).",
           speedNote: "Slowest · ~3–10 min depending on photo count.",
           resourceNote: lowRamHost
-            ? `Heavy RAM/swap risk on this ${ramGb} GB Mac (use Full + 350K–2M Poly Budget for platter-cropped 2-Pass Boxed .raw) · STL ~150–600+ MB.`
+            ? `Heavy RAM/swap risk on this ${ramGb} GB Mac (use Full + 350K–2M Poly Budget for Undecimated .raw with safe image caps) · STL ~150–600+ MB.`
             : `High RAM usage on this ${ramGb} GB Mac · STL ~150–600+ MB.`,
-          footnote: `${previewNote} Prefer 2-Pass Boxed .raw via Poly Budget (>250K) to crop out the platter and enforce 16 GB RackMac safe image caps.${photoNote}`,
+          footnote: `${previewNote} Prefer Poly Budget (>250K) to enforce 16 GB RackMac safe image caps (3024–3600 px) and keep all platter ArUco markers for ±0.3 mm calibration.${photoNote}`,
         };
       }
 
@@ -6826,7 +6826,7 @@ import {
           ...baseInfo,
           tone: "info",
           headline,
-          footnote: `Budgets ≤250K use RealityKit Full / .custom. Choose 350K–5M (>250K) to route to 2-Pass Boxed RealityKit .raw (crops out the platter so triangles go to your part). ${previewNote}${photoNote}`,
+          footnote: `Budgets ≤250K use RealityKit Full / .custom. Choose 350K–5M (>250K) to route to Single-Pass Undecimated RealityKit .raw (breaks the 250K .custom cap). ${previewNote}${photoNote}`,
         };
       }
 
@@ -6839,7 +6839,7 @@ import {
           headline: `RealityKit .custom cap at ${label} tris (single-pass · diffuse texture kept for ArUco calibration).`,
           speedNote: "Fast · ~1–2 min (similar to Full preset).",
           resourceNote: "Low-to-moderate RAM (~3–4 GB) · STL ~5–18 MB.",
-          footnote: `Budgets ≤250K run single-pass RealityKit .custom / Full. Select >250K (350K–5M) to route to 2-Pass Boxed RealityKit .raw for platter-cropped high density. ${previewNote}${photoNote}`,
+          footnote: `Budgets ≤250K run single-pass RealityKit .custom / Full. Select >250K (350K–5M) to route to Single-Pass Undecimated RealityKit .raw for high density. ${previewNote}${photoNote}`,
         };
       }
 
@@ -6847,13 +6847,13 @@ import {
         return {
           ...baseInfo,
           tone: "info",
-          badge: `${label} · 2-Pass Boxed .raw`,
-          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — crops out the platter so triangles go to the part.`,
-          speedNote: "2-Pass build · ~2–4 min (Pass 1 tight OBB → Pass 2 boxed .raw).",
+          badge: `${label} · Undecimated .raw`,
+          headline: `Single-Pass Undecimated RealityKit .raw targeting ${label} tris — breaks the 250K .custom cap and keeps all platter ArUco markers.`,
+          speedNote: "Single-pass build · ~2–4 min (safe image caps active).",
           resourceNote: lowRamHost
-            ? `Moderate RAM (~5–8 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps · STL ~18–30 MB.`
+            ? `Moderate RAM (~5–8 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps (3024–3600 px) · STL ~18–30 MB.`
             : `Moderate RAM (~5–8 GB) · STL ~18–30 MB.`,
-          footnote: `Budgets >250K route to 2-Pass Boxed RealityKit .raw instead of .custom so triangles concentrate on your part rather than the platter. ${previewNote}${photoNote}`,
+          footnote: `Budgets >250K route to Single-Pass Undecimated RealityKit .raw (no 2-pass frame drift), preserving all platter ArUco markers for ±0.3 mm calibration. ${previewNote}${photoNote}`,
         };
       }
 
@@ -6861,13 +6861,13 @@ import {
         return {
           ...baseInfo,
           tone: "caution",
-          badge: `${label} · 2-Pass Boxed .raw`,
-          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — platter cropped for sharper edges & fine detail.`,
-          speedNote: "High Density 2-Pass · ~3–6 min (~1.5–2.5× Full preset).",
+          badge: `${label} · Undecimated .raw`,
+          headline: `Single-Pass Undecimated RealityKit .raw targeting ${label} tris — full detail with ±0.3 mm platter calibration.`,
+          speedNote: "High Density single-pass · ~3–7 min (~1.5–2.5× Full preset).",
           resourceNote: lowRamHost
-            ? `Moderate-to-high RAM (~7–10 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps · STL ~50–80 MB.`
+            ? `Moderate-to-high RAM (~7–10 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps (3024–3600 px) · STL ~50–80 MB.`
             : `Moderate-to-high RAM (~7–10 GB) · STL ~50–80 MB.`,
-          footnote: `Budgets >250K route to 2-Pass Boxed RealityKit .raw (Pass 1 fits the part OBB, Pass 2 builds tight .raw). ${previewNote}${photoNote}`,
+          footnote: `Budgets >250K route to Single-Pass Undecimated RealityKit .raw (breaking the 250K .custom cap) while preserving all platter ArUco markers for calibration. ${previewNote}${photoNote}`,
         };
       }
 
@@ -6875,26 +6875,26 @@ import {
         return {
           ...baseInfo,
           tone: lowRamHost ? "danger" : "caution",
-          badge: `${label} · 2-Pass Boxed .raw`,
-          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — step up gradually (350K → 1M → 2M → 3.5M).`,
-          speedNote: "Ultra Dense 2-Pass · ~5–10 min (~2.5–4× Full preset).",
+          badge: `${label} · Undecimated .raw`,
+          headline: `Single-Pass Undecimated RealityKit .raw targeting ${label} tris — step up gradually (350K → 1M → 2M → 3.5M).`,
+          speedNote: "Ultra Dense single-pass · ~5–10 min (~2.5–4× Full preset).",
           resourceNote: lowRamHost
             ? `High RAM (~9–13 GB) & swap risk on this ${ramGb} GB Mac · 16 GB RackMac safe image caps active · STL ~100–180 MB.`
             : `High RAM (~9–13 GB) · STL ~100–180 MB.`,
-          footnote: `Routes through 2-Pass Boxed RealityKit .raw (platter cropped); actual density depends on photo sharpness and safe image caps. ${previewNote}${photoNote}`,
+          footnote: `Routes through Single-Pass Undecimated RealityKit .raw; actual density depends on photo sharpness and safe image caps. ${previewNote}${photoNote}`,
         };
       }
 
       return {
         ...baseInfo,
         tone: "danger",
-        badge: `${label} · Experimental 2-Pass .raw`,
-        headline: `Experimental 2-Pass Boxed RealityKit .raw target (${label} tris) — actual density is bounded by photo sharpness & safe image caps.`,
+        badge: `${label} · Experimental .raw`,
+        headline: `Experimental Single-Pass Undecimated RealityKit .raw (${label} tris) — actual density is bounded by photo sharpness & safe image caps.`,
         speedNote: "Experimental Extreme · ~6–15 min (~3–8× Full preset); slower CAD-agent & slicer loads.",
         resourceNote: lowRamHost
           ? `Heavy RAM/swap risk (11–14+ GB) on this ${ramGb} GB Mac · 16 GB RackMac safe image caps enforce memory safety · STL ~200–400+ MB.`
           : `Very heavy RAM/CPU usage on this ${ramGb} GB Mac · STL ~200–400+ MB.`,
-        footnote: `RealityKit .custom cannot hit multi-million budgets; budgets >250K route through 2-Pass Boxed .raw (platter cropped, practical ceiling ~3.5M–5M tris on 16 GB Macs). ${previewNote}${photoNote}`,
+        footnote: `RealityKit .custom cannot hit multi-million budgets; budgets >250K route through Single-Pass Undecimated RealityKit .raw (platter ArUco markers preserved for ±0.3 mm calibration). ${previewNote}${photoNote}`,
       };
     }
 

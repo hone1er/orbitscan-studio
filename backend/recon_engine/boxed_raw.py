@@ -828,7 +828,7 @@ def compute_platter_aligned_obb(
     x_max = min(+max_xy_bound, x_hi + xy_pad)
     y_min = max(-max_xy_bound, y_lo - xy_pad)
     y_max = min(+max_xy_bound, y_hi + xy_pad)
-    z_min = float(z_platter_mm) + max(0.0, float(z_floor_clearance_mm))
+    z_min = float(z_platter_mm) + float(z_floor_clearance_mm)
     z_max = max(z_min + 3.0, z_top + z_pad)
 
     ex = x_max - x_min
@@ -882,7 +882,7 @@ def compute_platter_aligned_obb(
         "z_max": round(z_max, 3),
         "extent_mm": [round(ex, 3), round(ey, 3), round(ez, 3)],
         "z_platter_mm": round(float(z_platter_mm), 3),
-        "z_floor_clearance_mm": round(max(0.0, float(z_floor_clearance_mm)), 3),
+        "z_floor_clearance_mm": round(float(z_floor_clearance_mm), 3),
         "mat_radius_mm": round(eff_mat_radius, 3),
     }
 
@@ -987,3 +987,87 @@ def build_and_write_bbox_json(
         return None, {"ok": False, "reason": f"bbox_write_failed:{exc}", "summary": None}
 
     return target, diag
+
+
+def verify_pass2_boxed_raw_alignment(
+    pass1_poses_path: Optional[Path],
+    pass2_poses_path: Optional[Path],
+    bbox_summary: Optional[Dict[str, Any]],
+    *,
+    max_drift_mm: float = 15.0,
+) -> Dict[str, Any]:
+    """Verify Pass-2 RealityKit poses stayed in Pass-1's world frame so the OBB did not clip the part."""
+    if pass1_poses_path is None or pass2_poses_path is None:
+        return {"ok": False, "drift_mm": None, "matched_poses": 0, "reason": "pass2_poses_missing"}
+
+    p1_list = load_rk_poses(Path(pass1_poses_path))
+    p2_list = load_rk_poses(Path(pass2_poses_path))
+    if not p1_list or not p2_list:
+        return {"ok": False, "drift_mm": None, "matched_poses": 0, "reason": "pass2_poses_empty"}
+
+    p1_map: Dict[str, np.ndarray] = {}
+    for entry in p1_list:
+        pos = _extract_rk_pose_position(entry)
+        fname = str(entry.get("filename") or entry.get("id") or "").strip()
+        if pos is not None and fname:
+            p1_map[Path(fname).name.lower()] = pos
+
+    deltas: List[np.ndarray] = []
+    for entry in p2_list:
+        pos2 = _extract_rk_pose_position(entry)
+        fname = str(entry.get("filename") or entry.get("id") or "").strip()
+        if pos2 is None or not fname:
+            continue
+        pos1 = p1_map.get(Path(fname).name.lower())
+        if pos1 is not None:
+            deltas.append(pos2 - pos1)
+
+    if len(deltas) < DEFAULT_MIN_MATCHED_POSES:
+        return {
+            "ok": False,
+            "drift_mm": None,
+            "matched_poses": len(deltas),
+            "reason": f"pass2_insufficient_matched_poses:{len(deltas)}",
+        }
+
+    delta_arr = np.vstack(deltas)
+    med_delta = np.median(delta_arr, axis=0)
+    drift_rk = float(np.linalg.norm(med_delta))
+    scale_mm = None
+    if isinstance(bbox_summary, dict):
+        sim3_obj = bbox_summary.get("sim3") if isinstance(bbox_summary.get("sim3"), dict) else {}
+        raw_scale = sim3_obj.get("scale_mm_per_rk") or bbox_summary.get("scale_mm_per_rk")
+        if isinstance(raw_scale, (int, float)) and not isinstance(raw_scale, bool) and float(raw_scale) > 0.0:
+            scale_mm = float(raw_scale)
+    if scale_mm is None and pass1_poses_path is not None:
+        bbox_cand = Path(pass1_poses_path).parent / "rk_bbox.json"
+        if not _is_symlink_or_parent_symlink(bbox_cand) and bbox_cand.is_file():
+            try:
+                raw_bb = json.loads(bbox_cand.read_text(encoding="utf-8"))
+                raw_sc = ((raw_bb.get("sim3") or {}).get("scale_mm_per_rk")) if isinstance(raw_bb, dict) else None
+                if isinstance(raw_sc, (int, float)) and not isinstance(raw_sc, bool) and float(raw_sc) > 0.0:
+                    scale_mm = float(raw_sc)
+            except (OSError, ValueError):
+                pass
+
+    if scale_mm is not None and math.isfinite(scale_mm):
+        drift_mm = round(drift_rk * scale_mm, 3)
+        ok = drift_mm <= float(max_drift_mm)
+        reason = "ok" if ok else f"pass2_frame_drift_{drift_mm:.1f}mm_gt_{float(max_drift_mm):.1f}mm"
+        return {
+            "ok": ok,
+            "drift_mm": drift_mm,
+            "drift_rk": round(drift_rk, 5),
+            "matched_poses": len(deltas),
+            "reason": reason,
+        }
+
+    ok = drift_rk <= 0.035
+    reason = "ok" if ok else f"pass2_frame_drift_{drift_rk:.4f}rk_gt_0.035rk"
+    return {
+        "ok": ok,
+        "drift_mm": None,
+        "drift_rk": round(drift_rk, 5),
+        "matched_poses": len(deltas),
+        "reason": reason,
+    }

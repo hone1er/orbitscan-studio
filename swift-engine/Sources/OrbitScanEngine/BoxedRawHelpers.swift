@@ -93,11 +93,10 @@ func loadOrientedBoundingBoxJSON(from url: URL) throws -> ParsedOrientedBox {
 @available(macOS 14.0, *)
 func makeRequestGeometry(from parsed: ParsedOrientedBox) -> PhotogrammetrySession.Request.Geometry {
     let half = parsed.extent * 0.5
-    // RealityKit's OrientedBoundingBox rotates `boundingBox` about the origin (`p_world = q.act(p_local)`),
-    // so transform world-space `parsed.center` into the OBB's rotated local frame first while keeping
-    // `Request.Geometry.transform` at identity (preserving the session's world coordinate frame).
-    let localCenter = parsed.rotation.inverse.act(parsed.center)
-    let box = BoundingBox(min: localCenter - half, max: localCenter + half)
+    // RealityKit's OrientedBoundingBox keeps `boundingBox.center` in world coordinates and rotates
+    // only the box's axes around `boundingBox.center` (verified empirically on Pass-2 output mesh).
+    // Do NOT pre-rotate `parsed.center` by `parsed.rotation.inverse`.
+    let box = BoundingBox(min: parsed.center - half, max: parsed.center + half)
     let obb = OrientedBoundingBox(orientation: parsed.rotation, boundingBox: box)
     return PhotogrammetrySession.Request.Geometry(orientedBounds: obb)
 }

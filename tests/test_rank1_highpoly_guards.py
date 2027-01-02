@@ -244,7 +244,7 @@ def test_high_poly_guard_allows_explicit_opt_in() -> None:
 
 
 def test_poly_budget_ui_copy_is_truthful_and_has_no_innerhtml() -> None:
-    """index.html dropdown & app.js impact helper accurately describe <=250K .custom vs >250K 2-Pass Boxed .raw."""
+    """index.html dropdown & app.js impact helper accurately describe <=250K .custom vs >250K Undecimated .raw."""
     repo_root = Path(__file__).resolve().parents[1]
     index_html = (repo_root / "frontend" / "index.html").read_text(encoding="utf-8")
     app_js = (repo_root / "frontend" / "assets" / "js" / "app.js").read_text(encoding="utf-8")
@@ -255,10 +255,10 @@ def test_poly_budget_ui_copy_is_truthful_and_has_no_innerhtml() -> None:
     budget_html = index_html[start:end]
 
     assert "RealityKit Full ~250K" in budget_html
-    assert "350K tris — 2-Pass Boxed .raw" in budget_html
-    assert "5.0M tris — 2-Pass Boxed .raw" in budget_html
+    assert "350K tris — Undecimated .raw" in budget_html
+    assert "5.0M tris — Undecimated .raw" in budget_html
     assert "25K – 10M tris" not in budget_html
-    assert "2-Pass Boxed .raw" in budget_html
+    assert "Undecimated .raw" in budget_html
 
     # Extract Poly Budget impact helper block from app.js
     js_start = app_js.index("function _describeTruthfulPolyImpact")
@@ -266,7 +266,7 @@ def test_poly_budget_ui_copy_is_truthful_and_has_no_innerhtml() -> None:
     budget_js = app_js[js_start:js_end]
 
     assert "RealityKit .custom" in budget_js
-    assert "2-Pass Boxed RealityKit .raw" in budget_js
+    assert "Single-Pass Undecimated RealityKit .raw" in budget_js
     assert "platter" in budget_js.lower()
     assert "16 GB RackMac safe image caps" in budget_js
     assert "innerHTML" not in budget_js

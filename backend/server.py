@@ -5469,6 +5469,7 @@ async def _ingest_frame(
             file=file,
             depth_file=depth_file,
             depth_meta=depth_meta,
+            camera_meta=camera_meta,
             device_name=device_name,
             capture_skew_ms=capture_skew_ms,
         )
@@ -13693,6 +13694,8 @@ async def _launch_reconstruction_job(
             max_polys = 0
     _rk_custom_poly_ceiling = 250_000
     is_rk_route = engine in ("auto", "realitykit")
+    use_boxed_raw = _parse_strict_bool(payload, "use_boxed_raw", False)
+    high_poly_raw_requested = False
     boxed_raw_requested = False
     if detail == "custom" and max_polys == 0:
         max_polys = _rk_custom_poly_ceiling if cad_fast else 500_000
@@ -13701,10 +13704,14 @@ async def _launch_reconstruction_job(
             detail = "custom"
     elif max_polys > _rk_custom_poly_ceiling and is_rk_route:
         # RealityKit `.custom` hard-clamps scene meshes at 250k triangles.
-        # Route >250k budgets under RealityKit to 2-pass boxed `.raw` instead.
+        # Route >250k budgets under RealityKit to single-pass undecimated `.raw` by default
+        # (avoiding Pass-1 -> Pass-2 world-frame drift), with opt-in `use_boxed_raw=True` for 2-pass OBB.
         if explicit_max_polys or detail in ("raw", "custom"):
             detail = "raw"
-            boxed_raw_requested = True
+            high_poly_raw_requested = True
+            boxed_raw_requested = bool(use_boxed_raw)
+    elif use_boxed_raw and is_rk_route and detail == "raw":
+        boxed_raw_requested = True
     elif explicit_max_polys and 0 < max_polys <= _rk_custom_poly_ceiling and detail != "raw" and engine_caps.custom_detail_supported:
         detail = "custom"
     raw_sens = payload.get("sensitivity")
@@ -13730,10 +13737,10 @@ async def _launch_reconstruction_job(
     explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None:
-        if boxed_raw_requested:
+        if high_poly_raw_requested or boxed_raw_requested:
             host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
             if host_ram_gb <= 16.5:
-                # Preserve 16 GB RackMac pixel-budget cap (3024–3600 px) so boxed `.raw` never OOMs/swaps.
+                # Preserve 16 GB RackMac pixel-budget cap (3024–3600 px) so high-poly `.raw` never OOMs/swaps.
                 raw_max_dim = 3024 if (background_blur_mask or len(pass_frames) >= 96) else 3600
             elif preset_obj is not None and preset_obj.max_image_dim > 0:
                 raw_max_dim = preset_obj.max_image_dim
@@ -13840,8 +13847,9 @@ async def _launch_reconstruction_job(
         selected_frames=selected_frames,
     )
     if eff_engine_for_gate != "realitykit":
+        high_poly_raw_requested = False
         boxed_raw_requested = False
-    if boxed_raw_requested and not explicit_max_dim:
+    if (high_poly_raw_requested or boxed_raw_requested) and not explicit_max_dim:
         host_res_box = get_host_resources()
         total_ram_mb_box = float(host_res_box.get("ram_total_mb") or 0.0)
         host_ram_gb_box = (total_ram_mb_box / 1024.0) if total_ram_mb_box > 0.0 else 16.0
@@ -13938,6 +13946,7 @@ async def _launch_reconstruction_job(
         "preset": preset_obj.id if preset_obj else None,
         "cad_fast": cad_fast,
         "max_polys": max_polys,
+        "high_poly_raw_requested": high_poly_raw_requested,
         "boxed_raw_requested": boxed_raw_requested,
         "boxed_raw_used": False,
         "bbox_summary": None,
@@ -15184,11 +15193,9 @@ async def _run_reconstruction_pipeline(
             job.setdefault("bbox_summary", None)
             job.setdefault("boxed_raw_fallback_reason", None)
 
-            wants_boxed_raw = bool(
-                job.get("boxed_raw_requested")
-                or (detail == "raw" and max_polys > 250_000 and not cad_fast)
-            )
+            wants_boxed_raw = bool(job.get("boxed_raw_requested"))
             rk_bbox_path: Optional[Path] = None
+            p1_poses_path: Optional[Path] = None
             rk_bbox_summary: Optional[Dict[str, Any]] = None
             pass1_ran = False
             if wants_boxed_raw and attempts:
@@ -15352,6 +15359,7 @@ async def _run_reconstruction_pipeline(
                                 rig_camera_poses_mm=ref_rig_poses or None,
                                 preset_name=session_snapshot.get("mat_preset") or "standard",
                                 printer_scale_factor=float(session_snapshot.get("printer_scale_factor") or 1.0),
+                                z_floor_clearance_mm=-10.0 if detect_aruco_mat else 0.5,
                             )
                             if written_bbox is not None:
                                 rk_bbox_path = written_bbox
@@ -15621,6 +15629,25 @@ async def _run_reconstruction_pipeline(
                     has_raw_obj = any((raw_out / "obj").glob("*.obj")) if (raw_out / "obj").is_dir() else False
                     if not engine_completed and artifact_ready_count == 0 and not has_raw_obj:
                         raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
+                    if cur_bbox_path is not None and p1_poses_path is not None:
+                        from backend.recon_engine.boxed_raw import verify_pass2_boxed_raw_alignment
+
+                        drift_check = await asyncio.to_thread(
+                            verify_pass2_boxed_raw_alignment,
+                            p1_poses_path,
+                            rk_poses_path,
+                            rk_bbox_summary,
+                            max_drift_mm=15.0,
+                        )
+                        if not drift_check.get("ok"):
+                            drift_reason = str(drift_check.get("reason") or "pass2_frame_drift")
+                            job["boxed_raw_fallback_reason"] = drift_reason
+                            job["boxed_raw_used"] = False
+                            job["log"].append(
+                                f"Pass 2/2 boxed `.raw` alignment drift detected ({drift_reason}) — "
+                                "retrying cleanly with unboxed `.raw`."
+                            )
+                            raise RuntimeError(f"Boxed .raw Pass-2 frame drift: {drift_reason}")
                     last_rk_error = None
                     used_object_masking = bool(cur_masking)
                     job["boxed_raw_used"] = bool(cur_bbox_path is not None)

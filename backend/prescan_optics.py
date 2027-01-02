@@ -704,11 +704,33 @@ def recommend_best_zoom(
     fill_req = max(0.1, min(1.0, float(max_fill_dim)))
     step = max(0.01, min(0.25, float(zoom_step)))
 
-    geoms: List[Tuple[float, float, float, float, float]] = []
+    # Filter out tiny glare-only fragment probes when valid non-glare object probes exist.
+    valid_probes: List[Dict[str, Any]] = []
+    non_glare_probes: List[Dict[str, Any]] = []
     for p in probes:
+        if not isinstance(p, dict):
+            continue
+        valid_probes.append(p)
+        area_pct = _finite_float(p.get("part_area_pct"))
+        hi_pct = _finite_float(p.get("highlight_clipped_pct"))
+        is_glare_frag = (area_pct is not None and area_pct < 2.0) and (hi_pct is not None and hi_pct > 25.0)
+        if not is_glare_frag:
+            non_glare_probes.append(p)
+    filtered_probes = non_glare_probes if non_glare_probes else valid_probes
+
+    geoms: List[Tuple[float, float, float, float, float]] = []
+    clipped_near_1x = False
+    for p in filtered_probes:
         g = _extract_probe_geometry(p)
         if g is not None:
             geoms.append(g)
+            z_p = g[0]
+            if z_p <= 1.05 and (
+                p.get("in_frame") is False
+                or bool(p.get("clipped_edges"))
+                or p.get("edge_clipped") is True
+            ):
+                clipped_near_1x = True
 
     if not geoms:
         fallback_zoom = round(max(lo_zoom, min(hi_zoom, 1.0)), 2)
@@ -750,6 +772,13 @@ def recommend_best_zoom(
 
     floored_continuous = _floor_to_step(max_safe_continuous, step)
     continuous_zoom = round(max(lo_zoom, min(hi_zoom, floored_continuous)), 2)
+
+    # On iPhones with an ultra-wide lens stop (e.g. 0.50x), legacy iOS remote zoom clamps
+    # fractional values like 0.86x back to 1.0x wide. When backing out below 1.0x (or when
+    # clipped at ~1.0x), snap cleanly to the ultra-wide stop while keeping >=1.0x strictly continuous.
+    uw_stops = [round(z, 2) for z in stops if z <= 0.6 and z >= lo_zoom - 1e-6]
+    if uw_stops and (continuous_zoom < 1.0 or clipped_near_1x):
+        continuous_zoom = max(uw_stops)
 
     # Evaluate optical candidate stops plus the continuous solution.
     eval_zooms = sorted({round(z, 2) for z in stops if lo_zoom - 1e-6 <= z <= hi_zoom + 1e-6})

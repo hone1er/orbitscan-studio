@@ -540,3 +540,46 @@ def test_real_prescan_optics_helper_endpoint_via_agent_tools(
         plan_an = r_an.json()["recommended_plan"]
         assert plan_an["zoom_factor"] > 1.25
         assert plan_an["needs_part_removal_calibration"] is True
+
+
+def test_probe_records_camera_meta_and_flags_zoom_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When camera_meta reports 1.0x wide after requesting 0.86x, probe emits zoom_mismatch_warning."""
+    _setup_isolated_server(tmp_path, monkeypatch)
+    ws_events: List[Dict[str, Any]] = []
+    default_jpg = _make_jpeg_bytes(fg_box=(40, 30, 120, 90))
+
+    async def _fake_broadcast(session_id: str, msg: Dict[str, Any], roles: Any = None) -> None:
+        ws_events.append({"session_id": session_id, "msg": dict(msg)})
+        if msg.get("type") == "fire_shutter" and msg.get("pair_id"):
+            pair_id = str(msg["pair_id"])
+            if (session_id, pair_id) in server.hub.prescan_probe_waiters:
+                asyncio.create_task(
+                    prescan_routes.handle_prescan_probe_upload(
+                        session_id=session_id,
+                        pair_id=pair_id,
+                        file=_FakeUploadFile("probe.jpg", default_jpg),
+                        camera_meta='{"zoom_factor": 1.0, "lens": "wide", "focus_lens_position": 0.55}',
+                    )
+                )
+
+    monkeypatch.setattr(server.hub, "broadcast", _fake_broadcast)
+    monkeypatch.setattr(
+        server.hub,
+        "connected_devices",
+        lambda _sid: [{"device_name": "Sim iPhone", "role": "single", "zoom_factor": 1.0}],
+    )
+
+    with TestClient(server.app) as client:
+        sid = client.post("/api/sessions", json={"name": "Zoom Mismatch Part"}).json()["id"]
+        r = client.post(
+            f"/api/sessions/{sid}/prescan-setup/probe",
+            json={"zoom_factor": 0.86, "settle_ms": 0},
+        )
+        assert r.status_code == 200, r.text
+        probe = r.json()["probe"]
+        assert probe["optics"]["actual_camera_zoom"] == 1.0
+        assert probe["optics"]["actual_lens"] == "wide"
+        assert probe["optics"]["zoom_mismatch"] is True
+        assert "0.50 ultra-wide stop" in probe["zoom_mismatch_warning"]

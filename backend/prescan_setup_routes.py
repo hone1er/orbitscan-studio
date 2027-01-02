@@ -1290,6 +1290,7 @@ async def handle_prescan_probe_upload(
     file: Any,
     depth_file: Any = None,
     depth_meta: Optional[str] = None,
+    camera_meta: Optional[str] = None,
     device_name: str = "iPhone",
     capture_skew_ms: float = 0.0,
 ) -> Optional[Dict[str, Any]]:
@@ -1342,6 +1343,17 @@ async def handle_prescan_probe_upload(
         await asyncio.to_thread(_atomic_write_text_safe, depth_json, probes_dir, depth_meta, "prescan probe depth json")
         has_native_depth = True
 
+    parsed_cam_meta: Dict[str, Any] = {}
+    if isinstance(camera_meta, str) and camera_meta.strip():
+        try:
+            raw_cm = json.loads(camera_meta)
+            if isinstance(raw_cm, dict):
+                for ck in ("zoom_factor", "lens", "focus_lens_position", "resolution"):
+                    if ck in raw_cm and raw_cm[ck] is not None:
+                        parsed_cam_meta[ck] = raw_cm[ck]
+        except ValueError:
+            pass
+
     meta_filename = f"{stem}_meta.json"
     record: Dict[str, Any] = {
         "id": f"psp_{uuid.uuid4().hex[:8]}",
@@ -1355,6 +1367,7 @@ async def handle_prescan_probe_upload(
         "device_name": device_name,
         "capture_skew_ms": round(float(capture_skew_ms), 2),
         "has_native_depth": has_native_depth,
+        "camera_meta": parsed_cam_meta,
         "pose": dict(waiter.get("pose") or {}),
         "optics": dict(waiter.get("optics") or {}),
         "uploaded_at": _now_iso(),
@@ -1529,6 +1542,44 @@ async def _capture_and_analyze_probe(
         else:
             analysis = {"zoom_factor": exact_zoom, "cv_metrics_skipped": True}
 
+        cam_meta = rec.get("camera_meta") if isinstance(rec.get("camera_meta"), dict) else {}
+        actual_cam_zoom: Optional[float] = None
+        actual_lens: Optional[str] = None
+        raw_az = cam_meta.get("zoom_factor")
+        if isinstance(raw_az, (int, float)) and not isinstance(raw_az, bool) and math.isfinite(float(raw_az)):
+            actual_cam_zoom = round(float(raw_az), 2)
+        if isinstance(cam_meta.get("lens"), str) and cam_meta["lens"].strip():
+            actual_lens = cam_meta["lens"].strip()[:40]
+        if actual_cam_zoom is None or actual_lens is None:
+            devices = hub.connected_devices(session_id) if callable(getattr(hub, "connected_devices", None)) else []
+            if devices and isinstance(devices[0], dict):
+                if actual_cam_zoom is None:
+                    dz = devices[0].get("zoom_factor")
+                    if isinstance(dz, (int, float)) and not isinstance(dz, bool) and math.isfinite(float(dz)):
+                        actual_cam_zoom = round(float(dz), 2)
+                if actual_lens is None and isinstance(devices[0].get("lens"), str) and devices[0]["lens"].strip():
+                    actual_lens = devices[0]["lens"].strip()[:40]
+
+        probe_optics = dict(optics_dict)
+        if actual_cam_zoom is not None:
+            probe_optics["actual_camera_zoom"] = actual_cam_zoom
+        if actual_lens is not None:
+            probe_optics["actual_lens"] = actual_lens
+
+        zoom_mismatch_warning: Optional[str] = None
+        if actual_cam_zoom is not None and abs(actual_cam_zoom - exact_zoom) > 0.08:
+            probe_optics["zoom_mismatch"] = True
+            lens_note = f" ({actual_lens})" if actual_lens else ""
+            hint_note = (
+                " Try requesting the exact 0.50 ultra-wide stop (`zoom_factor: 0.5`) to switch lenses."
+                if exact_zoom < 1.0
+                else ""
+            )
+            zoom_mismatch_warning = (
+                f"Requested zoom {exact_zoom:.2f}×, but phone captured at {actual_cam_zoom:.2f}×{lens_note}."
+                f"{hint_note}"
+            )
+
         probe_entry: Dict[str, Any] = {
             "id": rec["id"],
             "pair_id": pair_id,
@@ -1538,10 +1589,13 @@ async def _capture_and_analyze_probe(
             "image_path": f"scans/{session_id}/{rec['saved_path']}",
             "meta_path": rec.get("meta_path"),
             "pose": actual_pose,
-            "optics": optics_dict,
+            "optics": probe_optics,
+            "camera_meta": cam_meta,
             "analysis": analysis,
             "captured_at": rec.get("uploaded_at") or _now_iso(),
         }
+        if zoom_mismatch_warning:
+            probe_entry["zoom_mismatch_warning"] = zoom_mismatch_warning
 
         async with hub.session_lock(session_id):
             data = load_session(session_id)

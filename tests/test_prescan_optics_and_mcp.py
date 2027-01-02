@@ -787,3 +787,40 @@ def test_prescan_mcp_probe_image_content_cli_strip_and_planned_optics(
     )
     assert r_cal["ok"] is True
     assert recorded[-1]["body"]["planned_optics"] == {"zoom_factor": 1.62, "focus_mode": "auto"}
+
+
+def test_recommend_best_zoom_filters_glare_and_snaps_ultrawide_below_1x() -> None:
+    """Ignore tiny glare-only fragment probes, snap <1.0x back-out to 0.50 stop, keep >=1.0x continuous."""
+    # 1. Tiny glare corner fragment (0.4% area, 61.7% highlight clipped) must not force zoom-out when valid probe exists
+    glare_probe = {
+        **_make_probe_stub(zoom_factor=1.0, x0=0.0, y0=0.0, x1=0.19, y1=0.064, highlight_clipped_pct=61.7),
+        "part_area_pct": 0.41,
+        "in_frame": False,
+        "clipped_edges": ["left", "top"],
+    }
+    good_probe = {
+        **_make_probe_stub(zoom_factor=1.0, x0=0.32, y0=0.28, x1=0.68, y1=0.72),
+        "part_area_pct": 16.0,
+    }
+    res_glare = prescan_optics.recommend_best_zoom(
+        [glare_probe, good_probe],
+        candidate_zooms=(0.5, 1.0, 2.0, 3.0),
+        min_zoom=0.5,
+        max_zoom=5.0,
+    )
+    assert res_glare["recommended_zoom"] > 1.0
+
+    # 2. Real clipped part at 1.0x with ultra-wide stop available snaps cleanly to 0.50 (not 0.86!)
+    clipped_part = {
+        **_make_probe_stub(zoom_factor=1.0, x0=0.02, y0=0.10, x1=0.98, y1=0.90),
+        "part_area_pct": 48.0,
+        "in_frame": False,
+        "clipped_edges": ["left", "right"],
+    }
+    res_uw = prescan_optics.recommend_best_zoom(
+        [clipped_part],
+        candidate_zooms=(0.5, 1.0, 2.0, 3.0),
+        min_zoom=0.5,
+        max_zoom=5.0,
+    )
+    assert res_uw["recommended_zoom"] == 0.5
