@@ -103,14 +103,26 @@ class HardwareLeaseManager:
         except Exception:
             logger.debug("hardware_lease_updated broadcast failed", exc_info=True)
 
+    def is_held_by(self, holder: str, session_id: Optional[str] = None) -> bool:
+        """Return True iff the active, non-preempted lease matches `(holder, session_id)`."""
+        clean_holder = str(holder or "").strip()
+        clean_sid = str(session_id).strip() if session_id is not None and str(session_id).strip() else None
+        return bool(
+            self._lease is not None
+            and not self._lease.get("preempted")
+            and self._lease.get("holder") == clean_holder
+            and self._lease.get("session_id") == clean_sid
+        )
+
     async def acquire(
         self,
         holder: str,
         session_id: Optional[str] = None,
         *,
         label: Optional[str] = None,
+        allow_reentrant: bool = True,
     ) -> Dict[str, Any]:
-        """Acquire the hardware lease or re-entrantly refresh if `(holder, session_id)` matches."""
+        """Acquire the hardware lease or (when `allow_reentrant=True`) refresh matching `(holder, session_id)`."""
         clean_holder = str(holder or "").strip()
         if clean_holder not in VALID_HARDWARE_LEASE_HOLDERS:
             raise ValueError(
@@ -123,7 +135,8 @@ class HardwareLeaseManager:
         async with self._lock:
             if self._lease is not None:
                 if (
-                    self._lease.get("holder") == clean_holder
+                    allow_reentrant
+                    and self._lease.get("holder") == clean_holder
                     and self._lease.get("session_id") == clean_sid
                     and not self._lease.get("preempted")
                 ):
@@ -147,7 +160,11 @@ class HardwareLeaseManager:
                 self._depth = 1
                 snapshot = dict(self._lease)
 
-        await self._broadcast(clean_sid, snapshot)
+        try:
+            await self._broadcast(clean_sid, snapshot)
+        except BaseException:
+            self._release_nowait_if_held(clean_holder, clean_sid)
+            raise
         return snapshot
 
     async def release(

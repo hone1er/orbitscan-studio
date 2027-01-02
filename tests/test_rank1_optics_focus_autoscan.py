@@ -139,8 +139,10 @@ def test_start_auto_scan_focus_bracket_validation_clamping_and_preset_inheritanc
     monkeypatch.setattr(server.hub.rig, "arm_homed", True)
     monkeypatch.setattr(server.hub.rig, "sweep_supported", True)
 
-    async def _noop_loop(*_args, **_kwargs) -> None:
-        return None
+    async def _noop_loop(*_args, **kwargs) -> None:
+        sid_arg = kwargs.get("session_id")
+        if sid_arg:
+            await server.hub.hardware_lease.release("auto_scan", session_id=sid_arg, force=True)
 
     monkeypatch.setattr(server, "_run_auto_scan_loop", _noop_loop)
 
@@ -462,6 +464,9 @@ def test_prescan_scale_reference_persists_carries_forward_and_survives_resume(
 
     async def _noop_loop(*_args, **kwargs) -> None:
         captured_resume_kwargs.append(dict(kwargs))
+        sid_arg = kwargs.get("session_id")
+        if sid_arg:
+            await server.hub.hardware_lease.release("auto_scan", session_id=sid_arg, force=True)
 
     monkeypatch.setattr(server, "_run_auto_scan_loop", _noop_loop)
 

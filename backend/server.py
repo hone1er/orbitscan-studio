@@ -10723,7 +10723,23 @@ async def _start_manual_arm_ring(
             )
 
     prev_state = copy.deepcopy(state)
-    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+    await hub.hardware_lease.acquire(
+        "auto_scan",
+        session_id=session_id,
+        label="Auto-Scan (Manual Arm)",
+        allow_reentrant=False,
+    )
+    if not hub.hardware_lease.is_held_by("auto_scan", session_id=session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Hardware lease was preempted by Emergency Stop before Auto-Scan started.",
+        )
+    if hub.auto_scans.get(session_id) is not state or state.get("status") != "waiting_for_arm":
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise HTTPException(
+            status_code=409,
+            detail="No Manual Arm scan is paused waiting for the next ring on this session.",
+        )
     try:
         hub.rig._stop_requested = False
         if auto_reconstruct_override is not None:
@@ -10745,20 +10761,20 @@ async def _start_manual_arm_ring(
         state["arm_deg"] = hub.rig.arm_deg
         state["turntable_deg"] = hub.rig.turntable_deg
 
-        await hub.broadcast(
-            session_id,
-            {
-                "type": "autoscan_update",
-                "auto_scan": state,
-                "rig": hub.rig.status_dict(),
-            },
-        )
         task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
         hub.auto_scan_tasks[session_id] = task
-    except Exception:
+    except BaseException:
         hub.auto_scans[session_id] = prev_state
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
+    await hub.broadcast(
+        session_id,
+        {
+            "type": "autoscan_update",
+            "auto_scan": state,
+            "rig": hub.rig.status_dict(),
+        },
+    )
     return state
 
 
@@ -11070,13 +11086,29 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "turntable_deg": hub.rig.turntable_deg,
             "message": "Ring 1 · Spinning 360°",
         }
-        await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+        await hub.hardware_lease.acquire(
+            "auto_scan",
+            session_id=session_id,
+            label="Auto-Scan (Manual Arm)",
+            allow_reentrant=False,
+        )
+        if not hub.hardware_lease.is_held_by("auto_scan", session_id=session_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Hardware lease was preempted by Emergency Stop before Auto-Scan started.",
+            )
+        if hub.active_autoscan_session() is not None:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+            raise HTTPException(
+                status_code=409,
+                detail="An Auto-Scan is already active. Stop or finish it first.",
+            )
         hub.rig._stop_requested = False
         hub.auto_scans[session_id] = state
         try:
             task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
             hub.auto_scan_tasks[session_id] = task
-        except Exception:
+        except BaseException:
             hub.auto_scans.pop(session_id, None)
             await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
             raise
@@ -11164,7 +11196,23 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             )
         ),
     }
-    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
+    await hub.hardware_lease.acquire(
+        "auto_scan",
+        session_id=session_id,
+        label="Auto-Scan",
+        allow_reentrant=False,
+    )
+    if not hub.hardware_lease.is_held_by("auto_scan", session_id=session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Hardware lease was preempted by Emergency Stop before Auto-Scan started.",
+        )
+    if hub.active_autoscan_session() is not None:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise HTTPException(
+            status_code=409,
+            detail="An Auto-Scan is already active. Stop or finish it first.",
+        )
     hub.rig._stop_requested = False
     hub.auto_scans[session_id] = state
     try:
@@ -11202,7 +11250,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
                 )
             )
         hub.auto_scan_tasks[session_id] = task
-    except Exception:
+    except BaseException:
         hub.auto_scans.pop(session_id, None)
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
@@ -11493,7 +11541,27 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
             )
 
     prev_state = copy.deepcopy(state)
-    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
+    await hub.hardware_lease.acquire(
+        "auto_scan",
+        session_id=session_id,
+        label="Auto-Scan",
+        allow_reentrant=False,
+    )
+    if not hub.hardware_lease.is_held_by("auto_scan", session_id=session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Hardware lease was preempted by Emergency Stop before Auto-Scan resumed.",
+        )
+    if (
+        hub.auto_scans.get(session_id) is not state
+        or state.get("status") != "stopped"
+        or not isinstance(state.get("resume_context"), dict)
+    ):
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise HTTPException(
+            status_code=409,
+            detail="Auto-Scan state changed before resume could start.",
+        )
     try:
         hub.rig._stop_requested = False
 
@@ -11644,7 +11712,7 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
                 )
             )
         hub.auto_scan_tasks[session_id] = task
-    except Exception:
+    except BaseException:
         hub.auto_scans[session_id] = prev_state
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
@@ -13675,7 +13743,23 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
         "turntable_deg": hub.rig.turntable_deg,
         "message": f"Starting Clean-Up Scan ({selected_count} blurry spot{'s' if selected_count != 1 else ''})...",
     }
-    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Clean-Up Scan")
+    await hub.hardware_lease.acquire(
+        "auto_scan",
+        session_id=session_id,
+        label="Clean-Up Scan",
+        allow_reentrant=False,
+    )
+    if not hub.hardware_lease.is_held_by("auto_scan", session_id=session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Hardware lease was preempted by Emergency Stop before Clean-Up Scan started.",
+        )
+    if hub.active_autoscan_session() is not None:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise HTTPException(
+            status_code=409,
+            detail="An Auto-Scan is already active. Stop or finish it first.",
+        )
     hub.rig._stop_requested = False
     hub.auto_scans[session_id] = state
     try:
@@ -13693,7 +13777,7 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
             )
         )
         hub.auto_scan_tasks[session_id] = task
-    except Exception:
+    except BaseException:
         hub.auto_scans.pop(session_id, None)
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
