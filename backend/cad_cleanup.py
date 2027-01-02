@@ -25,6 +25,7 @@ This module cleans a millimeter-calibrated STL in three geometry-preserving stag
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,12 @@ from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 from skimage.measure import marching_cubes
 import trimesh
+
+logger = logging.getLogger(__name__)
+
+# High-poly detail protection: never silently crush >200K-triangle scan meshes down to a
+# coarse 650K-voxel (~1.8 mm) level-set SDF unless the caller explicitly opts in.
+HIGH_POLY_LEVEL_SET_MAX_TRIS: int = 200_000
 
 
 METRIC_CLEARANCE_HOLES_MM: dict[str, float] = {
@@ -580,6 +587,8 @@ def cleanup_scan_for_cad_print(
     plane_dist_tol_mm: float = 0.35,
     rebore_metric_holes: bool = False,
     hole_tol_mm: float = 0.45,
+    allow_coarse_remesh_high_poly: bool = False,
+    high_poly_tri_limit: int = HIGH_POLY_LEVEL_SET_MAX_TRIS,
 ) -> dict[str, Any]:
     """
     Run the full Scan-to-Print CAD Feature Cleanup pipeline on a millimeter STL.
@@ -624,9 +633,15 @@ def cleanup_scan_for_cad_print(
             mesh, rebored_count = _rebore_holes_manifold(mesh, detected_holes)
 
     # H6: Ensure print_ready_cad_mm.stl is watertight even if the input STL had an open mat base
+    closure_info: dict[str, Any] = {}
     if not mesh.is_watertight:
         try:
-            closed_m, _ = close_mesh_watertight(mesh, taubin_iterations=0)
+            closed_m, closure_info = close_mesh_watertight(
+                mesh,
+                taubin_iterations=0,
+                allow_coarse_remesh_high_poly=allow_coarse_remesh_high_poly,
+                high_poly_tri_limit=high_poly_tri_limit,
+            )
             if closed_m is not None and len(closed_m.faces) >= 4:
                 mesh = closed_m
         except Exception:
@@ -668,6 +683,12 @@ def cleanup_scan_for_cad_print(
         "before_volume_mm3": round(before_vol, 2) if before_vol is not None else None,
         "volume_mm3": round(after_vol, 2) if after_vol is not None else None,
         "volume_change_pct": vol_change_pct,
+        "coarse_remesh_skipped_high_poly": bool(closure_info.get("coarse_remesh_skipped_high_poly", False)),
+        **(
+            {"coarse_remesh_warning": closure_info["warning"]}
+            if closure_info.get("warning")
+            else {}
+        ),
     }
 
 
@@ -1483,8 +1504,31 @@ def _precompute_level_set_grid(
     max_grid_dim: int = 180,
     max_total_voxels: int = 650_000,
     seal_bottom_z: bool = False,
+    allow_coarse_remesh_high_poly: bool = False,
+    high_poly_tri_limit: int = HIGH_POLY_LEVEL_SET_MAX_TRIS,
 ) -> dict[str, Any]:
     """Precompute PCA-aligned SDF grid & cKDTree near-band refinement ONCE outside sigma retries."""
+    tri_count = int(len(mesh.faces))
+    if not allow_coarse_remesh_high_poly and high_poly_tri_limit > 0 and tri_count > high_poly_tri_limit:
+        msg = (
+            f"Skipping coarse {max_total_voxels:,}-voxel level-set remesh on high-poly mesh "
+            f"({tri_count:,} triangles > {high_poly_tri_limit:,} threshold) to preserve high-resolution detail. "
+            "Pass allow_coarse_remesh_high_poly=True to opt in."
+        )
+        logger.warning(msg)
+        return {
+            "coarse_remesh_skipped_high_poly": True,
+            "triangle_count": tri_count,
+            "high_poly_tri_limit": int(high_poly_tri_limit),
+            "warning": msg,
+            "sdf_grid": None,
+            "grid_origin": None,
+            "pitch": None,
+            "R3": None,
+            "origin_shift": None,
+            "is_thin_open_shell": False,
+        }
+
     verts = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
 
@@ -1711,6 +1755,8 @@ def _precompute_level_set_grid(
     sdf_grid[:, :, -1] = -2.0
 
     return {
+        "coarse_remesh_skipped_high_poly": False,
+        "triangle_count": tri_count,
         "sdf_grid": sdf_grid,
         "grid_origin": grid_origin,
         "pitch": float(pitch),
@@ -1728,6 +1774,8 @@ def _level_set_watertight_solid(
     seal_bottom_z: bool = False,
     smooth_sigma: float = 0.75,
     precomputed: dict[str, Any] | None = None,
+    allow_coarse_remesh_high_poly: bool = False,
+    high_poly_tri_limit: int = HIGH_POLY_LEVEL_SET_MAX_TRIS,
 ) -> trimesh.Trimesh:
     """Guaranteed watertight manifold solidification via vectorized C-speed Marching Cubes SDF."""
     grid_data = (
@@ -1738,8 +1786,12 @@ def _level_set_watertight_solid(
             max_grid_dim=max_grid_dim,
             max_total_voxels=max_total_voxels,
             seal_bottom_z=seal_bottom_z,
+            allow_coarse_remesh_high_poly=allow_coarse_remesh_high_poly,
+            high_poly_tri_limit=high_poly_tri_limit,
         )
     )
+    if grid_data.get("coarse_remesh_skipped_high_poly") or grid_data.get("sdf_grid") is None:
+        return mesh
     sdf_grid = grid_data["sdf_grid"]
     grid_origin = grid_data["grid_origin"]
     pitch = float(grid_data["pitch"])
@@ -2070,6 +2122,8 @@ def close_mesh_watertight(
     taubin_iterations: int = 4,
     max_grid_dim: int = 180,
     allow_arch_bridge: bool = False,
+    allow_coarse_remesh_high_poly: bool = False,
+    high_poly_tri_limit: int = HIGH_POLY_LEVEL_SET_MAX_TRIS,
 ) -> tuple[trimesh.Trimesh, dict[str, Any]]:
     """Close an open or non-manifold scanned mesh into a watertight 3D-printable solid.
 
@@ -2114,6 +2168,8 @@ def close_mesh_watertight(
     method = "already_watertight" if _is_watertight_after_stl_f32(m) else "open"
     arch_bridge_info: dict[str, Any] = {"detected": False}
     capped_ref: trimesh.Trimesh | None = None
+    coarse_remesh_skipped_high_poly = False
+    coarse_remesh_warning: str | None = None
     # Guard hollow arch-bottom shells (e.g. a bucket resting on two mounting ears) against flat-slab bridging.
     if method == "open" and not allow_arch_bridge:
         arch_bridge_info = _detect_arch_bridge_base_loop(m)
@@ -2158,68 +2214,90 @@ def close_mesh_watertight(
             method = "trimesh_fill_holes"
 
     if method == "open":
-        # Compute reference volume so thin plates NEVER silently collapse to a tiny voxel speck!
-        # Only trust `capped_ref.volume` when `capped_ref` is actually watertight (open-mesh
-        # signed tetrahedron volume is arbitrary); otherwise guard against voxel collapse via bbox.
-        ref_bbox_vol = float(np.prod(np.maximum(m.extents, 1e-6)))
-        ref_area = float(m.area) if np.isfinite(m.area) else 0.0
-        ref_longest = float(np.max(np.maximum(m.extents, 1e-6)))
-        ref_pitch = ref_longest / float(max(36, max_grid_dim - 8))
-        ref_verts = np.asarray(m.vertices, dtype=np.float64)
-        if len(ref_verts) > 384:
-            step = max(1, len(ref_verts) // 384)
-            ref_sample = ref_verts[::step][:384]
+        tri_count = int(len(m.faces))
+        if not allow_coarse_remesh_high_poly and high_poly_tri_limit > 0 and tri_count > high_poly_tri_limit:
+            coarse_remesh_skipped_high_poly = True
+            coarse_remesh_warning = (
+                f"Skipping coarse 650,000-voxel level-set fallback on high-poly mesh "
+                f"({tri_count:,} triangles > {high_poly_tri_limit:,} threshold) to preserve high-resolution detail. "
+                "Pass allow_coarse_remesh_high_poly=True to opt in."
+            )
+            logger.warning(coarse_remesh_warning)
+            method = "skipped_coarse_remesh_high_poly"
         else:
-            ref_sample = ref_verts
-        ref_cap_vol = (
-            abs(float(capped_ref.volume))
-            if (capped_ref is not None and capped_ref.is_watertight and np.isfinite(capped_ref.volume))
-            else 0.0
-        )
-        min_acceptable_vol = max(0.35 * ref_cap_vol, 0.005 * ref_bbox_vol) if ref_cap_vol > 1e-3 else (0.005 * ref_bbox_vol)
-        # Seal bottom XY footprint when the mesh has a dominant bottom opening so
-        # binary_fill_holes fills the true solid interior instead of creating a thin hollow shell!
-        use_seal_bottom = _has_dominant_bottom_boundary(m)
-        # Precompute SDF distance field + cKDTree once outside the sigma retry loop!
-        level_set_precomp = _precompute_level_set_grid(
-            m,
-            max_grid_dim=max_grid_dim,
-            seal_bottom_z=use_seal_bottom,
-        )
-        for sigma in (0.75, 0.95, 1.25):
-            solid = _level_set_watertight_solid(
+            # Compute reference volume so thin plates NEVER silently collapse to a tiny voxel speck!
+            # Only trust `capped_ref.volume` when `capped_ref` is actually watertight (open-mesh
+            # signed tetrahedron volume is arbitrary); otherwise guard against voxel collapse via bbox.
+            ref_bbox_vol = float(np.prod(np.maximum(m.extents, 1e-6)))
+            ref_area = float(m.area) if np.isfinite(m.area) else 0.0
+            ref_longest = float(np.max(np.maximum(m.extents, 1e-6)))
+            ref_pitch = ref_longest / float(max(36, max_grid_dim - 8))
+            ref_verts = np.asarray(m.vertices, dtype=np.float64)
+            if len(ref_verts) > 384:
+                step = max(1, len(ref_verts) // 384)
+                ref_sample = ref_verts[::step][:384]
+            else:
+                ref_sample = ref_verts
+            ref_cap_vol = (
+                abs(float(capped_ref.volume))
+                if (capped_ref is not None and capped_ref.is_watertight and np.isfinite(capped_ref.volume))
+                else 0.0
+            )
+            min_acceptable_vol = (
+                max(0.35 * ref_cap_vol, 0.005 * ref_bbox_vol) if ref_cap_vol > 1e-3 else (0.005 * ref_bbox_vol)
+            )
+            # Seal bottom XY footprint when the mesh has a dominant bottom opening so
+            # binary_fill_holes fills the true solid interior instead of creating a thin hollow shell!
+            use_seal_bottom = _has_dominant_bottom_boundary(m)
+            # Precompute SDF distance field + cKDTree once outside the sigma retry loop!
+            level_set_precomp = _precompute_level_set_grid(
                 m,
                 max_grid_dim=max_grid_dim,
                 seal_bottom_z=use_seal_bottom,
-                smooth_sigma=sigma,
-                precomputed=level_set_precomp,
+                allow_coarse_remesh_high_poly=allow_coarse_remesh_high_poly,
+                high_poly_tri_limit=high_poly_tri_limit,
             )
-            solid_vol = abs(float(solid.volume)) if (solid.is_watertight and np.isfinite(solid.volume)) else 0.0
-            solid_bbox_vol = float(np.prod(np.maximum(solid.extents, 1e-6))) if len(solid.vertices) else 0.0
-            solid_area = float(solid.area) if (len(solid.faces) and np.isfinite(solid.area)) else 0.0
-            if (
-                solid_vol < min_acceptable_vol
-                or solid_bbox_vol < 0.30 * ref_bbox_vol
-                or (ref_area > 1e-3 and solid_area < 0.65 * ref_area)
-            ):
-                # Reject collapsed level-set fragment (R4 Item 5 / R5 Medium #2)
-                continue
-            solid_genus = _compute_watertight_euler_genus(solid)
-            if solid_genus is not None and solid_genus > 25:
-                # Reject perforated Swiss-cheese level-set candidate rather than returning bogus tunnels
-                continue
-            if len(ref_sample) >= 8 and len(solid.vertices) >= 4:
-                d_recall, _ = cKDTree(np.asarray(solid.vertices, dtype=np.float64)).query(ref_sample)
-                if float(np.percentile(d_recall, 90)) > max(3.5 * ref_pitch, 0.08 * ref_longest):
-                    # Reject partial level-set that eroded away a major section of the input surface
-                    continue
-            if _is_watertight_after_stl_f32(solid):
-                m = solid
-                method = "manifold_level_set_solid"
-                break
-            if solid.is_watertight and not m.is_watertight:
-                m = solid
-                method = "manifold_level_set_solid"
+            if level_set_precomp.get("coarse_remesh_skipped_high_poly"):
+                coarse_remesh_skipped_high_poly = True
+                coarse_remesh_warning = level_set_precomp.get("warning")
+                method = "skipped_coarse_remesh_high_poly"
+            else:
+                for sigma in (0.75, 0.95, 1.25):
+                    solid = _level_set_watertight_solid(
+                        m,
+                        max_grid_dim=max_grid_dim,
+                        seal_bottom_z=use_seal_bottom,
+                        smooth_sigma=sigma,
+                        precomputed=level_set_precomp,
+                        allow_coarse_remesh_high_poly=allow_coarse_remesh_high_poly,
+                        high_poly_tri_limit=high_poly_tri_limit,
+                    )
+                    solid_vol = abs(float(solid.volume)) if (solid.is_watertight and np.isfinite(solid.volume)) else 0.0
+                    solid_bbox_vol = float(np.prod(np.maximum(solid.extents, 1e-6))) if len(solid.vertices) else 0.0
+                    solid_area = float(solid.area) if (len(solid.faces) and np.isfinite(solid.area)) else 0.0
+                    if (
+                        solid_vol < min_acceptable_vol
+                        or solid_bbox_vol < 0.30 * ref_bbox_vol
+                        or (ref_area > 1e-3 and solid_area < 0.65 * ref_area)
+                    ):
+                        # Reject collapsed level-set fragment (R4 Item 5 / R5 Medium #2)
+                        continue
+                    solid_genus = _compute_watertight_euler_genus(solid)
+                    if solid_genus is not None and solid_genus > 25:
+                        # Reject perforated Swiss-cheese level-set candidate rather than returning bogus tunnels
+                        continue
+                    if len(ref_sample) >= 8 and len(solid.vertices) >= 4:
+                        d_recall, _ = cKDTree(np.asarray(solid.vertices, dtype=np.float64)).query(ref_sample)
+                        if float(np.percentile(d_recall, 90)) > max(3.5 * ref_pitch, 0.08 * ref_longest):
+                            # Reject partial level-set that eroded away a major section of the input surface
+                            continue
+                    if _is_watertight_after_stl_f32(solid):
+                        m = solid
+                        method = "manifold_level_set_solid"
+                        break
+                    if solid.is_watertight and not m.is_watertight:
+                        m = solid
+                        method = "manifold_level_set_solid"
 
     if taubin_iterations > 0 and len(m.faces) >= 4:
         sm_v = taubin_smooth_vertices(
@@ -2240,10 +2318,16 @@ def close_mesh_watertight(
     z_min = float(m.vertices[:, 2].min())
     m.vertices[:, 2] -= z_min
 
-    return m, {
+    info: dict[str, Any] = {
         "closure_method": method,
         "is_watertight": bool(_is_watertight_after_stl_f32(m)),
         "faces": int(len(m.faces)),
+        "triangle_count": int(len(m.faces)),
         "vertices": int(len(m.vertices)),
         "arch_bridge_guard": arch_bridge_info,
+        "coarse_remesh_skipped_high_poly": bool(coarse_remesh_skipped_high_poly),
     }
+    if coarse_remesh_warning:
+        info["warning"] = coarse_remesh_warning
+        info["high_poly_tri_limit"] = int(high_poly_tri_limit)
+    return m, info

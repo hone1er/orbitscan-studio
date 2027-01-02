@@ -1086,7 +1086,12 @@ def extract_handheld_foreground_mesh(
         "selected_component_score": round(float(best_score), 3) if best_score > 0 else 0.0,
         "closure_method": closure_info["closure_method"],
         "is_watertight": bool(part_mesh.is_watertight),
+        "coarse_remesh_skipped_high_poly": bool(closure_info.get("coarse_remesh_skipped_high_poly", False)),
     }
+    if closure_info.get("warning"):
+        diag["warning"] = closure_info["warning"]
+    if closure_info.get("triangle_count") is not None:
+        diag["triangle_count"] = int(closure_info["triangle_count"])
     return part_mesh, diag
 
 
@@ -1825,7 +1830,7 @@ def calibrate_and_export_mesh(
     rk_poses_path: Optional[Path] = None,
     frame_aruco_poses: Optional[Dict[str, Dict[str, Any]]] = None,
     rig_camera_poses_mm: Optional[Dict[str, Dict[str, Any]]] = None,
-    export_alt_formats: bool = True,
+    export_alt_formats: bool = False,
     already_calibrated_mm: bool = False,
     verified_rms_mm: Optional[float] = None,
     verified_max_error_mm: Optional[float] = None,
@@ -2288,7 +2293,12 @@ def calibrate_and_export_mesh(
                 or ("already_watertight" if part_mesh.is_watertight else "open")
             ),
             "is_watertight": bool(part_mesh.is_watertight),
+            "coarse_remesh_skipped_high_poly": bool((handheld_diag or {}).get("coarse_remesh_skipped_high_poly", False)),
         }
+        if (handheld_diag or {}).get("warning"):
+            closure_info["warning"] = handheld_diag["warning"]
+        if (handheld_diag or {}).get("triangle_count") is not None:
+            closure_info["triangle_count"] = int(handheld_diag["triangle_count"])
     else:
         # Calibrated ArUco mat path: crop cleanly below z_crop_mm and outside part placement radius
         face_verts_mm = verts_mm[faces]

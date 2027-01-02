@@ -4514,16 +4514,16 @@
             <div class="row" id="reconPolyBudgetRow">
               <label for="reconPolyBudget" style="font-size:11.5px;color:var(--muted);flex:0 0 92px;">Poly Budget</label>
               <select id="reconPolyBudget" data-testid="recon-poly-budget-select">
-                <option value="0" selected>Auto (Follow Mesh Detail · ~250K on Full)</option>
-                <option value="350000">350K tris — Crisp CAD Baseline</option>
-                <option value="500000">500K tris — Fine Detail</option>
-                <option value="1000000">1.0M tris — High Density</option>
-                <option value="2000000">2.0M tris — Ultra Dense</option>
-                <option value="3500000">3.5M tris — Extreme</option>
-                <option value="5000000">5.0M tris — Experimental Max</option>
-                <option value="custom">Custom… (25K – 10M tris)</option>
+                <option value="0" selected>Auto (Follow Mesh Detail · RealityKit Full ~250K)</option>
+                <option value="350000">350K tris — 2-Pass Boxed .raw (Crisp CAD)</option>
+                <option value="500000">500K tris — 2-Pass Boxed .raw (Fine Detail)</option>
+                <option value="1000000">1.0M tris — 2-Pass Boxed .raw (High Density)</option>
+                <option value="2000000">2.0M tris — 2-Pass Boxed .raw (Ultra Dense)</option>
+                <option value="3500000">3.5M tris — 2-Pass Boxed .raw (Extreme · High RAM)</option>
+                <option value="5000000">5.0M tris — 2-Pass Boxed .raw (Experimental Max)</option>
+                <option value="custom">Custom… (≤250K .custom · &gt;250K 2-Pass Boxed .raw)</option>
               </select>
-              <input type="number" id="reconPolyBudgetCustom" data-testid="recon-poly-budget-custom" min="25000" max="10000000" step="50000" placeholder="e.g. 1500000" aria-label="Custom polygon budget (triangles)" hidden style="width:130px;flex:0 0 130px;" />
+              <input type="number" id="reconPolyBudgetCustom" data-testid="recon-poly-budget-custom" min="25000" max="5000000" step="50000" placeholder="e.g. 1000000" aria-label="Custom polygon budget (triangles)" hidden style="width:130px;flex:0 0 130px;" />
             </div>
             <div id="reconPolyImpactBox" class="recon-poly-impact tone-info" data-testid="recon-poly-impact" role="status" aria-live="polite"></div>
             <div class="row">

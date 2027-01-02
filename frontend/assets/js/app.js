@@ -6599,6 +6599,120 @@ import {
       return normalizePolyBudget(sel.value);
     }
 
+    function _fmtReconPolyLabel(n) {
+      const num = Number(n);
+      if (!Number.isFinite(num) || num <= 0) return "Auto";
+      if (num >= 1_000_000) {
+        const m = num / 1_000_000;
+        return Number.isInteger(m) || num >= 10_000_000 ? `${m.toFixed(0)}M` : `${m.toFixed(1).replace(/\.0$/, "")}M`;
+      }
+      return `${Math.round(num / 1000)}K`;
+    }
+
+    function _describeTruthfulPolyImpact(baseInfo, { detail, maxPolys, hostRamGb, photoCount }) {
+      const d = String(detail || "full").trim().toLowerCase();
+      const mp = normalizePolyBudget(maxPolys);
+      const ram = Number.isFinite(Number(hostRamGb)) && Number(hostRamGb) > 0 ? Number(hostRamGb) : 16;
+      const ramGb = Math.round(ram);
+      const lowRamHost = ram <= 16.5;
+      const photos = Number.isFinite(Number(photoCount)) && Number(photoCount) > 0 ? Math.round(Number(photoCount)) : 0;
+      const photoNote = photos >= 120 ? ` With ${photos} photos, RAM and build time scale further.` : "";
+      const previewNote = "3D viewport stays smooth via an 80K-tri preview cache.";
+
+      if (d === "raw") {
+        return {
+          ...baseInfo,
+          tone: lowRamHost ? "danger" : "caution",
+          badge: lowRamHost ? "Raw · Swap Risk" : "Raw · Uncapped",
+          headline: "Raw MVS ignores any polygon cap — un-decimated full scene (platter included).",
+          speedNote: "Slowest · ~3–10 min depending on photo count.",
+          resourceNote: lowRamHost
+            ? `Heavy RAM/swap risk on this ${ramGb} GB Mac (use Full + 350K–2M Poly Budget for platter-cropped 2-Pass Boxed .raw) · STL ~150–600+ MB.`
+            : `High RAM usage on this ${ramGb} GB Mac · STL ~150–600+ MB.`,
+          footnote: `${previewNote} Prefer 2-Pass Boxed .raw via Poly Budget (>250K) to crop out the platter and enforce 16 GB RackMac safe image caps.${photoNote}`,
+        };
+      }
+
+      if (mp === 0) {
+        const headline = d === "full"
+          ? "RealityKit Full preset (~250K tris baseline) — single-pass fast build."
+          : `RealityKit ${baseInfo.headline}`;
+        return {
+          ...baseInfo,
+          tone: "info",
+          headline,
+          footnote: `Budgets ≤250K use RealityKit Full / .custom. Choose 350K–5M (>250K) to route to 2-Pass Boxed RealityKit .raw (crops out the platter so triangles go to your part). ${previewNote}${photoNote}`,
+        };
+      }
+
+      const label = _fmtReconPolyLabel(mp);
+      if (mp <= 250_000) {
+        return {
+          ...baseInfo,
+          tone: "info",
+          badge: `${label} · RealityKit .custom`,
+          headline: `RealityKit .custom cap at ${label} tris (single-pass · diffuse texture kept for ArUco calibration).`,
+          speedNote: "Fast · ~1–2 min (similar to Full preset).",
+          resourceNote: "Low-to-moderate RAM (~3–4 GB) · STL ~5–18 MB.",
+          footnote: `Budgets ≤250K run single-pass RealityKit .custom / Full. Select >250K (350K–5M) to route to 2-Pass Boxed RealityKit .raw for platter-cropped high density. ${previewNote}${photoNote}`,
+        };
+      }
+
+      if (mp <= 500_000) {
+        return {
+          ...baseInfo,
+          tone: "info",
+          badge: `${label} · 2-Pass Boxed .raw`,
+          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — crops out the platter so triangles go to the part.`,
+          speedNote: "2-Pass build · ~2–4 min (Pass 1 tight OBB → Pass 2 boxed .raw).",
+          resourceNote: lowRamHost
+            ? `Moderate RAM (~5–8 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps · STL ~18–30 MB.`
+            : `Moderate RAM (~5–8 GB) · STL ~18–30 MB.`,
+          footnote: `Budgets >250K route to 2-Pass Boxed RealityKit .raw instead of .custom so triangles concentrate on your part rather than the platter. ${previewNote}${photoNote}`,
+        };
+      }
+
+      if (mp <= 1_500_000) {
+        return {
+          ...baseInfo,
+          tone: "caution",
+          badge: `${label} · 2-Pass Boxed .raw`,
+          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — platter cropped for sharper edges & fine detail.`,
+          speedNote: "High Density 2-Pass · ~3–6 min (~1.5–2.5× Full preset).",
+          resourceNote: lowRamHost
+            ? `Moderate-to-high RAM (~7–10 GB) on this ${ramGb} GB Mac · respects 16 GB RackMac safe image caps · STL ~50–80 MB.`
+            : `Moderate-to-high RAM (~7–10 GB) · STL ~50–80 MB.`,
+          footnote: `Budgets >250K route to 2-Pass Boxed RealityKit .raw (Pass 1 fits the part OBB, Pass 2 builds tight .raw). ${previewNote}${photoNote}`,
+        };
+      }
+
+      if (mp <= 3_500_000) {
+        return {
+          ...baseInfo,
+          tone: lowRamHost ? "danger" : "caution",
+          badge: `${label} · 2-Pass Boxed .raw`,
+          headline: `2-Pass Boxed RealityKit .raw targeting ${label} tris — step up gradually (350K → 1M → 2M → 3.5M).`,
+          speedNote: "Ultra Dense 2-Pass · ~5–10 min (~2.5–4× Full preset).",
+          resourceNote: lowRamHost
+            ? `High RAM (~9–13 GB) & swap risk on this ${ramGb} GB Mac · 16 GB RackMac safe image caps active · STL ~100–180 MB.`
+            : `High RAM (~9–13 GB) · STL ~100–180 MB.`,
+          footnote: `Routes through 2-Pass Boxed RealityKit .raw (platter cropped); actual density depends on photo sharpness and safe image caps. ${previewNote}${photoNote}`,
+        };
+      }
+
+      return {
+        ...baseInfo,
+        tone: "danger",
+        badge: `${label} · Experimental 2-Pass .raw`,
+        headline: `Experimental 2-Pass Boxed RealityKit .raw target (${label} tris) — actual density is bounded by photo sharpness & safe image caps.`,
+        speedNote: "Experimental Extreme · ~6–15 min (~3–8× Full preset); slower CAD-agent & slicer loads.",
+        resourceNote: lowRamHost
+          ? `Heavy RAM/swap risk (11–14+ GB) on this ${ramGb} GB Mac · 16 GB RackMac safe image caps enforce memory safety · STL ~200–400+ MB.`
+          : `Very heavy RAM/CPU usage on this ${ramGb} GB Mac · STL ~200–400+ MB.`,
+        footnote: `RealityKit .custom cannot hit multi-million budgets; budgets >250K route through 2-Pass Boxed .raw (platter cropped, practical ceiling ~3.5M–5M tris on 16 GB Macs). ${previewNote}${photoNote}`,
+      };
+    }
+
     function renderReconPolyImpact() {
       const box = document.getElementById("reconPolyImpactBox");
       if (!box) return;
@@ -6607,7 +6721,8 @@ import {
       const ramMb = Number(systemNetInfo?.host_resources?.ram_total_mb || 0);
       const hostRamGb = ramMb > 0 ? ramMb / 1024 : 16;
       const photoCount = Array.isArray(currentSession?.frames) ? currentSession.frames.length : 0;
-      const info = describePolyBudgetImpact({ detail, maxPolys, hostRamGb, photoCount });
+      const baseInfo = describePolyBudgetImpact({ detail, maxPolys, hostRamGb, photoCount });
+      const info = _describeTruthfulPolyImpact(baseInfo, { detail, maxPolys, hostRamGb, photoCount });
 
       box.className = `recon-poly-impact tone-${info.tone}`;
       const badgeCls = info.tone === "danger" ? "b-reject" : info.tone === "caution" ? "b-warn" : "b-info";
