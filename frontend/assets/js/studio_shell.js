@@ -1893,7 +1893,8 @@ export function createStudioShell({
       lastState.autoScan && ["running", "waiting_for_arm"].includes(String(lastState.autoScan.status || "").toLowerCase())
     );
     const avMoving = Boolean(lastState.activeVision?.busy || lastState.activeVision?.activity?.active);
-    const rigActive = Boolean(lastState.rig?.busy || lastState.rig?.sweep_active || lastState.hardwareLease);
+    const hasActiveLease = Boolean(lastState.hardwareLease && !lastState.hardwareLease.preempted);
+    const rigActive = Boolean(lastState.rig?.busy || lastState.rig?.sweep_active || hasActiveLease);
     const stopBtn = $("btnTopStopRig");
     if (stopBtn) {
       stopBtn.hidden = !(autoRunning || avMoving || rigActive);
@@ -2376,6 +2377,8 @@ export function createStudioShell({
     syncRigButton,
     syncAimRigButton,
     applyShotBudgetValue,
-    collapsibleCards,
+    get collapsibleCards() {
+      return collapsibleCards;
+    },
   };
 }

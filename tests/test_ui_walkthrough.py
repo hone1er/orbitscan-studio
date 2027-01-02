@@ -1196,10 +1196,11 @@ const shell = createStudioShell({{
 const labels = () => els.pipZoomGroup.children.map((b) => b.textContent);
 const active = () => els.pipZoomGroup.children.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
 
-// Disconnected default shows 1x, 1.5x, 2x, 4x with 1x active
+// Disconnected default shows 1x, 1.5x, 2x, 4x, disabled with no falsely active stop
 shell.updateState({{ devices: [] }});
 assert.deepEqual(labels(), ["1×", "1.5×", "2×", "4×"]);
-assert.deepEqual(active(), ["1×"]);
+assert.deepEqual(active(), []);
+assert.ok(els.pipZoomGroup.children.every((b) => b.disabled === true));
 
 // Phone connected at 1.5x updates UI to 1.5x (not falsely stuck at 1x)
 shell.updateState({{ devices: [{{ role: "single", connected: true, zoom_factor: 1.5, zoom_stops: [0.5, 1, 1.5, 2, 4] }}] }});

@@ -5240,8 +5240,11 @@ import {
             }
           }
         }
+        const normalizedLease = data.hardware_lease && typeof data.hardware_lease === "object" && !data.hardware_lease.preempted
+          ? data.hardware_lease
+          : null;
         if (data.hardware_lease !== undefined) {
-          activeHardwareLease = data.hardware_lease || null;
+          activeHardwareLease = normalizedLease;
           syncStudioShellState();
         }
         agentChatRef?.syncFromProjectChat?.({
@@ -5250,12 +5253,19 @@ import {
           pending_gates: Array.isArray(data.pending_gates) ? data.pending_gates : [],
           active_targets: Array.isArray(data.active_targets) ? data.active_targets : [],
           active_busy_sources: Array.isArray(data.active_busy_sources) ? data.active_busy_sources : [],
-          hardware_lease: data.hardware_lease ?? null,
+          hardware_lease: normalizedLease,
         });
         return data;
       } catch (_) {
         return null;
       }
+    }
+
+    function extractMeshEditPending(edit) {
+      if (!edit || typeof edit !== "object") return null;
+      if (edit.pending && typeof edit.pending === "object") return edit.pending;
+      if (edit.preview_url || edit.status) return edit;
+      return null;
     }
 
     function hideMeshEditPreviewNotice() {
@@ -5265,7 +5275,8 @@ import {
 
     function renderMeshEditPreviewNotice(edit) {
       const slot = document.getElementById("studioStageViewportSlot");
-      if (!slot || !edit?.preview_url) {
+      const pending = extractMeshEditPending(edit);
+      if (!slot || !pending?.preview_url) {
         hideMeshEditPreviewNotice();
         return;
       }
@@ -5289,11 +5300,12 @@ import {
       toggleBtn.setAttribute("data-testid", "mesh-edit-toggle-preview-btn");
       toggleBtn.textContent = meshEditShowingPreview ? "Show Before (Original)" : "Show After (Preview)";
       toggleBtn.addEventListener("click", () => {
-        if (!meshEditState?.preview_url) return;
+        const curPending = extractMeshEditPending(meshEditState);
+        if (!curPending?.preview_url) return;
         meshEditShowingPreview = !meshEditShowingPreview;
         studioShellRef?.setStageLayer?.("raw");
         if (meshEditShowingPreview) {
-          scanViewport.load(meshEditState.preview_url, { force: true, keepView: true });
+          scanViewport.load(curPending.preview_url, { force: true, keepView: true });
         } else {
           const orig = scanModel(currentSession);
           if (orig) showScanModel(orig, { force: true, keepView: true });
@@ -5311,25 +5323,37 @@ import {
     }
 
     async function handleMeshEditUpdated(edit) {
+      const prevHadPreview = Boolean(extractMeshEditPending(meshEditState)?.preview_url || meshEditShowingPreview);
+      const prevVersion = Number(meshEditState?.version ?? -1);
       meshEditState = edit && typeof edit === "object" ? edit : null;
       if (currentSession) currentSession.mesh_edit = meshEditState;
-      const status = String(meshEditState?.status || "").toLowerCase();
-      if (
-        meshEditState?.preview_url
-        && !["accepted", "applied", "undone", "reverted", "rejected", "cancelled", "failed"].includes(status)
-      ) {
+      const pending = extractMeshEditPending(meshEditState);
+      const status = String(pending?.status || meshEditState?.status || "").toLowerCase();
+      const previewUrl = pending?.preview_url || "";
+      const terminalStatuses = ["accepted", "applied", "undone", "reverted", "rejected", "cancelled", "discarded"];
+      if (previewUrl && !terminalStatuses.includes(status) && status !== "failed") {
         meshEditShowingPreview = true;
         studioShellRef?.setStageLayer?.("raw");
-        scanViewport.load(meshEditState.preview_url, { force: true, keepView: true });
+        scanViewport.load(previewUrl, { force: true, keepView: true });
         renderMeshEditPreviewNotice(meshEditState);
         return;
       }
-      if (["accepted", "applied", "undone", "reverted", "rejected", "cancelled"].includes(status)) {
+      if (
+        terminalStatuses.includes(status)
+        || status === "failed"
+        || (meshEditState && meshEditState.pending === null && (prevHadPreview || (prevVersion >= 0 && Number(meshEditState.version ?? -1) !== prevVersion)))
+      ) {
         meshEditShowingPreview = false;
         hideMeshEditPreviewNotice();
-        await refreshProject();
-        const scan = scanModel(currentSession);
-        if (scan) showScanModel(scan, { force: true, keepView: true });
+        if (status !== "failed") {
+          await refreshProject();
+          const scan = scanModel(currentSession);
+          if (scan) {
+            showScanModel(scan, { force: true, keepView: true });
+          } else if (meshEditState?.model_url) {
+            scanViewport.load(meshEditState.model_url, { force: true, keepView: true });
+          }
+        }
       }
     }
 
@@ -5781,17 +5805,26 @@ import {
         } else if (msg.type === "project_activity_state") {
           const actSid = msg.session_id || sid;
           if (currentSession?.id === actSid) {
+            const nextLease = msg.hardware_lease !== undefined
+              ? (msg.hardware_lease && typeof msg.hardware_lease === "object" && !msg.hardware_lease.preempted ? msg.hardware_lease : null)
+              : activeHardwareLease;
+            if (msg.hardware_lease !== undefined) {
+              activeHardwareLease = nextLease;
+              syncStudioShellState();
+            }
             agentChatRef?.setActivityState?.({
               active_targets: Array.isArray(msg.active_targets) ? msg.active_targets : [],
               active_busy_sources: Array.isArray(msg.active_busy_sources) ? msg.active_busy_sources : [],
               pending_gates: Array.isArray(msg.pending_gates) ? msg.pending_gates : [],
-              hardware_lease: msg.hardware_lease !== undefined ? (msg.hardware_lease || null) : activeHardwareLease,
+              hardware_lease: nextLease,
             });
           }
         } else if (msg.type === "hardware_lease_updated") {
           const leaseSid = msg.session_id || sid;
           if (currentSession?.id === leaseSid) {
-            activeHardwareLease = msg.lease || null;
+            activeHardwareLease = msg.lease && typeof msg.lease === "object" && !msg.lease.preempted
+              ? msg.lease
+              : null;
             agentChatRef?.setActivityState?.({ hardware_lease: activeHardwareLease });
             syncStudioShellState();
           }
@@ -18790,8 +18823,10 @@ import {
           if (data.event) {
             agentChatRef?.upsertProjectEvent?.(data.event);
           }
-          if (data.result?.mesh_edit) {
-            await handleMeshEditUpdated(data.result.mesh_edit);
+          const maybeGateMeshEdit = data.result?.mesh_edit
+            || (data.result && typeof data.result === "object" && ("pending" in data.result || "model_url" in data.result) ? data.result : null);
+          if (maybeGateMeshEdit) {
+            await handleMeshEditUpdated(maybeGateMeshEdit);
           }
           if (data.result?.prescan_setup && currentSession) {
             currentSession.prescan_setup = data.result.prescan_setup;
@@ -18888,8 +18923,10 @@ import {
                 currentSession.prescan_setup = tr.prescan_setup;
                 renderPrescanSetupUI(currentSession);
               }
-              if (tr?.mesh_edit) {
-                await handleMeshEditUpdated(tr.mesh_edit);
+              const maybeSendMeshEdit = tr?.mesh_edit
+                || (tr && typeof tr === "object" && ("pending" in tr || "model_url" in tr) ? tr : null);
+              if (maybeSendMeshEdit) {
+                await handleMeshEditUpdated(maybeSendMeshEdit);
               }
               if (resolvedTarget.kind === "cad_brief" && typeof tr?.notes === "string") {
                 setProjectNotes(tr.notes);
@@ -19120,6 +19157,9 @@ import {
             agentChatRef?.setOpen?.(true, { focusInput: true });
             agentChatRef?.syncRouteUi?.();
           } else {
+            if (agentChatRef?.getActiveTarget?.()?.kind === "mesh_edit") {
+              agentChatRef?.setTarget?.(null);
+            }
             agentChatRef?.syncRouteUi?.();
           }
           return meshEditOpen;

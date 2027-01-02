@@ -807,6 +807,72 @@ describe("Printer Connect all-11 gates sorting & Setup Panel poly budget jump", 
     assert.equal(polySelect.focused, true);
   });
 
+  it("unwraps wrapped ProjectChatEvent gates in setActivityState, supports setTarget(), clears preempted leases, and prevents passive mesh_edit from hijacking stage routing", () => {
+    const { doc, panel, btn, dot, unread } = makeFakeChatDoc();
+    let ctx = { activeStage: 4, hasScanMesh: true, meshEditOpen: false };
+    const chat = createAgentChatPanel({
+      doc,
+      panelEl: panel,
+      toggleBtnEl: btn,
+      liveDotEl: dot,
+      unreadBadgeEl: unread,
+      getContext: () => ctx,
+    });
+    chat.setOpen(true);
+
+    // 1. Wrapped ProjectChatEvent gate in pending_gates unwraps cleanly into pinned Action Needed strip
+    chat.setActivityState({
+      pending_gates: [
+        {
+          seq: 7,
+          id: "ev_wrapped_1",
+          type: "gate",
+          gate: {
+            gate_id: "wrapped_g1",
+            status: "pending",
+            blocking: true,
+            title: "Confirm Wrapped Gate",
+            actions: [{ id: "approve", label: "Approve", cls: "emerald" }],
+          },
+        },
+      ],
+      active_targets: [
+        { kind: "mesh_edit", id: null, label: "Edit Scan Mesh", tone: "neutral" },
+      ],
+      active_busy_sources: [
+        { source: "auto_scan", label: "Auto-Scan", detail: "Ring 1" },
+      ],
+      hardware_lease: { holder: "auto_scan", label: "Auto-Scan", preempted: false },
+    });
+    const pinned = panel.findTestId("agent-chat-pinned-gates");
+    assert.equal(pinned.hidden, false);
+    assert.match(pinned.textContent, /Action Needed \(1\)/);
+    assert.match(pinned.textContent, /Confirm Wrapped Gate/);
+
+    // 2. Passive mesh_edit in active_targets must NOT hijack Stage 4 extensions_note
+    assert.equal(chat.getActiveTarget().kind, "extensions_note");
+
+    // 3. Stage 1 must also keep cad_brief instead of passive mesh_edit
+    ctx = { activeStage: 1, hasScanMesh: true, meshEditOpen: false };
+    chat.syncRouteUi();
+    assert.equal(chat.getActiveTarget().kind, "cad_brief");
+
+    // 4. setTarget locks composer to mesh_edit and setTarget(null) clears back to stage route
+    chat.setTarget({ kind: "mesh_edit", id: null });
+    assert.equal(chat.getActiveTarget().kind, "mesh_edit");
+    assert.equal(chat.getActiveTarget().manual, true);
+    chat.setTarget(null);
+    assert.equal(chat.getActiveTarget().kind, "cad_brief");
+
+    // 5. Preempted hardware_lease clears lease badge from composite busy footer
+    assert.match(panel.findTestId("agent-chat-live-footer").textContent, /Auto-Scan/);
+    assert.match(panel.findTestId("agent-chat-live-footer").textContent, /🔒/);
+    chat.setActivityState({
+      hardware_lease: { holder: "auto_scan", label: "Auto-Scan", preempted: true },
+    });
+    assert.doesNotMatch(panel.findTestId("agent-chat-live-footer").textContent, /🔒/);
+  });
+
   it("preserves SPDX headers and contains zero innerHTML across all 4 owned modules", () => {
     for (const rel of [
       "frontend/assets/js/agent_chat_panel.js",

@@ -883,7 +883,7 @@ def test_mesh_edit_ai_preview_ws_and_gate_resolution(
 ) -> None:
     sid = _seed_project(live_studio_url, "Mesh Edit E2E Part", with_scan=True)
     edit_id = "e_a1b2c3d4e5f6"
-    me_dir = server.SCANS_DIR / sid / "mesh_edits"
+    me_dir = server.SCANS_DIR / sid / "mesh_edit"
     me_dir.mkdir(parents=True, exist_ok=True)
     trimesh.creation.box((58.0, 40.0, 22.0)).export(me_dir / f"{edit_id}.stl")
     preview_url = f"/api/sessions/{sid}/mesh-edit/preview/{edit_id}.stl"

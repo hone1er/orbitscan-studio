@@ -23,6 +23,7 @@ atexit.register(shutil.rmtree, _SESSION_SCANS_DIR, ignore_errors=True)
 
 import backend.cad_agent as cad_agent  # noqa: E402
 import backend.extensions as extensions  # noqa: E402
+from backend.hardware_lease import HardwareLeaseManager  # noqa: E402
 import backend.notifier as notifier  # noqa: E402
 import backend.pipelines as pipelines  # noqa: E402
 import backend.printer_profiles as printer_profiles  # noqa: E402
@@ -105,5 +106,12 @@ def isolate_scans_and_runtime_state(
     monkeypatch.setattr(pipelines, "_RUN_TASKS", {})
     monkeypatch.setattr(notifier, "_WATCHER_SEEN", {})
     monkeypatch.setattr(notifier, "_WATCHER_INITIALIZED", False)
+    monkeypatch.setattr(
+        server.hub,
+        "hardware_lease",
+        HardwareLeaseManager(broadcaster=server.hub._broadcast_hardware_lease),
+    )
+    monkeypatch.setattr(server.hub, "auto_scans", {})
+    monkeypatch.setattr(server.hub, "auto_scan_tasks", {})
 
     return scans_dir

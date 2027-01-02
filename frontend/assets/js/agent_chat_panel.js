@@ -851,14 +851,18 @@ export function createAgentChatPanel({
           return det ? `${lbl}: ${det}` : lbl;
         })
         .filter(Boolean);
-      const leaseSuffix = hardwareLease?.label ? ` · 🔒 ${hardwareLease.label}` : "";
+      const leaseSuffix = hardwareLease && !hardwareLease.preempted && hardwareLease.label
+        ? ` · 🔒 ${hardwareLease.label}`
+        : "";
       return {
         busy: true,
         text: `${parts.join(" · ") || "Agent working…"}${leaseSuffix}`,
       };
     }
     if (liveBusy) {
-      const leaseSuffix = hardwareLease?.label ? ` · 🔒 ${hardwareLease.label}` : "";
+      const leaseSuffix = hardwareLease && !hardwareLease.preempted && hardwareLease.label
+        ? ` · 🔒 ${hardwareLease.label}`
+        : "";
       return {
         busy: true,
         text: `${liveFooterText || "Agent working…"}${leaseSuffix}`,
@@ -963,9 +967,41 @@ export function createAgentChatPanel({
     syncRouteUi();
   }
 
+  const URGENT_TARGET_KINDS = new Set([
+    "cad_reply",
+    "pipeline_gate",
+    "extension_reply",
+    "prescan_live_steer",
+    "prescan_queue_steer",
+    "prescan_steer",
+    "cad_live_steer",
+    "cad_queue_steer",
+  ]);
+
   function targetMatches(a, b) {
     if (!a || !b) return false;
     return String(a.kind || "") === String(b.kind || "") && String(a.id || "") === String(b.id || "");
+  }
+
+  function keepManualMeshEditOverride(ctx) {
+    return Boolean(
+      manualTargetOverride
+      && manualTargetOverride.kind === "mesh_edit"
+      && ctx?.hasScanMesh
+      && !activeTargets.some((t) => t.kind === "mesh_edit")
+    );
+  }
+
+  function mergeTargetWithFallback(fallbackRoute, target, manual) {
+    return {
+      ...fallbackRoute,
+      ...target,
+      id: target.id ?? "",
+      jobId: target.id ?? fallbackRoute.jobId,
+      runId: target.id ?? fallbackRoute.runId,
+      placeholder: target.placeholder || fallbackRoute.placeholder,
+      manual: Boolean(manual),
+    };
   }
 
   function getEffectiveTarget() {
@@ -984,34 +1020,49 @@ export function createAgentChatPanel({
       if (activeTargets.length > 0) {
         const liveMatch = activeTargets.find((t) => targetMatches(t, manualTargetOverride));
         if (liveMatch) {
-          return {
-            ...fallbackRoute,
-            ...liveMatch,
-            id: liveMatch.id ?? "",
-            jobId: liveMatch.id ?? fallbackRoute.jobId,
-            runId: liveMatch.id ?? fallbackRoute.runId,
-            placeholder: liveMatch.placeholder || fallbackRoute.placeholder,
-            manual: true,
-          };
+          return mergeTargetWithFallback(fallbackRoute, liveMatch, true);
+        }
+        if (keepManualMeshEditOverride(ctx)) {
+          return mergeTargetWithFallback(fallbackRoute, manualTargetOverride, true);
         }
         // Targeted run ended: clear stale manual override
         manualTargetOverride = null;
+      } else if (keepManualMeshEditOverride(ctx)) {
+        return mergeTargetWithFallback(fallbackRoute, manualTargetOverride, true);
       } else {
         manualTargetOverride = null;
       }
     }
 
+    if (ctx.meshEditOpen && ctx.hasScanMesh) {
+      const meTarget = activeTargets.find((t) => t.kind === "mesh_edit");
+      if (meTarget) {
+        return mergeTargetWithFallback(fallbackRoute, meTarget, false);
+      }
+      if (fallbackRoute.kind === "mesh_edit") {
+        return {
+          ...fallbackRoute,
+          id: fallbackRoute.jobId || fallbackRoute.runId || "",
+          accepts_text: true,
+          manual: false,
+        };
+      }
+    }
+
     if (activeTargets.length > 0) {
-      const top = activeTargets[0];
-      return {
-        ...fallbackRoute,
-        ...top,
-        id: top.id ?? "",
-        jobId: top.id ?? fallbackRoute.jobId,
-        runId: top.id ?? fallbackRoute.runId,
-        placeholder: top.placeholder || fallbackRoute.placeholder,
-        manual: false,
-      };
+      const urgent = activeTargets.find(
+        (t) => URGENT_TARGET_KINDS.has(t.kind) || (t.kind === "mesh_edit" && t.tone === "warn")
+      );
+      if (urgent) {
+        return mergeTargetWithFallback(fallbackRoute, urgent, false);
+      }
+      const fbId = String(fallbackRoute.jobId || fallbackRoute.runId || "");
+      const stageMatch = activeTargets.find(
+        (t) => t.kind === fallbackRoute.kind && (!fbId || !t.id || String(t.id) === fbId)
+      );
+      if (stageMatch) {
+        return mergeTargetWithFallback(fallbackRoute, stageMatch, false);
+      }
     }
 
     return {
@@ -1020,6 +1071,35 @@ export function createAgentChatPanel({
       accepts_text: true,
       manual: false,
     };
+  }
+
+  function setTarget(targetOrNull) {
+    if (!targetOrNull || typeof targetOrNull !== "object" || !targetOrNull.kind) {
+      manualTargetOverride = null;
+    } else {
+      const matched = activeTargets.find((t) => targetMatches(t, targetOrNull));
+      if (matched) {
+        manualTargetOverride = { ...matched };
+      } else {
+        const kind = String(targetOrNull.kind);
+        manualTargetOverride = {
+          kind,
+          id: targetOrNull.id ?? "",
+          label: String(targetOrNull.label || (kind === "mesh_edit" ? "Edit Scan Mesh" : kind)),
+          tone: String(targetOrNull.tone || (kind === "mesh_edit" ? "live" : "neutral")),
+          placeholder: String(
+            targetOrNull.placeholder
+              || (kind === "mesh_edit" ? "Describe a direct mesh edit (cut, hole, smooth, remove)…" : "")
+          ),
+          accepts_text: targetOrNull.accepts_text !== false,
+        };
+      }
+    }
+    targetPopoverOpen = false;
+    renderTargetPopover();
+    const resolved = syncRouteUi();
+    onTargetChange?.(resolved ? { kind: resolved.kind, id: resolved.id || "", label: resolved.label } : null);
+    return resolved;
   }
 
   function renderTargetPopover() {
@@ -1204,6 +1284,15 @@ export function createAgentChatPanel({
         pendingGates[i] = { ...g, ...patch };
       }
     }
+  }
+
+  function normalizePendingGate(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const g = raw.gate && typeof raw.gate === "object"
+      ? { ...raw.gate, _event_id: raw.id || raw.gate._event_id || "" }
+      : { ...raw };
+    if (!g.gate_id) return null;
+    return g;
   }
 
   function syncGateIntoPending(ev) {
@@ -1809,7 +1898,12 @@ export function createAgentChatPanel({
     let targetCleared = false;
     if (active_targets !== undefined) {
       activeTargets = Array.isArray(active_targets) ? active_targets.filter(Boolean).map((t) => ({ ...t })) : [];
-      if (manualTargetOverride && !activeTargets.some((t) => targetMatches(t, manualTargetOverride))) {
+      if (
+        manualTargetOverride
+        && activeTargets.length > 0
+        && !activeTargets.some((t) => targetMatches(t, manualTargetOverride))
+        && !keepManualMeshEditOverride(getContext())
+      ) {
         manualTargetOverride = null;
         targetCleared = true;
       }
@@ -1825,14 +1919,18 @@ export function createAgentChatPanel({
       }
     }
     if (pending_gates !== undefined) {
-      const nextGates = Array.isArray(pending_gates) ? pending_gates.filter(Boolean) : [];
+      const nextGates = Array.isArray(pending_gates)
+        ? pending_gates.map(normalizePendingGate).filter(Boolean)
+        : [];
       pendingGates = nextGates.map((g) => {
         if (resolvingGates.has(g.gate_id)) return { ...g, status: "resolving" };
         return { ...g };
       });
     }
     if (hardware_lease !== undefined) {
-      hardwareLease = hardware_lease && typeof hardware_lease === "object" ? { ...hardware_lease } : null;
+      hardwareLease = hardware_lease && typeof hardware_lease === "object" && !hardware_lease.preempted
+        ? { ...hardware_lease }
+        : null;
     }
     renderPinnedGates();
     syncToggleUi();
@@ -2240,6 +2338,7 @@ export function createAgentChatPanel({
       renderFeed();
     },
     getActiveTarget: () => getEffectiveTarget(),
+    setTarget,
     scrollToLatest,
     focusComposer: (prefill = null) => {
       setOpen(true, { focusInput: true });

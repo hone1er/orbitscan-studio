@@ -8271,19 +8271,23 @@ async def calibrate_rig_vibration(payload: Optional[Dict[str, Any]] = Body(defau
 
     run_id = f"rvib_{uuid.uuid4().hex[:8]}"
     await hub.hardware_lease.acquire("rig_vibration", label="Arm Vibration Tuning")
-    is_sim = bool(hub.rig.is_simulated)
-    hub.rig._stop_requested = False
-    hub.vibration_stop_requested = False
-    vib_state: Dict[str, Any] = {
-        "active": True,
-        "status": "running",
-        "run_id": run_id,
-        "phase": "preparing",
-        "pct": 5,
-        "message": "Starting phone IMU vibration stream...",
-    }
-    hub.vibration_state = dict(vib_state)
-    await hub.broadcast_rig_vibration_update(dict(vib_state))
+    try:
+        is_sim = bool(hub.rig.is_simulated)
+        hub.rig._stop_requested = False
+        hub.vibration_stop_requested = False
+        vib_state: Dict[str, Any] = {
+            "active": True,
+            "status": "running",
+            "run_id": run_id,
+            "phase": "preparing",
+            "pct": 5,
+            "message": "Starting phone IMU vibration stream...",
+        }
+        hub.vibration_state = dict(vib_state)
+        await hub.broadcast_rig_vibration_update(dict(vib_state))
+    except Exception:
+        await asyncio.shield(hub.hardware_lease.release("rig_vibration"))
+        raise
 
     async def _set_progress(phase: str, pct: int, message: str) -> None:
         vib_state.update({"phase": phase, "pct": int(pct), "message": message})
@@ -10737,16 +10741,21 @@ async def _start_manual_arm_ring(
     state["turntable_deg"] = hub.rig.turntable_deg
     hub.rig._stop_requested = False
 
-    await hub.broadcast(
-        session_id,
-        {
-            "type": "autoscan_update",
-            "auto_scan": state,
-            "rig": hub.rig.status_dict(),
-        },
-    )
-    task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
-    hub.auto_scan_tasks[session_id] = task
+    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+    try:
+        await hub.broadcast(
+            session_id,
+            {
+                "type": "autoscan_update",
+                "auto_scan": state,
+                "rig": hub.rig.status_dict(),
+            },
+        )
+        task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
+        hub.auto_scan_tasks[session_id] = task
+    except Exception:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise
     return state
 
 
@@ -11062,8 +11071,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "message": "Ring 1 · Spinning 360°",
         }
         hub.auto_scans[session_id] = state
-        task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
-        hub.auto_scan_tasks[session_id] = task
+        await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+        try:
+            task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
+            hub.auto_scan_tasks[session_id] = task
+        except Exception:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+            raise
         return state
 
     effective_capture_mode = (
@@ -11150,40 +11164,44 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     }
     await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
     hub.auto_scans[session_id] = state
-    if effective_capture_mode == "continuous_sweep":
-        task = asyncio.create_task(
-            _run_continuous_sweep_loop(
-                session_id=session_id,
-                elevation_angles=elevation_angles,
-                shots_per_ring=shots_per_ring,
-                sweep_speed_deg_s=sweep_speed_deg_s,
-                settle_ms=settle_ms,
-                auto_reconstruct=auto_reconstruct,
-                recon_detail=recon_detail,
-                dry_run=dry_run,
-                auto_focus_platter=auto_focus_platter,
+    try:
+        if effective_capture_mode == "continuous_sweep":
+            task = asyncio.create_task(
+                _run_continuous_sweep_loop(
+                    session_id=session_id,
+                    elevation_angles=elevation_angles,
+                    shots_per_ring=shots_per_ring,
+                    sweep_speed_deg_s=sweep_speed_deg_s,
+                    settle_ms=settle_ms,
+                    auto_reconstruct=auto_reconstruct,
+                    recon_detail=recon_detail,
+                    dry_run=dry_run,
+                    auto_focus_platter=auto_focus_platter,
+                )
             )
-        )
-    else:
-        task = asyncio.create_task(
-            _run_auto_scan_loop(
-                session_id=session_id,
-                elevation_angles=elevation_angles,
-                shots_per_ring=shots_per_ring,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                auto_reconstruct=auto_reconstruct,
-                recon_detail=recon_detail,
-                dry_run=dry_run,
-                capture_profile=capture_profile,
-                auto_torch=auto_torch,
-                auto_torch_below_deg=auto_torch_below_deg,
-                auto_focus_platter=auto_focus_platter,
-                focus_bracket_count=focus_bracket_count,
-                focus_bracket_positions=focus_bracket_positions if has_explicit_fb_positions else None,
+        else:
+            task = asyncio.create_task(
+                _run_auto_scan_loop(
+                    session_id=session_id,
+                    elevation_angles=elevation_angles,
+                    shots_per_ring=shots_per_ring,
+                    settle_ms=settle_ms,
+                    upload_timeout_s=upload_timeout_s,
+                    auto_reconstruct=auto_reconstruct,
+                    recon_detail=recon_detail,
+                    dry_run=dry_run,
+                    capture_profile=capture_profile,
+                    auto_torch=auto_torch,
+                    auto_torch_below_deg=auto_torch_below_deg,
+                    auto_focus_platter=auto_focus_platter,
+                    focus_bracket_count=focus_bracket_count,
+                    focus_bracket_positions=focus_bracket_positions if has_explicit_fb_positions else None,
+                )
             )
-        )
-    hub.auto_scan_tasks[session_id] = task
+        hub.auto_scan_tasks[session_id] = task
+    except Exception:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise
     return state
 
 
@@ -11275,6 +11293,10 @@ async def finish_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     if isinstance(state.get("prescan_optics_plan"), dict):
         await _reset_prescan_optics_after_scan(session_id)
         state["torch_enabled"] = False
+    try:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+    except Exception:
+        pass
 
     await hub.broadcast(
         session_id,
@@ -11344,6 +11366,10 @@ async def stop_auto_scan(session_id: str) -> Dict:
     await hub.broadcast(session_id, {"type": "autoscan_update", "auto_scan": state, "rig": rig_st})
     if state and state.get("status") == "stopped":
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
+    try:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+    except Exception:
+        pass
     return state or {"status": "idle"}
 
 
@@ -11535,79 +11561,83 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
     state.setdefault("completed_shots", int(ctx.get("completed_shots") or 0))
     state.setdefault("captured_photos", int(ctx.get("captured_photos") or 0))
 
-    if manual_arm:
-        advance_ring = bool(ctx.get("advance_ring_on_resume", False))
-        if advance_ring:
-            next_ring_num = max(1, int(ctx.get("ring_index") or 1)) + 1
-            state["ring_index"] = next_ring_num
+    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
+    try:
+        if manual_arm:
+            advance_ring = bool(ctx.get("advance_ring_on_resume", False))
+            if advance_ring:
+                next_ring_num = max(1, int(ctx.get("ring_index") or 1)) + 1
+                state["ring_index"] = next_ring_num
+                state["ring_completed_shots"] = 0
+                state["total_shots"] = next_ring_num * shots_per_ring
+                state["message"] = f"Resuming Manual Arm · Ring {next_ring_num} spinning 360°"
+                task = asyncio.create_task(_run_manual_arm_ring_loop(session_id, start_shot_idx=0))
+            else:
+                cur_ring_num = max(1, int(ctx.get("ring_index") or 1))
+                start_shot = max(0, min(shots_per_ring - 1, next_shot_idx))
+                state["ring_index"] = cur_ring_num
+                state["ring_completed_shots"] = start_shot
+                state["total_shots"] = max(int(state.get("total_shots") or 0), cur_ring_num * shots_per_ring)
+                state["message"] = f"Resuming Ring {cur_ring_num} from shot {start_shot + 1}/{shots_per_ring}..."
+                task = asyncio.create_task(
+                    _run_manual_arm_ring_loop(
+                        session_id,
+                        start_shot_idx=start_shot,
+                        ring_start_deg=ctx.get("ring_start_deg"),
+                        scan_sign=ctx.get("scan_sign"),
+                    )
+                )
+        elif capture_mode == "continuous_sweep":
+            state["ring_index"] = next_ring_idx + 1
             state["ring_completed_shots"] = 0
-            state["total_shots"] = next_ring_num * shots_per_ring
-            state["message"] = f"Resuming Manual Arm · Ring {next_ring_num} spinning 360°"
-            task = asyncio.create_task(_run_manual_arm_ring_loop(session_id, start_shot_idx=0))
-        else:
-            cur_ring_num = max(1, int(ctx.get("ring_index") or 1))
-            start_shot = max(0, min(shots_per_ring - 1, next_shot_idx))
-            state["ring_index"] = cur_ring_num
-            state["ring_completed_shots"] = start_shot
-            state["total_shots"] = max(int(state.get("total_shots") or 0), cur_ring_num * shots_per_ring)
-            state["message"] = f"Resuming Ring {cur_ring_num} from shot {start_shot + 1}/{shots_per_ring}..."
+            state["message"] = f"Resuming Continuous Sweep at Ring {next_ring_idx + 1}/{len(elevation_angles)}..."
             task = asyncio.create_task(
-                _run_manual_arm_ring_loop(
-                    session_id,
-                    start_shot_idx=start_shot,
-                    ring_start_deg=ctx.get("ring_start_deg"),
+                _run_continuous_sweep_loop(
+                    session_id=session_id,
+                    elevation_angles=elevation_angles,
+                    shots_per_ring=shots_per_ring,
+                    sweep_speed_deg_s=sweep_speed_deg_s,
+                    settle_ms=settle_ms,
+                    auto_reconstruct=auto_reconstruct,
+                    recon_detail=recon_detail,
+                    dry_run=dry_run,
+                    auto_focus_platter=auto_focus_platter,
+                    start_ring_idx=next_ring_idx,
+                )
+            )
+        else:
+            state["ring_index"] = next_ring_idx + 1
+            state["ring_completed_shots"] = next_shot_idx * shots_multiplier
+            state["message"] = (
+                f"Resuming Auto-Scan at Ring {next_ring_idx + 1}/{len(elevation_angles)}, "
+                f"shot {next_shot_idx + 1}/{shots_per_ring}..."
+            )
+            task = asyncio.create_task(
+                _run_auto_scan_loop(
+                    session_id=session_id,
+                    elevation_angles=elevation_angles,
+                    shots_per_ring=shots_per_ring,
+                    settle_ms=settle_ms,
+                    upload_timeout_s=upload_timeout_s,
+                    auto_reconstruct=auto_reconstruct,
+                    recon_detail=recon_detail,
+                    dry_run=dry_run,
+                    capture_profile=capture_profile,
+                    auto_torch=auto_torch,
+                    auto_torch_below_deg=auto_torch_below_deg,
+                    auto_focus_platter=auto_focus_platter,
+                    focus_bracket_count=focus_bracket_count,
+                    focus_bracket_positions=focus_bracket_positions if focus_bracket_count > 1 else None,
+                    start_ring_idx=next_ring_idx,
+                    start_shot_idx=next_shot_idx,
+                    scan_start_deg=ctx.get("scan_start_deg"),
                     scan_sign=ctx.get("scan_sign"),
                 )
             )
-    elif capture_mode == "continuous_sweep":
-        state["ring_index"] = next_ring_idx + 1
-        state["ring_completed_shots"] = 0
-        state["message"] = f"Resuming Continuous Sweep at Ring {next_ring_idx + 1}/{len(elevation_angles)}..."
-        task = asyncio.create_task(
-            _run_continuous_sweep_loop(
-                session_id=session_id,
-                elevation_angles=elevation_angles,
-                shots_per_ring=shots_per_ring,
-                sweep_speed_deg_s=sweep_speed_deg_s,
-                settle_ms=settle_ms,
-                auto_reconstruct=auto_reconstruct,
-                recon_detail=recon_detail,
-                dry_run=dry_run,
-                auto_focus_platter=auto_focus_platter,
-                start_ring_idx=next_ring_idx,
-            )
-        )
-    else:
-        state["ring_index"] = next_ring_idx + 1
-        state["ring_completed_shots"] = next_shot_idx * shots_multiplier
-        state["message"] = (
-            f"Resuming Auto-Scan at Ring {next_ring_idx + 1}/{len(elevation_angles)}, "
-            f"shot {next_shot_idx + 1}/{shots_per_ring}..."
-        )
-        task = asyncio.create_task(
-            _run_auto_scan_loop(
-                session_id=session_id,
-                elevation_angles=elevation_angles,
-                shots_per_ring=shots_per_ring,
-                settle_ms=settle_ms,
-                upload_timeout_s=upload_timeout_s,
-                auto_reconstruct=auto_reconstruct,
-                recon_detail=recon_detail,
-                dry_run=dry_run,
-                capture_profile=capture_profile,
-                auto_torch=auto_torch,
-                auto_torch_below_deg=auto_torch_below_deg,
-                auto_focus_platter=auto_focus_platter,
-                focus_bracket_count=focus_bracket_count,
-                focus_bracket_positions=focus_bracket_positions if focus_bracket_count > 1 else None,
-                start_ring_idx=next_ring_idx,
-                start_shot_idx=next_shot_idx,
-                scan_start_deg=ctx.get("scan_start_deg"),
-                scan_sign=ctx.get("scan_sign"),
-            )
-        )
-
-    hub.auto_scan_tasks[session_id] = task
+        hub.auto_scan_tasks[session_id] = task
+    except Exception:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise
     await hub.broadcast(
         session_id,
         {
@@ -11648,6 +11678,10 @@ async def discard_auto_scan(session_id: str) -> Dict:
     idle_state: Dict[str, Any] = {"status": "idle", "can_resume": False}
     hub.auto_scans[session_id] = idle_state
     hub.auto_scan_tasks.pop(session_id, None)
+    try:
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+    except Exception:
+        pass
 
     await hub.broadcast(
         session_id,
@@ -12433,6 +12467,10 @@ async def _run_manual_arm_ring_loop(
         if prescan_optics_applied and state.get("status") in ("stopped", "failed", "stop_failed", "completed"):
             await _reset_prescan_optics_after_scan(session_id)
             state["torch_enabled"] = False
+        try:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        except Exception:
+            pass
 
 
 async def _run_continuous_sweep_loop(

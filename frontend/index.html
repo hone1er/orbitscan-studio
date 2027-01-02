@@ -2987,10 +2987,7 @@
       background: var(--card); display: flex; flex-direction: column; gap: 7px;
     }
     .agent-chat-route-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-    .agent-chat-route-chip {
-      font-size: 11px; font-weight: 700; color: var(--cyan);
-      padding: 2px 8px; border-radius: 999px; background: rgba(34, 211, 238, 0.12);
-    }
+    .agent-chat-route-chip,
     .agent-chat-target-btn {
       display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
       min-height: 26px; padding: 2px 9px; border-radius: 999px;
@@ -2998,7 +2995,9 @@
       background: rgba(34, 211, 238, 0.14); border: 1px solid rgba(34, 211, 238, 0.42);
       cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
+    .agent-chat-route-chip:hover,
     .agent-chat-target-btn:hover { background: rgba(34, 211, 238, 0.22); border-color: var(--cyan); color: #ecfeff; }
+    .agent-chat-composer.is-waiting .agent-chat-route-chip,
     .agent-chat-composer.is-waiting .agent-chat-target-btn {
       color: #fde68a; background: rgba(245, 158, 11, 0.2); border-color: rgba(245, 158, 11, 0.55);
     }
@@ -3009,13 +3008,17 @@
       box-shadow: 0 14px 32px rgba(0, 0, 0, 0.62); max-height: 240px; overflow-y: auto;
     }
     .agent-chat-target-popover[hidden] { display: none; }
+    .agent-chat-target-opt,
     .agent-chat-target-option {
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       width: 100%; min-height: 32px; padding: 6px 9px; border-radius: 8px;
       border: 1px solid transparent; background: transparent; color: var(--text);
       font-size: 12px; font-weight: 600; text-align: left; cursor: pointer;
     }
+    .agent-chat-target-opt:hover,
     .agent-chat-target-option:hover { background: rgba(148, 163, 184, 0.14); border-color: var(--border-hi); }
+    .agent-chat-target-opt.active,
+    .agent-chat-target-opt[aria-selected="true"],
     .agent-chat-target-option.active,
     .agent-chat-target-option[aria-selected="true"] {
       background: rgba(34, 211, 238, 0.16); border-color: rgba(34, 211, 238, 0.58); color: #cffafe;
@@ -3057,12 +3060,21 @@
       max-height: 180px; overflow-y: auto;
     }
     .agent-chat-pinned-gates[hidden] { display: none; }
+    .agent-chat-pinned-gates-head {
+      font-size: 11px; font-weight: 800; letter-spacing: 0.02em;
+      color: #fde68a;
+    }
+    .agent-chat-pinned-gate-item,
     .agent-chat-pinned-item {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       padding: 6px 9px; border-radius: 9px;
       background: rgba(11, 18, 30, 0.84); border: 1px solid rgba(245, 158, 11, 0.42);
       font-size: 11.5px; color: #fef3c7; line-height: 1.35;
     }
+    .agent-chat-pinned-gate-title { font-weight: 700; color: #fef3c7; }
+    .agent-chat-pinned-gate-detail { font-size: 11px; color: #fde68a; opacity: 0.9; width: 100%; }
+    .agent-chat-pinned-gate-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .agent-chat-gate-error { font-size: 11px; font-weight: 600; color: #fca5a5; width: 100%; }
     .agent-chat-gate-card {
       display: flex; flex-direction: column; gap: 8px;
       padding: 10px 12px; border-radius: 12px; max-width: 100%;
@@ -3073,22 +3085,31 @@
     .agent-chat-gate-actions {
       display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
     }
+    .agent-chat-gate-resolved-chip,
     .agent-chat-gate-resolved {
       background: rgba(6, 78, 59, 0.2); border-color: rgba(16, 185, 129, 0.45);
       color: #a7f3d0; font-size: 11.5px; font-weight: 700;
+      padding: 6px 10px; border-radius: 9px;
+    }
+    .agent-chat-gate-expired-chip {
+      background: rgba(51, 65, 85, 0.4); border: 1px solid rgba(148, 163, 184, 0.35);
+      color: var(--muted); font-size: 11.5px; font-weight: 700;
       padding: 6px 10px; border-radius: 9px;
     }
     .agent-chat-gate-card.agent-chat-gate-resolved {
       opacity: 0.9; font-weight: 500; color: var(--text);
       padding: 9px 11px; border-radius: 11px;
     }
+    .agent-chat-show-earlier-btn,
     .agent-chat-show-earlier {
       align-self: center; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       padding: 5px 12px; min-height: 28px; border-radius: 999px;
       background: rgba(148, 163, 184, 0.12); border: 1px solid var(--border-hi);
       color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer;
     }
+    .agent-chat-show-earlier-btn:hover,
     .agent-chat-show-earlier:hover { color: var(--text); border-color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
+    .agent-chat-show-earlier-btn[hidden],
     .agent-chat-show-earlier[hidden] { display: none; }
     .agent-chat-retry-btn {
       align-self: flex-end; display: inline-flex; align-items: center; gap: 4px;
@@ -3452,6 +3473,14 @@
     .s1-adv-body { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--border); }
     @media (max-width: 740px) {
       .os-info-btn { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+      .studio-phone-pip-controls button,
+      .studio-phone-pip-controls .seg-group button,
+      .studio-stage-toolbar .studio-stage-tool-btn,
+      .studio-stage-toolbar .seg-group button,
+      #pipZoomGroup button {
+        height: auto;
+        min-height: 40px;
+      }
     }
     @media (max-width: 640px) {
       .checkpoint-banner.is-waiting { padding: 9px 12px; gap: 8px; }

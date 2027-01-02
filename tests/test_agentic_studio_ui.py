@@ -1875,9 +1875,10 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
         "latest_activity": "SolidCraft · sc_run",
         "log": ["[Agent] Inspecting bosses.", "[Agent] Building base flange."],
         "chat_events": [
-            {"id": "c_m1", "type": "assistant", "sender": "CAD Agent", "text": "Inspecting **mounting bosses** first."},
+            {"id": "c_m1", "source": "cad", "type": "assistant", "sender": "CAD Agent", "text": "Inspecting **mounting bosses** first."},
             {
                 "id": "c_mcp1",
+                "source": "cad",
                 "type": "mcp_call",
                 "server": "OrbitScan MCP",
                 "tool": "fetch_scan_photo",
@@ -1892,6 +1893,7 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
             },
             {
                 "id": "c_tool1",
+                "source": "cad",
                 "type": "tool_call",
                 "server": "Tool",
                 "tool": "Bash",
@@ -1901,7 +1903,7 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
                 "args_summary": "ls work/",
                 "result_summary": "Done",
             },
-            {"id": "c_m2", "type": "assistant", "sender": "CAD Agent", "text": "Base flange drafted; cutting M4 holes next."},
+            {"id": "c_m2", "source": "cad", "type": "assistant", "sender": "CAD Agent", "text": "Base flange drafted; cutting M4 holes next."},
         ],
     }
     (job_dir / "job_state.json").write_text(json.dumps(job_state), encoding="utf-8")
@@ -1920,27 +1922,30 @@ def test_agent_chat_live_mcp_cards_filters_and_running_steer(
         assert not page.locator("#cadReplyBox").is_visible()
         assert not page.locator("#s2StepTimeline").is_visible()
 
-        # Clicking Open Live Chat opens Agent Chat panel with rich bubbles + MCP/tool cards
+        # Clicking Open Live Chat opens Agent Chat panel with rich bubbles + MCP cards (Compact default)
         page.click('[data-testid="s2-open-chat-btn"]')
         page.locator("#agentChatPanel.open").wait_for(state="visible", timeout=5000)
         assert page.locator('[data-testid="chat-msg-assistant"]').count() >= 2
         assert page.locator('[data-testid="chat-mcp-card"]').count() == 1
-        assert page.locator('[data-testid="chat-tool-card"]').count() == 1
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 0
+        assert page.locator('[data-testid="chat-mcp-details"]').count() == 0
         assert page.locator('[data-testid="agent-chat-live-footer"]').is_visible()
 
-        # Expanding Args & Result reveals details
+        # Toggle to Verbose to inspect low-signal tool calls and Args & Result details
+        page.click('[data-testid="agent-chat-verbosity-toggle"]')
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 1
         card = page.locator('[data-testid="chat-mcp-card"]').first
         card.locator("summary", has_text="Args & Result").click()
         assert "photo_number" in card.inner_text()
 
-        # Filter pills: Chat & MCP hides raw Bash tool card; Chat only hides MCP without thumbnail while keeping photo card
-        page.click('[data-testid="agent-chat-filter-chat_mcp"]')
+        # Source filter tabs: Vision & Rig hides CAD cards; CAD & Mesh shows both; All shows everything
+        page.click('[data-testid="agent-chat-filter-vision_rig"]')
         assert page.locator('[data-testid="chat-tool-card"]').count() == 0
-        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1
+        assert page.locator('[data-testid="chat-mcp-card"]').count() == 0
 
-        page.click('[data-testid="agent-chat-filter-chat_only"]')
-        assert page.locator('[data-testid="chat-tool-card"]').count() == 0
-        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1  # has thumbnail_url
+        page.click('[data-testid="agent-chat-filter-cad_mesh"]')
+        assert page.locator('[data-testid="chat-tool-card"]').count() == 1
+        assert page.locator('[data-testid="chat-mcp-card"]').count() == 1
         page.click('[data-testid="agent-chat-filter-all"]')
         assert page.locator('[data-testid="chat-tool-card"]').count() == 1
 

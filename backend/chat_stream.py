@@ -779,7 +779,7 @@ def build_project_activity_state(
                 _add_target(
                     "cad_live_steer",
                     cad_id,
-                    "Steer Live CAD Agent",
+                    "CAD · Live Steer",
                     tone="info",
                     placeholder="Send live guidance to the running CAD Agent thread…",
                 )
@@ -787,7 +787,7 @@ def build_project_activity_state(
                 _add_target(
                     "cad_queue_steer",
                     cad_id,
-                    "Queue CAD Guidance",
+                    "CAD · Queue Steer",
                     tone="info",
                     placeholder="Queue guidance for the CAD Agent's next step…",
                 )
@@ -805,7 +805,7 @@ def build_project_activity_state(
             _add_target(
                 "pipeline_gate",
                 rid,
-                f"Reply to {rname}",
+                f"Extension Gate · {rname}",
                 tone="warn",
                 placeholder="Reply or approve to resume this pipeline step…",
             )
@@ -905,17 +905,13 @@ def build_project_activity_state(
             "Mesh Edit",
             str(me_pending.get("summary") or ("Planning edit…" if me_status == "planning" else "Applying edit…")),
         )
-    if me_status == "question" or _has_scan_mesh_in_session(sdata):
+    if me_status == "question":
         _add_target(
             "mesh_edit",
-            str(me_pending.get("edit_id")) if (me_pending and me_status == "question") else None,
-            "Reply to Mesh Edit" if me_status == "question" else "Edit Scan Mesh",
-            tone="warn" if me_status == "question" else "neutral",
-            placeholder=(
-                "Answer the Mesh Edit question…"
-                if me_status == "question"
-                else "Describe a direct mesh edit (cut, hole, smooth, remove)…"
-            ),
+            str(me_pending.get("edit_id")) if me_pending else None,
+            "Reply to Mesh Edit",
+            tone="warn",
+            placeholder="Answer the Mesh Edit question…",
         )
 
     # 8. CAD Revision — strictly exclude active, paused, handoff_ready, and waiting_for_agent jobs!
@@ -932,6 +928,16 @@ def build_project_activity_state(
             "Request CAD Revision",
             tone="neutral",
             placeholder="Describe changes for a follow-up CAD revision…",
+        )
+
+    # 9. Passive Mesh Edit (selectable in target popover, below active gates & CAD revision)
+    if me_status != "question" and _has_scan_mesh_in_session(sdata):
+        _add_target(
+            "mesh_edit",
+            None,
+            "Edit Scan Mesh",
+            tone="neutral",
+            placeholder="Describe a direct mesh edit (cut, hole, smooth, remove)…",
         )
 
     # 9. Hardware lease busy indicator (when not already covered by a specific busy source)
