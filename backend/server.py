@@ -13573,7 +13573,7 @@ async def _launch_reconstruction_job(
         use_lens_undistort = bool(payload.get("use_lens_undistort"))
     else:
         use_lens_undistort = eff_engine_for_gate != "realitykit"
-    allow_unsafe_raw = bool(payload.get("allow_unsafe_raw", False))
+    allow_unsafe_raw = _parse_strict_bool(payload, "allow_unsafe_raw", False)
     if (
         detail == "raw"
         and max_image_dim == 0

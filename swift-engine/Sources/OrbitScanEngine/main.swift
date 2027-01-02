@@ -523,12 +523,11 @@ struct OrbitScanEngineMain {
         config.sampleOrdering = opts.ordering
         config.isObjectMaskingEnabled = opts.objectMasking
 
-        var requestGeometry: PhotogrammetrySession.Request.Geometry? = nil
+        var parsedBox: ParsedOrientedBox? = nil
         if !opts.posesOnly, let bboxURL = opts.bboxJsonPath {
             if #available(macOS 14.0, *) {
                 do {
-                    let parsedBox = try loadOrientedBoundingBoxJSON(from: bboxURL)
-                    requestGeometry = makeRequestGeometry(from: parsedBox)
+                    parsedBox = try loadOrientedBoundingBoxJSON(from: bboxURL)
                 } catch {
                     emitJSON([
                         "event": "error",
@@ -652,7 +651,7 @@ struct OrbitScanEngineMain {
                     "cad_fast": cadFastActive,
                     "custom_detail": customDetailActive,
                     "poses_only": opts.posesOnly,
-                    "bbox_applied": requestGeometry != nil,
+                    "bbox_applied": parsedBox != nil,
                     "max_polys": opts.maxPolys,
                     "workers": workers,
                     "max_in_flight": recommendedMaxBuffered(workerCount: workers)
@@ -671,7 +670,7 @@ struct OrbitScanEngineMain {
                     "cad_fast": cadFastActive,
                     "custom_detail": customDetailActive,
                     "poses_only": opts.posesOnly,
-                    "bbox_applied": requestGeometry != nil,
+                    "bbox_applied": parsedBox != nil,
                     "max_polys": opts.maxPolys
                 ])
                 session = try PhotogrammetrySession(input: opts.inputDir, configuration: config)
@@ -707,10 +706,19 @@ struct OrbitScanEngineMain {
                 exit(1)
             }
         } else {
-            requests.append(.modelFile(url: objDir, detail: effectiveDetail, geometry: requestGeometry))
-            if opts.exportUsdz {
-                let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
-                requests.append(.modelFile(url: usdzURL, detail: usdzDetail, geometry: requestGeometry))
+            if #available(macOS 14.0, *), let box = parsedBox {
+                let requestGeometry = makeRequestGeometry(from: box)
+                requests.append(.modelFile(url: objDir, detail: effectiveDetail, geometry: requestGeometry))
+                if opts.exportUsdz {
+                    let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
+                    requests.append(.modelFile(url: usdzURL, detail: usdzDetail, geometry: requestGeometry))
+                }
+            } else {
+                requests.append(.modelFile(url: objDir, detail: effectiveDetail))
+                if opts.exportUsdz {
+                    let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
+                    requests.append(.modelFile(url: usdzURL, detail: usdzDetail))
+                }
             }
             if effectivePosesOutURL != nil {
                 if #available(macOS 14.0, *) {
@@ -784,7 +792,7 @@ struct OrbitScanEngineMain {
                             var donePayload: [String: Any] = [
                                 "event": "completed",
                                 "poses_only": opts.posesOnly,
-                                "bbox_applied": requestGeometry != nil,
+                                "bbox_applied": parsedBox != nil,
                                 "invalid_samples": invalidSamples,
                                 "skipped_samples": skippedSamples,
                                 "cad_fast": cadFastActive,

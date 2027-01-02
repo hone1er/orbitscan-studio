@@ -547,6 +547,17 @@ def test_16gb_rackmac_pixel_cap_and_unsafe_raw_guard(
             )
         assert exc_raw.value.status_code == 400
 
+        # 6. Non-boolean allow_unsafe_raw ("false") must be rejected strictly with HTTP 400
+        server.hub.active_jobs.clear()
+        with pytest.raises(HTTPException) as exc_nonbool:
+            await server._launch_reconstruction_job(
+                "scan_cap",
+                {"engine": "realitykit", "detail": "raw", "max_image_dim": 0, "allow_unsafe_raw": "false"},
+                preloaded_data=_make_data(48),
+            )
+        assert exc_nonbool.value.status_code == 400
+        assert "allow_unsafe_raw must be a boolean" in str(exc_nonbool.value.detail)
+
     asyncio.run(_run())
 
 
