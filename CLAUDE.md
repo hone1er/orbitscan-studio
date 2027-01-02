@@ -14,3 +14,4 @@ See [`AGENTS.md`](AGENTS.md) for the complete repository agent guide.
   .venv/bin/pytest -v
   ```
 - **Hygiene & Security:** Never commit personal paths, secrets, `.env`, `.certs/`, or `scans/`. Preserve `SPDX-License-Identifier` headers (`AGPL-3.0-or-later` for software/firmware; `CERN-OHL-S-2.0` for `cad/` & `docs/wiring/`).
+- **AI / MCP Feature Mandate:** Never implement a requested AI-powered or MCP-driven feature as a deterministic-only heuristic/state machine. The AI agent/model must make the decisions (calling deterministic CV/geometry/hardware helpers only as tools it chooses to invoke); never silently substitute deterministic logic for the AI loop.
