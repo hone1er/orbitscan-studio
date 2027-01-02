@@ -155,5 +155,27 @@ describe("studio_shell PiP continuous AI zoom readout", () => {
     assert.equal(zoomBadge.dataset.source, "manual");
     const twoBtn = buttons.find((b) => Number(b.dataset.zoom) === 2.0);
     assert.equal(twoBtn.getAttribute("aria-pressed"), "true");
+
+    // auto_scan with prescan_optics_plan keeps AI accent
+    shell.updateState({
+      session: { id: "s1", prescan_setup: { status: "ready" }, auto_pipeline: { prescan_optics_plan: { zoom_factor: 2.0 } } },
+      devices: [{ role: "single", transport: "usb", battery_pct: 84, zoom_factor: 2.0, zoom_stops: [0.5, 1, 2, 4] }],
+      remoteZoomFactor: 2.0,
+      remoteZoomStops: [0.5, 1, 2, 4],
+      remoteZoomSource: "auto_scan",
+    });
+    assert.equal(zoomBadge.textContent, "AI 2.0×");
+    assert.equal(zoomBadge.dataset.source, "ai");
+
+    // Disconnected phone with no remoteZoomFactor does not highlight 1×
+    shell.updateState({
+      session: { id: "s1" },
+      devices: [],
+      remoteZoomFactor: null,
+      remoteZoomStops: [0.5, 1, 2, 4],
+      remoteZoomSource: "manual",
+    });
+    assert.ok(buttons.every((b) => b.getAttribute("aria-pressed") === "false"));
+    assert.ok(buttons.every((b) => b.disabled === true));
   });
 });

@@ -16,6 +16,7 @@
  */
 
 import { initCollapsibleCards } from "./collapsible_cards.js";
+import { focusableIn } from "./dom.js";
 import { createSetupPanel } from "./setup_panel.js";
 import { createStageView } from "./stage_view.js";
 
@@ -166,6 +167,8 @@ export function createStudioShell({
   let activeLayer = "raw"; // "raw" | "heatmap" | "cad"
   let projectsDrawerOpen = false;
   let rigDrawerOpen = false;
+  let projectsDrawerOpener = null;
+  let rigDrawerOpener = null;
   let rigDrawerTab = "defaults";
   let rigDrawerSig = "";
   let selectedFace = null; // the face the camera was last turned to in Stage 3
@@ -195,6 +198,9 @@ export function createStudioShell({
     activePrinterId: "",
     studioDefaults: {},
     rigCalBadge: { state: "uncalibrated", cls: "b-warn", text: "Calibrate Rig (30s)" },
+    wsConnected: true,
+    hardwareLease: null,
+    meshEditOpen: false,
   };
 
   const $ = (id) => doc?.getElementById(id) || null;
@@ -232,6 +238,7 @@ export function createStudioShell({
         $("viewScan")?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       },
       openPrinters: () => setRigDrawerOpen(true, "printers"),
+      expandCard: (key) => collapsibleCards?.setCollapsed?.(key, false),
       openExtensionsPipelines: () => {
         setStage(4);
         setStage4Mode("pipelines");
@@ -349,6 +356,7 @@ export function createStudioShell({
 
     syncGhostControl();
     syncStageCaliperButton();
+    syncMeshEditButton();
     syncRigButton();
     syncAimRigButton();
     if (typeof win?.requestAnimationFrame === "function") {
@@ -370,6 +378,20 @@ export function createStudioShell({
     const active = Boolean(getActiveViewportInstance()?.isMeasuring?.());
     btn.setAttribute("aria-pressed", String(active));
     btn.classList.toggle("active", active);
+  }
+
+  function syncMeshEditButton() {
+    const btn = $("btnStageMeshEdit");
+    if (!btn) return;
+    const hasScanMesh = Boolean(
+      callbacks.hasScanMesh?.()
+      || scanViewport?.hasMesh?.()
+      || lastState.session?.has_model
+    );
+    const open = Boolean(lastState.meshEditOpen);
+    btn.disabled = !hasScanMesh;
+    btn.setAttribute("aria-pressed", String(open));
+    btn.classList?.toggle?.("active", open);
   }
 
   function syncRigButton() {
@@ -532,12 +554,13 @@ export function createStudioShell({
     const fallbackZoom = lastState.remoteZoomFactor != null && Number.isFinite(Number(lastState.remoteZoomFactor))
       ? Number(lastState.remoteZoomFactor)
       : null;
-    return phoneZoom !== null ? phoneZoom : (fallbackZoom !== null ? fallbackZoom : (phone ? null : 1));
+    return phoneZoom !== null ? phoneZoom : fallbackZoom;
   }
 
   function isAiZoomActive() {
     const src = String(lastState.remoteZoomSource || "");
     if (src.startsWith("ai_")) return true;
+    if (src === "auto_scan" && Boolean(lastState.session?.auto_pipeline?.prescan_optics_plan)) return true;
     const psSt = String(lastState.session?.prescan_setup?.status || "").toLowerCase();
     return ["probing", "calibrating", "awaiting_agent"].includes(psSt);
   }
@@ -603,6 +626,7 @@ export function createStudioShell({
       const on = matchedStop !== null && Math.abs(Number(b.dataset?.zoom) - matchedStop) <= 0.03;
       b.setAttribute("aria-pressed", String(on));
       b.classList?.toggle?.("active", on);
+      b.disabled = !phone;
     });
     const existingPill = Array.from(group.children || []).find(
       (el) => el.getAttribute?.("data-testid") === "pip-zoom-live-readout"
@@ -661,18 +685,47 @@ export function createStudioShell({
     }
     const torchBtn = $("btnPipTorch");
     const srcTorch = $("btnRemoteTorch");
-    if (torchBtn && srcTorch) {
-      const on = srcTorch.getAttribute("aria-pressed") === "true";
-      torchBtn.setAttribute("aria-pressed", String(on));
-      torchBtn.textContent = on ? "🔦 Torch On" : "🔦 Torch";
+    if (torchBtn) {
+      if (srcTorch) {
+        const on = srcTorch.getAttribute("aria-pressed") === "true";
+        torchBtn.setAttribute("aria-pressed", String(on));
+        torchBtn.textContent = on ? "🔦 Torch On" : "🔦 Torch";
+        torchBtn.hidden = Boolean(srcTorch.hidden);
+        torchBtn.disabled = !phone || Boolean(srcTorch.disabled);
+      } else {
+        torchBtn.disabled = !phone;
+      }
     }
     syncPipZoomGroup(phone);
     const focusBtn = $("btnPipFocusPlatter");
     const srcFocus = $("btnRemoteFocusPlatter");
-    if (focusBtn && srcFocus) {
-      const locked = srcFocus.getAttribute("aria-pressed") === "true";
-      focusBtn.setAttribute("aria-pressed", String(locked));
-      focusBtn.textContent = locked ? "🎯 Locked" : "🎯 Focus Platter";
+    if (focusBtn) {
+      if (srcFocus) {
+        const locked = srcFocus.getAttribute("aria-pressed") === "true";
+        const focusBusy = Boolean(srcFocus.disabled) || String(srcFocus.textContent || "").includes("Focusing");
+        focusBtn.setAttribute("aria-pressed", String(locked));
+        focusBtn.hidden = Boolean(srcFocus.hidden);
+        focusBtn.disabled = !phone || Boolean(srcFocus.disabled);
+        focusBtn.textContent = focusBusy
+          ? "🎯 Focusing…"
+          : (locked ? "🎯 Locked" : "🎯 Focus Platter");
+      } else {
+        focusBtn.disabled = !phone;
+      }
+    }
+    const focusAutoBtn = $("btnPipFocusAuto");
+    const srcFocusAuto = $("btnRemoteFocusAuto");
+    if (focusAutoBtn) {
+      if (srcFocusAuto) {
+        focusAutoBtn.hidden = Boolean(srcFocusAuto.hidden);
+        focusAutoBtn.disabled = !phone || Boolean(srcFocusAuto.disabled);
+      } else {
+        focusAutoBtn.disabled = !phone;
+      }
+    }
+    const captureBtn = $("btnPipCapture");
+    if (captureBtn) {
+      captureBtn.disabled = !phone;
     }
     const lockBadge = $("studioPhonePipLockBadge");
     if (lockBadge && srcFocus) {
@@ -1318,14 +1371,55 @@ export function createStudioShell({
   // -------------------------------------------------------------------------
   // Projects Slide-Over Drawer (Option D2 Left Drawer)
   // -------------------------------------------------------------------------
+  function getDrawerFocusables(drawer) {
+    if (!drawer || typeof drawer.querySelectorAll !== "function") return [];
+    try {
+      return focusableIn(drawer);
+    } catch (_) {
+      return Array.from(
+        drawer.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])')
+      ).filter((node) => !node.disabled && !node.hidden && (node.tabIndex === undefined || node.tabIndex >= 0));
+    }
+  }
+
+  function restoreDrawerFocus(opener) {
+    if (!opener) return;
+    if ("isConnected" in opener && !opener.isConnected) return;
+    opener.focus?.({ preventScroll: true });
+  }
+
+  function focusDrawerFirst(drawer, preferredEl = null) {
+    if (!drawer) return;
+    if (preferredEl && !preferredEl.disabled && !preferredEl.hidden) {
+      preferredEl.focus?.({ preventScroll: true });
+      return;
+    }
+    const items = getDrawerFocusables(drawer);
+    if (items.length) {
+      items[0].focus?.({ preventScroll: true });
+      return;
+    }
+    drawer.tabIndex = -1;
+    drawer.focus?.({ preventScroll: true });
+  }
+
   function setProjectsDrawerOpen(open) {
-    projectsDrawerOpen = Boolean(open);
+    const next = Boolean(open);
+    const wasOpen = projectsDrawerOpen;
+    if (next && !wasOpen) {
+      projectsDrawerOpener = doc?.activeElement || $("btnStudioProjects") || null;
+    }
+    projectsDrawerOpen = next;
     if (projectsDrawerOpen) rigDrawerOpen = false;
     syncDrawersUi();
     if (projectsDrawerOpen) {
       callbacks.refreshProjects?.().then(() => renderProjectsDrawerList());
       renderProjectsDrawerList();
-      setTimeout(() => $("studioProjSearch")?.focus?.(), 20);
+      focusDrawerFirst($("studioProjectsDrawer"), $("studioProjSearch"));
+    } else if (wasOpen && !rigDrawerOpen) {
+      const opener = projectsDrawerOpener;
+      projectsDrawerOpener = null;
+      restoreDrawerFocus(opener);
     }
   }
 
@@ -1501,13 +1595,27 @@ export function createStudioShell({
   ];
 
   function setRigDrawerOpen(open, tab = null) {
-    rigDrawerOpen = Boolean(open);
+    const next = Boolean(open);
+    const wasOpen = rigDrawerOpen;
+    if (next && !wasOpen) {
+      rigDrawerOpener = doc?.activeElement || $("btnOpenRigDefaultsDrawer") || null;
+    }
+    rigDrawerOpen = next;
     if (rigDrawerOpen) projectsDrawerOpen = false;
     if (tab && RIG_DRAWER_TABS.some((t) => t.id === tab)) {
       rigDrawerTab = tab;
     }
     syncDrawersUi();
-    if (rigDrawerOpen) renderRigDrawerContent();
+    if (rigDrawerOpen) {
+      renderRigDrawerContent();
+      if (!wasOpen) {
+        focusDrawerFirst($("studioRigDrawer"));
+      }
+    } else if (wasOpen && !projectsDrawerOpen) {
+      const opener = rigDrawerOpener;
+      rigDrawerOpener = null;
+      restoreDrawerFocus(opener);
+    }
   }
 
   function renderRigDrawerContent() {
@@ -1753,19 +1861,25 @@ export function createStudioShell({
     if (dr.open) dr.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
 
+  function isAnyDrawerOpen() {
+    return Boolean(projectsDrawerOpen || rigDrawerOpen);
+  }
+
   function syncDrawersUi() {
     const scrim = $("studioDrawerScrim");
     const projDr = $("studioProjectsDrawer");
     const rigDr = $("studioRigDrawer");
-    const anyOpen = projectsDrawerOpen || rigDrawerOpen;
+    const anyOpen = isAnyDrawerOpen();
     if (scrim) scrim.classList.toggle("open", anyOpen);
     if (projDr) {
       projDr.classList.toggle("open", projectsDrawerOpen);
       projDr.hidden = !projectsDrawerOpen;
+      projDr.setAttribute("aria-modal", "true");
     }
     if (rigDr) {
       rigDr.classList.toggle("open", rigDrawerOpen);
       rigDr.hidden = !rigDrawerOpen;
+      rigDr.setAttribute("aria-modal", "true");
     }
     $("btnStudioProjects")?.setAttribute("aria-expanded", String(projectsDrawerOpen));
     $("btnOpenRigDefaultsDrawer")?.setAttribute("aria-expanded", String(rigDrawerOpen));
@@ -1779,9 +1893,10 @@ export function createStudioShell({
       lastState.autoScan && ["running", "waiting_for_arm"].includes(String(lastState.autoScan.status || "").toLowerCase())
     );
     const avMoving = Boolean(lastState.activeVision?.busy || lastState.activeVision?.activity?.active);
+    const rigActive = Boolean(lastState.rig?.busy || lastState.rig?.sweep_active || lastState.hardwareLease);
     const stopBtn = $("btnTopStopRig");
     if (stopBtn) {
-      stopBtn.hidden = !(autoRunning || avMoving);
+      stopBtn.hidden = !(autoRunning || avMoving || rigActive);
     }
 
     const calBtn = $("btnTopCalibrateRig");
@@ -1792,14 +1907,39 @@ export function createStudioShell({
       calBtn.classList.toggle("is-warn", cal.state !== "calibrated");
     }
 
+    const wsOffline = lastState.wsConnected === false;
+    const wsBadge = $("studioTopWsOfflineBadge");
+    if (wsBadge) {
+      wsBadge.hidden = !wsOffline;
+      if (wsOffline) wsBadge.textContent = "Studio offline — reconnecting…";
+    }
+
     const rig = lastState.rig;
-    if ($("studioTopRigDot")) $("studioTopRigDot").className = `studio-dot ${rig?.connected ? "ok" : "off"}`;
-    if ($("studioTopRigLabel")) $("studioTopRigLabel").textContent = !rig?.connected ? "Rig offline" : rig.is_simulated ? "Rig (simulated)" : "Rig ready";
+    const rigDot = $("studioTopRigDot");
+    const rigLbl = $("studioTopRigLabel");
+    if (wsOffline) {
+      if (rigDot) rigDot.className = "studio-dot off";
+      if (rigLbl && !wsBadge) rigLbl.textContent = "Studio offline — reconnecting…";
+      else if (rigLbl) rigLbl.textContent = "Rig offline";
+    } else if (rig?.last_error || rig?.stop_failed) {
+      if (rigDot) rigDot.className = "studio-dot bad";
+      if (rigLbl) rigLbl.textContent = "Rig error";
+    } else if (rig?.connected && rig.elev_mode === "stepper" && !rig.arm_homed) {
+      if (rigDot) rigDot.className = "studio-dot warn";
+      if (rigLbl) rigLbl.textContent = "Home Arm";
+    } else if (rig?.connected) {
+      if (rigDot) rigDot.className = "studio-dot ok";
+      if (rigLbl) rigLbl.textContent = rig.is_simulated ? "Rig (simulated)" : "Rig ready";
+    } else {
+      if (rigDot) rigDot.className = "studio-dot off";
+      if (rigLbl) rigLbl.textContent = "Rig offline";
+    }
+
     const phone = connectedPhone();
-    if ($("studioTopPhoneDot")) $("studioTopPhoneDot").className = `studio-dot ${phone ? "ok" : "off"}`;
+    if ($("studioTopPhoneDot")) $("studioTopPhoneDot").className = `studio-dot ${!wsOffline && phone ? "ok" : "off"}`;
     if ($("studioTopPhoneLabel")) {
       const pct = Number(phone?.battery_pct);
-      $("studioTopPhoneLabel").textContent = !phone ? "Pair iPhone"
+      $("studioTopPhoneLabel").textContent = wsOffline || !phone ? "Pair iPhone"
         : phone.battery_pct != null && Number.isFinite(pct) ? `iPhone ${Math.round(pct)}%` : "iPhone";
     }
 
@@ -1821,7 +1961,12 @@ export function createStudioShell({
     $("btnTopPhoneChip")?.addEventListener("click", () => setRigDrawerOpen(true, "hardware"));
     $("btnTopRigChip")?.addEventListener("click", () => {
       setRigDrawerOpen(true, "hardware");
-      $("esp32Drawer")?.scrollIntoView?.({ block: "nearest" });
+      const unhomed = Boolean(lastState.rig?.connected && lastState.rig.elev_mode === "stepper" && !lastState.rig.arm_homed);
+      if (unhomed && $("rigHomeRequiredBanner")) {
+        $("rigHomeRequiredBanner")?.scrollIntoView?.({ block: "nearest" });
+      } else {
+        $("esp32Drawer")?.scrollIntoView?.({ block: "nearest" });
+      }
     });
     $("btnTopStopRig")?.addEventListener("click", () => {
       callbacks.emergencyStopRig?.();
@@ -1872,6 +2017,9 @@ export function createStudioShell({
       const targetBtn = activeLayer === "raw" ? $("btnMeasureTool") : $("btnCadMeasureTool");
       targetBtn?.click();
       syncStageCaliperButton();
+    });
+    $("btnStageMeshEdit")?.addEventListener("click", () => {
+      callbacks.toggleMeshEdit?.();
     });
     $("btnStagePin")?.addEventListener("click", () => {
       if (!pinManager) return;
@@ -2074,13 +2222,35 @@ export function createStudioShell({
       agentChat?.focusComposer?.();
     });
 
-    // Escape closes slide-over drawers cleanly
+    // Escape closes slide-over drawers cleanly, Tab traps focus inside open drawers
     doc.addEventListener("keydown", (ev) => {
+      if (ev.key === "Tab" && !ev.isComposing) {
+        if (callbacks.anyModalOpen?.()) return;
+        const activeDrawer = projectsDrawerOpen ? $("studioProjectsDrawer") : (rigDrawerOpen ? $("studioRigDrawer") : null);
+        if (!activeDrawer) return;
+        const items = getDrawerFocusables(activeDrawer);
+        if (!items.length) {
+          ev.preventDefault?.();
+          activeDrawer.focus?.({ preventScroll: true });
+          return;
+        }
+        const from = doc.activeElement;
+        const inside = typeof activeDrawer.contains === "function" ? activeDrawer.contains(from) : items.includes(from);
+        const leaving = from === activeDrawer || !inside || from === (ev.shiftKey ? items[0] : items[items.length - 1]);
+        if (!leaving) return;
+        ev.preventDefault?.();
+        (ev.shiftKey ? items[items.length - 1] : items[0])?.focus?.();
+        return;
+      }
       if (ev.key === "Escape") {
         if (callbacks.anyModalOpen?.()) return; // a dialog can be open above a drawer, and closes first
-        if (projectsDrawerOpen) { setProjectsDrawerOpen(false); ev.stopPropagation(); }
-        else if (rigDrawerOpen) { setRigDrawerOpen(false); ev.stopPropagation(); }
-        else if (pinManager?.getOpenPinId?.()) { pinManager.closePopover(); ev.stopPropagation(); }
+        if (projectsDrawerOpen) { setProjectsDrawerOpen(false); ev.stopPropagation?.(); }
+        else if (rigDrawerOpen) { setRigDrawerOpen(false); ev.stopPropagation?.(); }
+        else if (Number(win?.innerWidth || 1440) <= 1120 && agentChat?.isOpen?.()) {
+          agentChat.setOpen(false);
+          ev.stopPropagation?.();
+        }
+        else if (pinManager?.getOpenPinId?.()) { pinManager.closePopover(); ev.stopPropagation?.(); }
         else if (stageView.isMaximized() && !scanViewport?.isMeasuring?.() && !cadViewport?.isMeasuring?.()) {
           stageView.setMaximized(false);
         }
@@ -2141,6 +2311,7 @@ export function createStudioShell({
     syncBudgetControls();
     syncPhonePipControls();
     syncGhostControl();
+    syncMeshEditButton();
     syncRigButton();
     syncAimRigButton();
     syncStagePanels();
@@ -2163,6 +2334,7 @@ export function createStudioShell({
     syncTopBarStatus();
     syncPinsUi();
     syncStageCaliperButton();
+    syncMeshEditButton();
     syncAimRigButton();
   }
 
@@ -2190,6 +2362,7 @@ export function createStudioShell({
     setPhonePipOpen: stageView.setPipOpen,
     setProjectsDrawerOpen,
     setRigDrawerOpen,
+    isAnyDrawerOpen,
     updateState,
     syncPinsUi,
     syncStage1Panel,
@@ -2199,6 +2372,7 @@ export function createStudioShell({
     syncStoppedScanCard,
     syncBudgetControls,
     syncStageCaliperButton,
+    syncMeshEditButton,
     syncRigButton,
     syncAimRigButton,
     applyShotBudgetValue,

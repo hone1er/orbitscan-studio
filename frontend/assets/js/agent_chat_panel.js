@@ -25,6 +25,63 @@ const READ_ONLY_BURST_RE = /^(?:list_|get_|read_|Read$|Glob$|Grep$)/;
 const NEVER_FOLD_TOOL_RE = /(?:capture_|probe_prescan_view|apply_prescan_optics|request_part_removal_calibration|run_prescan_optics_analysis|execute_|request_part_flip|sc_run|sc_eval|sc_stl|render_|photo_reproject|photo_sheet|qa_|compare_|verify_|review_|submit_|claim_|slice_|detect_|raycast_|Bash$|bash$|shell$)/i;
 const PRESCAN_ACTIVE_STATUSES = new Set(["probing", "calibrating", "awaiting_agent", "awaiting_part_removal"]);
 const PRESCAN_WAITING_STATUSES = new Set(["awaiting_part_removal", "awaiting_part_replace"]);
+const NON_REVISABLE_CAD_STATUSES = new Set([
+  "queued",
+  "running",
+  "cancelled",
+  "paused",
+  "handoff_ready",
+  "waiting_for_agent",
+]);
+
+export const SOURCE_FILTER_GROUPS = Object.freeze({
+  vision_rig: new Set(["prescan", "active_vision", "recon"]),
+  cad_mesh: new Set(["mesh_edit", "cad", "review"]),
+  extensions: new Set(["extension", "pipeline", "checkpoint"]),
+});
+
+function inferEventSourceGroup(ev) {
+  const src = String(ev?.source || "").toLowerCase();
+  for (const [group, set] of Object.entries(SOURCE_FILTER_GROUPS)) {
+    if (set.has(src)) return group;
+  }
+  const hint = String(ev?.target_source || ev?.stage || ev?.gate?.gate_kind || "").toLowerCase();
+  for (const [group, set] of Object.entries(SOURCE_FILTER_GROUPS)) {
+    if (set.has(hint)) return group;
+  }
+  if (hint.startsWith("prescan") || hint.startsWith("active_vision") || hint.startsWith("recon")) return "vision_rig";
+  if (hint.startsWith("cad") || hint.startsWith("mesh_edit") || hint.startsWith("review")) return "cad_mesh";
+  if (hint.startsWith("ext") || hint.startsWith("pipe") || hint.startsWith("checkpoint")) return "extensions";
+  return null;
+}
+
+function isLowSignalToolCall(ev) {
+  if (!ev || ev.type !== "tool_call") return false;
+  if (ev.ok === false || ev.status === "error" || ev.status === "running") return false;
+  if (ev.thumbnail_url || (Array.isArray(ev.artifacts) && ev.artifacts.length > 0)) return false;
+  return true;
+}
+
+function formatTimeHHMM(rawTs) {
+  let d = null;
+  if (rawTs instanceof Date && !Number.isNaN(rawTs.getTime())) {
+    d = rawTs;
+  } else if (typeof rawTs === "number" && Number.isFinite(rawTs)) {
+    d = new Date(rawTs > 1e12 ? rawTs : rawTs * 1000);
+  } else if (typeof rawTs === "string" && rawTs.trim()) {
+    const asNum = Number(rawTs);
+    if (Number.isFinite(asNum)) {
+      d = new Date(asNum > 1e12 ? asNum : asNum * 1000);
+    } else {
+      const parsed = new Date(rawTs);
+      if (!Number.isNaN(parsed.getTime())) d = parsed;
+    }
+  }
+  if (!d || Number.isNaN(d.getTime())) d = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
 
 function isCadJobActive(job) {
   return Boolean(job?.id && ["queued", "running", "waiting_input"].includes(String(job.status || "").toLowerCase()));
@@ -109,12 +166,13 @@ export function resolveChatRoute({
       tone: "live",
     };
   }
+  const cadBlockedFromRevision = NON_REVISABLE_CAD_STATUSES.has(cadStatus) || Boolean(cadJob?.waiting_for_agent);
   const cadRevisable = Boolean(
     cadJob?.id
-    && !["queued", "running", "cancelled"].includes(cadStatus)
+    && !cadBlockedFromRevision
     && (cadJob.rebuilt_stl_url || cadJob.failure_guidance?.has_draft_cad || cadStatus === "completed" || cadStatus === "failed")
   );
-  if ((cadRevisable && (activeStage === 2 || activeStage === 3 || pinCount > 0)) || (cadJob?.id && pinCount > 0)) {
+  if ((cadRevisable && (activeStage === 2 || activeStage === 3 || pinCount > 0)) || (cadJob?.id && !cadBlockedFromRevision && pinCount > 0)) {
     return {
       kind: "cad_revision",
       label: pinCount > 0 ? `CAD Revision (${pinCount} pin${pinCount === 1 ? "" : "s"})` : "Follow-Up / Revise",
@@ -238,7 +296,9 @@ export function groupReadOnlyBursts(events = []) {
 }
 
 /**
- * Filter chat events for the top bar: `all`, `chat_mcp`, or `chat_only`.
+ * Filter chat events for the top bar:
+ * - Legacy modes: `all`, `chat_mcp`, `chat_only`
+ * - Source modes: `vision_rig`, `cad_mesh`, `extensions`
  */
 export function filterChatEvents(events = [], filterMode = "all") {
   if (!Array.isArray(events)) return [];
@@ -248,8 +308,21 @@ export function filterChatEvents(events = [], filterMode = "all") {
   if (filterMode === "chat_only") {
     return events.filter((ev) => {
       if (!ev) return false;
-      if (ev.type === "run_brief" || ev.type === "user" || ev.type === "assistant") return true;
+      if (ev.type === "run_brief" || ev.type === "user" || ev.type === "assistant" || ev.type === "gate") return true;
       if (ev.type === "mcp_call" && (ev.thumbnail_url || (Array.isArray(ev.artifacts) && ev.artifacts.length > 0))) return true;
+      return false;
+    });
+  }
+  if (Object.prototype.hasOwnProperty.call(SOURCE_FILTER_GROUPS, filterMode)) {
+    const allowed = SOURCE_FILTER_GROUPS[filterMode];
+    return events.filter((ev) => {
+      if (!ev) return false;
+      const src = String(ev.source || "").toLowerCase();
+      if (allowed.has(src)) return true;
+      if (src === "user" || src === "system" || !src) {
+        const inferred = inferEventSourceGroup(ev);
+        return inferred === null || inferred === filterMode;
+      }
       return false;
     });
   }
@@ -425,6 +498,8 @@ export function createAgentChatPanel({
   onSendMessage = null,
   onOpenArtifact = null,
   onQuickAction = null,
+  onActGate = null,
+  onTargetChange = null,
   doc = typeof document !== "undefined" ? document : null,
 } = {}) {
   let isOpen = false;
@@ -432,6 +507,7 @@ export function createAgentChatPanel({
   let liveBusy = false;
   let liveFooterText = "";
   let filterMode = "all";
+  let compactMode = true;
   let scrolledUp = false;
   let jumpingToLatest = false;
   let jumpClearTimer = null;
@@ -441,8 +517,25 @@ export function createAgentChatPanel({
   let msgSeq = 1;
   let currentSessionId = null;
 
+  // Project Blackboard state
+  let latestSeq = 0;
+  let hiddenBeforeSeq = 0;
+  let hiddenEventIds = new Set();
+  const clearWatermarkBySession = new Map();
+  let pendingGates = [];
+  const resolvingGates = new Map();
+  const gateErrors = new Map();
+  let activeTargets = [];
+  let manualTargetOverride = null;
+  let targetPopoverOpen = false;
+  let activeBusySources = [];
+  let hardwareLease = null;
+  const retryPayloadsByMsgId = new Map();
+
   let headerSubEl = null;
   let filterBtns = [];
+  let verbosityToggleEl = null;
+  let pinnedGatesEl = null;
   let feedEl = null;
   let jumpBtnEl = null;
   let liveFooterEl = null;
@@ -450,8 +543,60 @@ export function createAgentChatPanel({
   let composerEl = null;
   let pinTrayEl = null;
   let routeChipEl = null;
+  let targetPopoverEl = null;
   let inputEl = null;
   let sendBtnEl = null;
+
+  function sessionKey(sid = currentSessionId) {
+    return sid ? String(sid) : "__default__";
+  }
+
+  function saveClearWatermark() {
+    clearWatermarkBySession.set(sessionKey(), {
+      hiddenBeforeSeq,
+      hiddenEventIds: new Set(hiddenEventIds),
+    });
+  }
+
+  function loadClearWatermark() {
+    const saved = clearWatermarkBySession.get(sessionKey());
+    if (saved) {
+      hiddenBeforeSeq = Number(saved.hiddenBeforeSeq || 0);
+      hiddenEventIds = new Set(saved.hiddenEventIds || []);
+    } else {
+      hiddenBeforeSeq = 0;
+      hiddenEventIds = new Set();
+    }
+  }
+
+  function isEventHiddenByClear(ev) {
+    if (!ev) return false;
+    const seqNum = Number(ev.seq);
+    if (ev.seq != null && Number.isFinite(seqNum) && seqNum > 0) {
+      return hiddenBeforeSeq > 0 && seqNum <= hiddenBeforeSeq;
+    }
+    return hiddenEventIds.has(ev.id);
+  }
+
+  function clearView() {
+    hiddenBeforeSeq = latestSeq;
+    hiddenEventIds = new Set();
+    for (const ev of events) {
+      if (ev.seq == null || !Number.isFinite(Number(ev.seq)) || Number(ev.seq) <= 0) {
+        hiddenEventIds.add(ev.id);
+      }
+    }
+    saveClearWatermark();
+    unseenWhileScrolled = 0;
+    renderFeed();
+  }
+
+  function showEarlier() {
+    hiddenBeforeSeq = 0;
+    hiddenEventIds = new Set();
+    saveClearWatermark();
+    renderFeed();
+  }
 
   function buildShell() {
     if (!panelEl || !doc) return;
@@ -478,14 +623,10 @@ export function createAgentChatPanel({
     const clearBtn = doc.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "sm ghost";
+    clearBtn.setAttribute("data-testid", "agent-chat-clear-btn");
     clearBtn.textContent = "Clear";
-    clearBtn.title = "Clear visible chat history for this view";
-    clearBtn.addEventListener("click", () => {
-      events = [];
-      eventIndexById.clear();
-      unseenWhileScrolled = 0;
-      renderFeed();
-    });
+    clearBtn.title = "Hide earlier messages in this view (can be restored with Show earlier)";
+    clearBtn.addEventListener("click", () => clearView());
 
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
@@ -500,7 +641,7 @@ export function createAgentChatPanel({
     head.appendChild(titleWrap);
     head.appendChild(headActions);
 
-    // Filter Bar (All · Chat & MCP · Chat only)
+    // Source Filter Bar (All · Vision & Rig · CAD & Mesh · Extensions) + Compact/Verbose toggle
     const filterBar = doc.createElement("div");
     filterBar.className = "agent-chat-filters";
     filterBar.setAttribute("role", "tablist");
@@ -508,8 +649,9 @@ export function createAgentChatPanel({
     filterBtns = [];
     for (const [mode, label] of [
       ["all", "All"],
-      ["chat_mcp", "Chat & MCP"],
-      ["chat_only", "Chat only"],
+      ["vision_rig", "Vision & Rig"],
+      ["cad_mesh", "CAD & Mesh"],
+      ["extensions", "Extensions"],
     ]) {
       const fb = doc.createElement("button");
       fb.type = "button";
@@ -527,6 +669,24 @@ export function createAgentChatPanel({
       filterBtns.push(fb);
       filterBar.appendChild(fb);
     }
+
+    verbosityToggleEl = doc.createElement("button");
+    verbosityToggleEl.type = "button";
+    verbosityToggleEl.className = "agent-chat-verbosity-btn sm ghost";
+    verbosityToggleEl.setAttribute("data-testid", "agent-chat-verbosity-toggle");
+    verbosityToggleEl.addEventListener("click", () => {
+      compactMode = !compactMode;
+      syncVerbosityUi();
+      renderFeed();
+    });
+    filterBar.appendChild(verbosityToggleEl);
+
+    // Pinned "Action Needed (N)" strip (visible across all stages/filters whenever pending_gates > 0)
+    pinnedGatesEl = doc.createElement("section");
+    pinnedGatesEl.className = "agent-chat-pinned-gates";
+    pinnedGatesEl.setAttribute("data-testid", "agent-chat-pinned-gates");
+    pinnedGatesEl.setAttribute("aria-label", "Pending actions needed");
+    pinnedGatesEl.hidden = true;
 
     // Bounded scroll feed wrapper (holds floating "Jump to latest" pill)
     const feedWrap = doc.createElement("div");
@@ -595,11 +755,27 @@ export function createAgentChatPanel({
 
     const routeRow = doc.createElement("div");
     routeRow.className = "agent-chat-route-row";
-    routeChipEl = doc.createElement("span");
+
+    routeChipEl = doc.createElement("button");
+    routeChipEl.type = "button";
     routeChipEl.className = "agent-chat-route-chip";
     routeChipEl.setAttribute("data-testid", "agent-chat-route");
+    routeChipEl.setAttribute("aria-haspopup", "listbox");
+    routeChipEl.setAttribute("aria-expanded", "false");
     routeChipEl.textContent = "Brief & Notes";
+    routeChipEl.addEventListener("click", () => {
+      targetPopoverOpen = !targetPopoverOpen;
+      renderTargetPopover();
+    });
+
+    targetPopoverEl = doc.createElement("div");
+    targetPopoverEl.className = "agent-chat-target-popover";
+    targetPopoverEl.setAttribute("data-testid", "agent-chat-target-popover");
+    targetPopoverEl.setAttribute("role", "listbox");
+    targetPopoverEl.hidden = true;
+
     routeRow.appendChild(routeChipEl);
+    routeRow.appendChild(targetPopoverEl);
 
     const box = doc.createElement("div");
     box.className = "agent-chat-input-box";
@@ -636,13 +812,26 @@ export function createAgentChatPanel({
 
     panelEl.appendChild(head);
     panelEl.appendChild(filterBar);
+    panelEl.appendChild(pinnedGatesEl);
     panelEl.appendChild(feedWrap);
     panelEl.appendChild(liveFooterEl);
     panelEl.appendChild(composerEl);
 
+    syncVerbosityUi();
     syncToggleUi();
     syncRouteUi();
+    renderPinnedGates();
     renderFeed();
+  }
+
+  function syncVerbosityUi() {
+    if (!verbosityToggleEl) return;
+    verbosityToggleEl.textContent = compactMode ? "Compact" : "Verbose";
+    verbosityToggleEl.dataset.verbosity = compactMode ? "compact" : "verbose";
+    verbosityToggleEl.setAttribute("aria-pressed", String(!compactMode));
+    verbosityToggleEl.title = compactMode
+      ? "Compact view (hiding low-signal tool call details). Click for Verbose."
+      : "Verbose view (showing all tool calls and raw args/results). Click for Compact.";
   }
 
   function syncFilterUi() {
@@ -653,7 +842,33 @@ export function createAgentChatPanel({
     }
   }
 
+  function computeCompositeBusy() {
+    if (activeBusySources.length > 0) {
+      const parts = activeBusySources
+        .map((s) => {
+          const lbl = String(s?.label || s?.source || "Agent").trim();
+          const det = String(s?.detail || "").trim();
+          return det ? `${lbl}: ${det}` : lbl;
+        })
+        .filter(Boolean);
+      const leaseSuffix = hardwareLease?.label ? ` · 🔒 ${hardwareLease.label}` : "";
+      return {
+        busy: true,
+        text: `${parts.join(" · ") || "Agent working…"}${leaseSuffix}`,
+      };
+    }
+    if (liveBusy) {
+      const leaseSuffix = hardwareLease?.label ? ` · 🔒 ${hardwareLease.label}` : "";
+      return {
+        busy: true,
+        text: `${liveFooterText || "Agent working…"}${leaseSuffix}`,
+      };
+    }
+    return { busy: false, text: "" };
+  }
+
   function syncToggleUi() {
+    const composite = computeCompositeBusy();
     if (panelEl) {
       panelEl.classList.toggle("open", isOpen);
       panelEl.hidden = !isOpen;
@@ -666,13 +881,13 @@ export function createAgentChatPanel({
       toggleBtnEl.classList.toggle("active", isOpen);
     }
     if (liveDotEl) {
-      liveDotEl.classList.toggle("busy", liveBusy);
-      liveDotEl.hidden = !liveBusy;
+      liveDotEl.classList.toggle("busy", composite.busy);
+      liveDotEl.hidden = !composite.busy;
     }
     if (liveFooterEl) {
-      liveFooterEl.hidden = !liveBusy;
+      liveFooterEl.hidden = !composite.busy;
       if (liveFooterTextEl) {
-        liveFooterTextEl.textContent = liveFooterText || "Agent working…";
+        liveFooterTextEl.textContent = composite.text || "Agent working…";
       }
     }
     if (unreadBadgeEl) {
@@ -748,9 +963,14 @@ export function createAgentChatPanel({
     syncRouteUi();
   }
 
-  function syncRouteUi() {
+  function targetMatches(a, b) {
+    if (!a || !b) return false;
+    return String(a.kind || "") === String(b.kind || "") && String(a.id || "") === String(b.id || "");
+  }
+
+  function getEffectiveTarget() {
     const ctx = getContext() || {};
-    const route = resolveChatRoute({
+    const fallbackRoute = resolveChatRoute({
       cadJob: ctx.cadJob,
       prescanSetup: ctx.prescanSetup,
       pipelineRun: ctx.pipelineRun,
@@ -759,22 +979,125 @@ export function createAgentChatPanel({
       hasScanMesh: Boolean(ctx.hasScanMesh),
       meshEditOpen: Boolean(ctx.meshEditOpen),
     });
+
+    if (manualTargetOverride) {
+      if (activeTargets.length > 0) {
+        const liveMatch = activeTargets.find((t) => targetMatches(t, manualTargetOverride));
+        if (liveMatch) {
+          return {
+            ...fallbackRoute,
+            ...liveMatch,
+            id: liveMatch.id ?? "",
+            jobId: liveMatch.id ?? fallbackRoute.jobId,
+            runId: liveMatch.id ?? fallbackRoute.runId,
+            placeholder: liveMatch.placeholder || fallbackRoute.placeholder,
+            manual: true,
+          };
+        }
+        // Targeted run ended: clear stale manual override
+        manualTargetOverride = null;
+      } else {
+        manualTargetOverride = null;
+      }
+    }
+
+    if (activeTargets.length > 0) {
+      const top = activeTargets[0];
+      return {
+        ...fallbackRoute,
+        ...top,
+        id: top.id ?? "",
+        jobId: top.id ?? fallbackRoute.jobId,
+        runId: top.id ?? fallbackRoute.runId,
+        placeholder: top.placeholder || fallbackRoute.placeholder,
+        manual: false,
+      };
+    }
+
+    return {
+      ...fallbackRoute,
+      id: fallbackRoute.jobId || fallbackRoute.runId || "",
+      accepts_text: true,
+      manual: false,
+    };
+  }
+
+  function renderTargetPopover() {
+    if (!targetPopoverEl || !doc) return;
+    if (routeChipEl) {
+      routeChipEl.setAttribute("aria-expanded", String(targetPopoverOpen));
+    }
+    if (!targetPopoverOpen) {
+      targetPopoverEl.hidden = true;
+      targetPopoverEl.replaceChildren();
+      return;
+    }
+    const current = getEffectiveTarget();
+    const list = activeTargets.length > 0
+      ? activeTargets
+      : [{
+          kind: current.kind,
+          id: current.id || "",
+          label: current.label,
+          tone: current.tone || "",
+          placeholder: current.placeholder || "",
+          accepts_text: current.accepts_text !== false,
+        }];
+    const frag = doc.createDocumentFragment();
+    for (const t of list) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      const isSelected = targetMatches(t, current);
+      btn.className = `agent-chat-target-opt${isSelected ? " active" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(isSelected));
+      btn.setAttribute("data-testid", `agent-chat-target-option-${t.kind}`);
+      btn.dataset.targetKind = String(t.kind || "");
+      btn.dataset.targetId = String(t.id || "");
+      btn.textContent = String(t.label || t.kind);
+      btn.addEventListener("click", () => {
+        manualTargetOverride = { ...t };
+        targetPopoverOpen = false;
+        renderTargetPopover();
+        syncRouteUi();
+        onTargetChange?.({ kind: t.kind, id: t.id || "", label: t.label });
+      });
+      frag.appendChild(btn);
+    }
+    targetPopoverEl.replaceChildren(frag);
+    targetPopoverEl.hidden = false;
+  }
+
+  function syncRouteUi() {
+    const ctx = getContext() || {};
+    const route = getEffectiveTarget();
     if (routeChipEl) {
       routeChipEl.textContent = route.label;
       routeChipEl.dataset.routeKind = route.kind;
+      routeChipEl.dataset.targetId = String(route.id || "");
+      routeChipEl.classList.toggle("is-manual-target", Boolean(route.manual));
+      routeChipEl.title = activeTargets.length > 1
+        ? "Click to choose which active agent or run receives your message"
+        : `Sending to: ${route.label}`;
     }
     if (composerEl) {
       composerEl.classList.toggle("is-waiting", route.tone === "waiting");
       composerEl.classList.toggle("is-live-steer", route.tone === "live");
     }
+    const acceptsText = route.accepts_text !== false;
     if (inputEl) {
-      inputEl.placeholder = route.placeholder;
+      inputEl.placeholder = route.placeholder || "Message the active agent…";
+      inputEl.disabled = !acceptsText;
+    }
+    if (sendBtnEl && !sendBtnEl.dataset.sending) {
+      sendBtnEl.disabled = !acceptsText;
     }
     if (headerSubEl) {
       const modelTxt = ctx.modelLabel ? ` · ${ctx.modelLabel}` : "";
       const projTxt = ctx.projectName ? `${ctx.projectName}` : "Active project";
       headerSubEl.textContent = `${projTxt}${modelTxt}`;
     }
+    if (targetPopoverOpen) renderTargetPopover();
     return route;
   }
 
@@ -849,9 +1172,10 @@ export function createAgentChatPanel({
 
     const argsTxt = formatDetailBlock(ev.args_detail);
     const resTxt = formatDetailBlock(ev.result_detail);
-    if (argsTxt || resTxt) {
+    if (!compactMode && (argsTxt || resTxt)) {
       const det = doc.createElement("details");
       det.className = "agent-chat-mcp-details";
+      det.setAttribute("data-testid", "chat-mcp-details");
       const sum = doc.createElement("summary");
       sum.textContent = "Args & Result";
       const pre = doc.createElement("pre");
@@ -863,6 +1187,278 @@ export function createAgentChatPanel({
       det.appendChild(pre);
       card.appendChild(det);
     }
+    return card;
+  }
+
+  function updateGateInCollections(gateId, patch) {
+    if (!gateId) return;
+    for (let i = 0; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev?.type === "gate" && ev.gate?.gate_id === gateId) {
+        events[i] = { ...ev, gate: { ...ev.gate, ...patch } };
+      }
+    }
+    for (let i = 0; i < pendingGates.length; i += 1) {
+      const g = pendingGates[i];
+      if (g?.gate_id === gateId) {
+        pendingGates[i] = { ...g, ...patch };
+      }
+    }
+  }
+
+  function syncGateIntoPending(ev) {
+    if (!ev || ev.type !== "gate" || !ev.gate?.gate_id) return;
+    const gate = ev.gate;
+    const gid = gate.gate_id;
+    const st = String(gate.status || "pending").toLowerCase();
+    const idx = pendingGates.findIndex((g) => g?.gate_id === gid);
+    if (st === "resolved" || st === "expired") {
+      if (idx >= 0) pendingGates.splice(idx, 1);
+      resolvingGates.delete(gid);
+      gateErrors.delete(gid);
+    } else if (idx >= 0) {
+      pendingGates[idx] = { ...pendingGates[idx], ...gate };
+    } else {
+      pendingGates.push({ ...gate });
+    }
+  }
+
+  async function actOnGate(gate, action, note = "") {
+    const gateId = String(gate?.gate_id || "");
+    if (!gateId || !action?.id) return null;
+    if (resolvingGates.has(gateId)) return null;
+    const curStatus = String(gate.status || "pending").toLowerCase();
+    if (curStatus === "resolved" || curStatus === "expired") return null;
+
+    resolvingGates.set(gateId, action.id);
+    gateErrors.delete(gateId);
+    updateGateInCollections(gateId, { status: "resolving" });
+    renderPinnedGates();
+    renderFeed();
+
+    try {
+      const res = typeof onActGate === "function"
+        ? await onActGate({ gateId, actionId: action.id, note: String(note || ""), gate })
+        : { ok: false, error: "Gate handler unavailable" };
+
+      if (res && (res.ok || res.already_resolved)) {
+        resolvingGates.delete(gateId);
+        gateErrors.delete(gateId);
+        const resolvedGatePatch = {
+          ...(res.event?.gate || {}),
+          status: "resolved",
+          resolved_action: res.event?.gate?.resolved_action || action.id,
+          resolved_label: res.event?.gate?.resolved_label || action.label || action.id,
+          resolved_at: res.event?.gate?.resolved_at || Math.floor(Date.now() / 1000),
+        };
+        if (res.event && typeof res.event === "object") {
+          upsertEvent({
+            ...res.event,
+            gate: res.event.gate ? { ...res.event.gate, ...resolvedGatePatch } : resolvedGatePatch,
+          }, { markUnread: false, render: false });
+        }
+        updateGateInCollections(gateId, resolvedGatePatch);
+        pendingGates = pendingGates.filter((g) => g?.gate_id !== gateId);
+        renderPinnedGates();
+        renderFeed();
+        syncRouteUi();
+        return res;
+      }
+
+      const errMsg = String(res?.error || "Action failed — please retry.");
+      resolvingGates.delete(gateId);
+      gateErrors.set(gateId, errMsg);
+      updateGateInCollections(gateId, { status: "pending" });
+      renderPinnedGates();
+      renderFeed();
+      return res || { ok: false, error: errMsg };
+    } catch (err) {
+      const errMsg = String(err?.message || err || "Action failed — please retry.");
+      resolvingGates.delete(gateId);
+      gateErrors.set(gateId, errMsg);
+      updateGateInCollections(gateId, { status: "pending" });
+      renderPinnedGates();
+      renderFeed();
+      return { ok: false, error: errMsg };
+    }
+  }
+
+  function renderPinnedGates() {
+    if (!pinnedGatesEl || !doc) return;
+    const active = pendingGates.filter((g) => {
+      if (!g?.gate_id) return false;
+      const st = String(g.status || "pending").toLowerCase();
+      return st !== "resolved" && st !== "expired";
+    });
+    if (!active.length) {
+      pinnedGatesEl.hidden = true;
+      pinnedGatesEl.replaceChildren();
+      return;
+    }
+    pinnedGatesEl.hidden = false;
+    const frag = doc.createDocumentFragment();
+    const head = doc.createElement("div");
+    head.className = "agent-chat-pinned-gates-head";
+    head.textContent = `Action Needed (${active.length})`;
+    frag.appendChild(head);
+
+    for (const gate of active) {
+      const gid = gate.gate_id;
+      const isResolving = resolvingGates.has(gid) || String(gate.status || "").toLowerCase() === "resolving";
+      const activeActionId = resolvingGates.get(gid) || "";
+
+      const item = doc.createElement("div");
+      item.className = `agent-chat-pinned-gate-item${gate.blocking ? " is-blocking" : ""}`;
+      item.setAttribute("data-testid", `pinned-gate-${gid}`);
+      item.dataset.gateId = gid;
+
+      const title = doc.createElement("div");
+      title.className = "agent-chat-pinned-gate-title";
+      title.textContent = String(gate.title || "Action required");
+      item.appendChild(title);
+
+      if (gate.detail) {
+        const det = doc.createElement("div");
+        det.className = "agent-chat-pinned-gate-detail";
+        det.textContent = String(gate.detail);
+        item.appendChild(det);
+      }
+
+      const row = doc.createElement("div");
+      row.className = "agent-chat-pinned-gate-actions";
+      if (gate.inspect_target) {
+        const insp = doc.createElement("button");
+        insp.type = "button";
+        insp.className = "sm ghost";
+        insp.setAttribute("data-testid", "pinned-gate-inspect");
+        insp.dataset.gateId = gid;
+        insp.textContent = "Inspect";
+        insp.addEventListener("click", () => {
+          onQuickAction?.({ id: "inspect_gate", inspect_target: gate.inspect_target, gate_id: gid, gate });
+        });
+        row.appendChild(insp);
+      }
+      const actions = Array.isArray(gate.actions) ? gate.actions : [];
+      for (const act of actions) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.className = `sm ${act.cls || "primary"}`;
+        b.setAttribute("data-testid", `pinned-gate-action-${act.id}`);
+        b.dataset.gateId = gid;
+        b.dataset.gateActionId = String(act.id || "");
+        b.disabled = isResolving;
+        b.textContent = isResolving && (!activeActionId || activeActionId === act.id)
+          ? "Resolving…"
+          : String(act.label || act.id);
+        b.addEventListener("click", () => actOnGate(gate, act));
+        row.appendChild(b);
+      }
+      item.appendChild(row);
+
+      const err = gateErrors.get(gid);
+      if (err) {
+        const errEl = doc.createElement("div");
+        errEl.className = "agent-chat-gate-error";
+        errEl.setAttribute("data-testid", "chat-gate-error");
+        errEl.textContent = err;
+        item.appendChild(errEl);
+      }
+
+      frag.appendChild(item);
+    }
+    pinnedGatesEl.replaceChildren(frag);
+  }
+
+  function renderGateCard(ev) {
+    const gate = ev.gate || {};
+    const gid = String(gate.gate_id || ev.id || "");
+    const rawStatus = String(gate.status || "pending").toLowerCase();
+    const isResolving = resolvingGates.has(gid) || rawStatus === "resolving";
+    const status = isResolving ? "resolving" : rawStatus;
+    const activeActionId = resolvingGates.get(gid) || "";
+
+    const card = doc.createElement("article");
+    card.className = `agent-chat-gate-card status-${status}${gate.blocking ? " is-blocking" : ""}`;
+    card.dataset.msgId = ev.id;
+    card.dataset.gateId = gid;
+    card.setAttribute("data-testid", "chat-gate-card");
+
+    const head = doc.createElement("div");
+    head.className = "agent-chat-gate-head";
+    const badge = doc.createElement("span");
+    badge.className = `badge ${status === "resolved" ? "b-pass" : (status === "expired" ? "b-muted" : "b-warn")}`;
+    badge.textContent = status === "resolved"
+      ? "Resolved"
+      : (status === "expired" ? "Expired" : (status === "resolving" ? "Resolving…" : "Action Needed"));
+    const title = doc.createElement("strong");
+    title.className = "agent-chat-gate-title";
+    title.textContent = String(gate.title || ev.text || "Action required");
+    head.appendChild(badge);
+    head.appendChild(title);
+    card.appendChild(head);
+
+    const detailTxt = String(gate.detail || (ev.text && ev.text !== gate.title ? ev.text : "") || "").trim();
+    if (detailTxt) {
+      const body = doc.createElement("div");
+      body.className = "agent-chat-gate-detail";
+      renderSafeMarkdownBlocks(doc, body, detailTxt);
+      card.appendChild(body);
+    }
+
+    if (status === "resolved") {
+      const chip = doc.createElement("div");
+      chip.className = "agent-chat-gate-resolved-chip";
+      chip.setAttribute("data-testid", "chat-gate-resolved-chip");
+      const label = String(gate.resolved_label || gate.resolved_action || "Resolved");
+      chip.textContent = `✓ ${label} · ${formatTimeHHMM(gate.resolved_at)}`;
+      card.appendChild(chip);
+    } else if (status === "expired") {
+      const chip = doc.createElement("div");
+      chip.className = "agent-chat-gate-expired-chip";
+      chip.setAttribute("data-testid", "chat-gate-expired-chip");
+      chip.textContent = "Expired";
+      card.appendChild(chip);
+    } else {
+      const actRow = doc.createElement("div");
+      actRow.className = "agent-chat-actions agent-chat-gate-actions";
+      if (gate.inspect_target) {
+        const insp = doc.createElement("button");
+        insp.type = "button";
+        insp.className = "sm ghost";
+        insp.setAttribute("data-testid", "chat-gate-inspect-btn");
+        insp.textContent = "Inspect";
+        insp.addEventListener("click", () => {
+          onQuickAction?.({ id: "inspect_gate", inspect_target: gate.inspect_target, gate_id: gid, gate });
+        });
+        actRow.appendChild(insp);
+      }
+      const actions = Array.isArray(gate.actions) ? gate.actions : [];
+      for (const act of actions) {
+        const b = doc.createElement("button");
+        b.type = "button";
+        b.className = `sm ${act.cls || "primary"}`;
+        b.setAttribute("data-testid", `chat-gate-action-${act.id}`);
+        b.dataset.gateId = gid;
+        b.dataset.gateActionId = String(act.id || "");
+        b.disabled = isResolving;
+        b.textContent = isResolving && (!activeActionId || activeActionId === act.id)
+          ? "Resolving…"
+          : String(act.label || act.id);
+        b.addEventListener("click", () => actOnGate(gate, act));
+        actRow.appendChild(b);
+      }
+      card.appendChild(actRow);
+    }
+
+    const err = gateErrors.get(gid);
+    if (err && status !== "resolved") {
+      const errEl = doc.createElement("div");
+      errEl.className = "agent-chat-gate-error";
+      errEl.setAttribute("data-testid", "chat-gate-error");
+      errEl.textContent = err;
+      card.appendChild(errEl);
+    }
+
     return card;
   }
 
@@ -897,6 +1493,7 @@ export function createAgentChatPanel({
 
   function renderEventNode(ev) {
     if (ev.type === "milestone") return renderStageDivider(ev);
+    if (ev.type === "gate") return renderGateCard(ev);
     if (ev.type === "tool_burst") return renderBurstPill(ev);
     if (ev.type === "mcp_call" || ev.type === "tool_call") return renderMcpOrToolCard(ev);
 
@@ -983,7 +1580,20 @@ export function createAgentChatPanel({
       row.appendChild(artRow);
     }
 
-    if (ev.delivery_tag) {
+    if (ev.delivery_state === "failed") {
+      const retryRow = doc.createElement("div");
+      retryRow.className = "agent-chat-delivery-tag is-failed";
+      retryRow.setAttribute("data-testid", "chat-delivery-tag");
+      const retryBtn = doc.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "sm ghost agent-chat-retry-btn";
+      retryBtn.setAttribute("data-testid", "chat-retry-send-btn");
+      retryBtn.textContent = "✕ Failed — Retry";
+      if (ev.delivery_tag) retryBtn.title = String(ev.delivery_tag);
+      retryBtn.addEventListener("click", () => retryFailedMessage(ev));
+      retryRow.appendChild(retryBtn);
+      row.appendChild(retryRow);
+    } else if (ev.delivery_tag) {
       const tag = doc.createElement("div");
       tag.className = "agent-chat-delivery-tag";
       tag.setAttribute("data-testid", "chat-delivery-tag");
@@ -1010,23 +1620,49 @@ export function createAgentChatPanel({
   function renderFeed() {
     if (!feedEl || !doc) return;
     const wasNearBottom = !scrolledUp && isNearScrollBottom(feedEl);
-    const filtered = filterChatEvents(events, filterMode);
-    const grouped = groupReadOnlyBursts(filtered);
+    const hiddenEarlier = [];
+    const visibleAfterClear = [];
+    for (const ev of events) {
+      if (isEventHiddenByClear(ev)) hiddenEarlier.push(ev);
+      else visibleAfterClear.push(ev);
+    }
+    const sourceFiltered = filterChatEvents(visibleAfterClear, filterMode);
+    const verbosityFiltered = compactMode
+      ? sourceFiltered.filter((ev) => !isLowSignalToolCall(ev))
+      : sourceFiltered;
+    const grouped = groupReadOnlyBursts(verbosityFiltered);
+
+    const frag = doc.createDocumentFragment();
+    if (hiddenEarlier.length > 0) {
+      const showBtn = doc.createElement("button");
+      showBtn.type = "button";
+      showBtn.className = "sm ghost agent-chat-show-earlier-btn";
+      showBtn.setAttribute("data-testid", "agent-chat-show-earlier");
+      showBtn.textContent = `+ Show earlier (${hiddenEarlier.length})`;
+      showBtn.addEventListener("click", () => showEarlier());
+      frag.appendChild(showBtn);
+    }
+
     if (!grouped.length) {
       const empty = doc.createElement("div");
       empty.className = "agent-chat-empty";
       const h = doc.createElement("strong");
-      h.textContent = events.length ? "No items match this filter" : "Live Agent Conversation & MCP Stream";
+      h.textContent = visibleAfterClear.length
+        ? "No items match this filter"
+        : (hiddenEarlier.length ? "View cleared" : "Live Agent Conversation & MCP Stream");
       const p = doc.createElement("p");
-      p.textContent = events.length
-        ? "Switch back to All to inspect every tool call, MCP result, and message."
-        : "Every agent update, OrbitScan MCP / MeshKit / SolidCraft call, photo thumbnail, and steering message appears here live. Message the agent at any time below.";
+      p.textContent = visibleAfterClear.length
+        ? "Switch back to All or Verbose to inspect every tool call, MCP result, and message."
+        : (hiddenEarlier.length
+          ? "Click Show earlier above to restore hidden history, or wait for new live events."
+          : "Every agent update, OrbitScan MCP / MeshKit / SolidCraft call, photo thumbnail, and steering message appears here live. Message the agent at any time below.");
       empty.appendChild(h);
       empty.appendChild(p);
-      feedEl.replaceChildren(empty);
+      frag.appendChild(empty);
+      feedEl.replaceChildren(frag);
       return;
     }
-    const frag = doc.createDocumentFragment();
+
     for (const item of grouped) {
       frag.appendChild(renderEventNode(item));
     }
@@ -1038,15 +1674,27 @@ export function createAgentChatPanel({
     }
   }
 
+  function rebuildEventIndex() {
+    eventIndexById.clear();
+    events.forEach((it, i) => eventIndexById.set(it.id, i));
+  }
+
   function upsertEvent(rawEv, { markUnread = true, render = true } = {}) {
     if (!rawEv || typeof rawEv !== "object") return null;
     const id = String(rawEv.id || "").trim() || `cmsg_${Date.now()}_${msgSeq++}`;
+    if (rawEv.seq != null && Number.isFinite(Number(rawEv.seq))) {
+      latestSeq = Math.max(latestSeq, Number(rawEv.seq));
+    }
     const existingIdx = eventIndexById.get(id);
     if (existingIdx !== undefined && events[existingIdx]) {
       const prev = events[existingIdx];
       const next = { ...prev, ...rawEv, id };
       events[existingIdx] = next;
-      if (render) renderFeed();
+      if (next.type === "gate") syncGateIntoPending(next);
+      if (render) {
+        renderPinnedGates();
+        renderFeed();
+      }
       return next;
     }
     const ev = { ...rawEv, id };
@@ -1054,22 +1702,24 @@ export function createAgentChatPanel({
       ev.timeLabel = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     }
     events.push(ev);
+    if (ev.type === "gate") syncGateIntoPending(ev);
     if (events.length > MAX_CHAT_EVENTS) {
       const drop = events.length - MAX_CHAT_EVENTS;
       events.splice(0, drop);
-      eventIndexById.clear();
-      events.forEach((it, i) => eventIndexById.set(it.id, i));
+      rebuildEventIndex();
     } else {
       eventIndexById.set(id, events.length - 1);
     }
     const isUser = ev.type === "user";
-    if (markUnread && (!isUser || ev.type === "run_brief") && !isOpen) {
+    const hiddenByClear = isEventHiddenByClear(ev);
+    if (!hiddenByClear && markUnread && (!isUser || ev.type === "run_brief") && !isOpen) {
       unreadCount += 1;
     }
-    if (isOpen && scrolledUp && !isUser) {
+    if (!hiddenByClear && isOpen && scrolledUp && !isUser) {
       unseenWhileScrolled += 1;
     }
     if (render) {
+      renderPinnedGates();
       renderFeed();
       syncToggleUi();
     }
@@ -1123,12 +1773,120 @@ export function createAgentChatPanel({
     currentSessionId = sessionId || null;
     events = [];
     eventIndexById.clear();
+    latestSeq = 0;
+    pendingGates = [];
+    resolvingGates.clear();
+    gateErrors.clear();
+    activeTargets = [];
+    manualTargetOverride = null;
+    targetPopoverOpen = false;
+    activeBusySources = [];
+    hardwareLease = null;
+    retryPayloadsByMsgId.clear();
     unreadCount = 0;
     unseenWhileScrolled = 0;
     scrolledUp = false;
+    if (force) {
+      hiddenBeforeSeq = 0;
+      hiddenEventIds = new Set();
+      saveClearWatermark();
+    } else {
+      loadClearWatermark();
+    }
+    renderPinnedGates();
+    renderTargetPopover();
     renderFeed();
     syncPins();
     syncToggleUi();
+  }
+
+  function setActivityState({
+    active_targets,
+    active_busy_sources,
+    pending_gates,
+    hardware_lease,
+  } = {}) {
+    let targetCleared = false;
+    if (active_targets !== undefined) {
+      activeTargets = Array.isArray(active_targets) ? active_targets.filter(Boolean).map((t) => ({ ...t })) : [];
+      if (manualTargetOverride && !activeTargets.some((t) => targetMatches(t, manualTargetOverride))) {
+        manualTargetOverride = null;
+        targetCleared = true;
+      }
+    }
+    if (active_busy_sources !== undefined) {
+      activeBusySources = Array.isArray(active_busy_sources) ? active_busy_sources.filter(Boolean).map((s) => ({ ...s })) : [];
+      if (activeBusySources.length === 0) {
+        const ctx = getContext() || {};
+        if (!isCadJobActive(ctx.cadJob) && !isPrescanSetupActive(ctx.prescanSetup)) {
+          liveBusy = false;
+          liveFooterText = "";
+        }
+      }
+    }
+    if (pending_gates !== undefined) {
+      const nextGates = Array.isArray(pending_gates) ? pending_gates.filter(Boolean) : [];
+      pendingGates = nextGates.map((g) => {
+        if (resolvingGates.has(g.gate_id)) return { ...g, status: "resolving" };
+        return { ...g };
+      });
+    }
+    if (hardware_lease !== undefined) {
+      hardwareLease = hardware_lease && typeof hardware_lease === "object" ? { ...hardware_lease } : null;
+    }
+    renderPinnedGates();
+    syncToggleUi();
+    const resolved = syncRouteUi();
+    if (targetCleared) {
+      onTargetChange?.(resolved ? { kind: resolved.kind, id: resolved.id || "", label: resolved.label } : null);
+    }
+  }
+
+  function upsertProjectEvent(event) {
+    if (!event || typeof event !== "object") return null;
+    const saved = upsertEvent(event, { markUnread: event.type !== "user", render: false });
+    // Keep backend-sequenced events ordered chronologically when out-of-order WS events arrive
+    if (event.seq != null && Number.isFinite(Number(event.seq)) && events.length > 1) {
+      const hasSeqs = events.every((e) => e.seq != null && Number.isFinite(Number(e.seq)));
+      if (hasSeqs) {
+        events.sort((a, b) => Number(a.seq) - Number(b.seq));
+        rebuildEventIndex();
+      }
+    }
+    renderPinnedGates();
+    renderFeed();
+    syncToggleUi();
+    return saved;
+  }
+
+  function syncFromProjectChat({
+    events: incomingEvents,
+    latest_seq,
+    pending_gates,
+    active_targets,
+    active_busy_sources,
+    hardware_lease,
+  } = {}) {
+    if (latest_seq != null && Number.isFinite(Number(latest_seq))) {
+      latestSeq = Math.max(latestSeq, Number(latest_seq));
+    }
+    if (Array.isArray(incomingEvents)) {
+      for (const rawEv of incomingEvents) {
+        if (!rawEv || typeof rawEv !== "object") continue;
+        upsertEvent(rawEv, { markUnread: false, render: false });
+      }
+      if (events.length > 1 && events.every((e) => e.seq != null && Number.isFinite(Number(e.seq)))) {
+        events.sort((a, b) => Number(a.seq) - Number(b.seq));
+        rebuildEventIndex();
+      }
+    }
+    setActivityState({
+      active_targets,
+      active_busy_sources,
+      pending_gates,
+      hardware_lease,
+    });
+    renderFeed();
   }
 
   /** Show what a run was started with (settings + notes). */
@@ -1335,6 +2093,69 @@ export function createAgentChatPanel({
     syncRouteUi();
   }
 
+  async function dispatchSendMessage(msgId, payload) {
+    if (typeof onSendMessage !== "function") return;
+    if (sendBtnEl) {
+      sendBtnEl.dataset.sending = "1";
+      sendBtnEl.disabled = true;
+    }
+    let callerUpdatedDeliveryState = false;
+    const wrappedUpdate = (patch = {}) => {
+      if (patch && ("delivery_state" in patch || "delivery_tag" in patch)) {
+        callerUpdatedDeliveryState = true;
+      }
+      return msgId ? updateMessage(msgId, patch) : null;
+    };
+    try {
+      const res = await onSendMessage({
+        text: payload.text,
+        instructions: payload.instructions,
+        pins: payload.pins,
+        target: payload.target,
+        route: payload.route,
+        messageId: msgId || null,
+        updateMessage: wrappedUpdate,
+      });
+      if (res && res.ok === false && !callerUpdatedDeliveryState && msgId) {
+        updateMessage(msgId, {
+          delivery_state: "failed",
+          delivery_tag: String(res.error || "Failed to send"),
+        });
+      }
+    } catch (err) {
+      if (msgId && !callerUpdatedDeliveryState) {
+        updateMessage(msgId, {
+          delivery_state: "failed",
+          delivery_tag: String(err?.message || err || "Failed to send"),
+        });
+      }
+    } finally {
+      if (sendBtnEl) {
+        delete sendBtnEl.dataset.sending;
+        sendBtnEl.disabled = false;
+      }
+      syncRouteUi();
+    }
+  }
+
+  async function retryFailedMessage(ev) {
+    if (!ev?.id) return;
+    const saved = retryPayloadsByMsgId.get(ev.id);
+    const route = syncRouteUi();
+    const payload = saved || {
+      text: String(ev.text || ""),
+      instructions: String(ev.text || ""),
+      pins: Array.isArray(ev.pins) ? ev.pins : [],
+      target: { kind: route.kind, id: route.id || "", label: route.label },
+      route,
+    };
+    updateMessage(ev.id, {
+      delivery_state: "sending",
+      delivery_tag: "Retrying…",
+    });
+    await dispatchSendMessage(ev.id, payload);
+  }
+
   async function submitComposer() {
     if (!inputEl) return;
     const rawText = inputEl.value.trim();
@@ -1342,40 +2163,52 @@ export function createAgentChatPanel({
     if (!rawText && !attachedPins.length) return;
 
     const route = syncRouteUi();
+    if (route.accepts_text === false) return;
+    const target = {
+      kind: route.kind,
+      id: String(route.id ?? route.jobId ?? route.runId ?? ""),
+      label: String(route.label || route.kind),
+    };
     const pinPayload = pinManager ? pinManager.buildRevisionPayload(rawText) : { instructions: rawText, pins: [] };
+
+    // Honest in-flight delivery tag: never stamp Delivered/Queued before HTTP 2xx
+    const inflightTag = (route.kind === "cad_live_steer" || route.kind === "prescan_live_steer")
+      ? "Sending to live thread…"
+      : (route.kind === "cad_queue_steer"
+        ? "Sending steering note…"
+        : (route.kind === "prescan_queue_steer" || route.kind === "prescan_steer"
+          ? "Sending to Pre-Scan Agent…"
+          : "Sending…"));
 
     const msgObj = addMessage({
       role: "user",
       sender: "You",
       text: rawText || `Revise using ${attachedPins.length} pinned 3D location${attachedPins.length === 1 ? "" : "s"}.`,
       pins: pinPayload.pins,
-      delivery_tag: (route.kind === "cad_live_steer" || route.kind === "prescan_live_steer")
-        ? "Sending to live thread…"
-        : (route.kind === "cad_queue_steer"
-          ? "Queueing…"
-          : (route.kind === "prescan_queue_steer" || route.kind === "prescan_steer"
-            ? "Sending to Pre-Scan Agent…"
-            : "")),
+      delivery_tag: inflightTag,
       markUnread: false,
     });
+    if (msgObj?.id) {
+      updateMessage(msgObj.id, { source: "user", delivery_state: "sending" });
+      retryPayloadsByMsgId.set(msgObj.id, {
+        text: rawText,
+        instructions: pinPayload.instructions,
+        pins: pinPayload.pins,
+        target,
+        route,
+      });
+    }
 
     inputEl.value = "";
-    if (sendBtnEl) sendBtnEl.disabled = true;
-    try {
-      if (typeof onSendMessage === "function") {
-        await onSendMessage({
-          text: rawText,
-          instructions: pinPayload.instructions,
-          pins: pinPayload.pins,
-          route,
-          messageId: msgObj?.id || null,
-          updateMessage: (patch) => (msgObj?.id ? updateMessage(msgObj.id, patch) : null),
-        });
-      }
-    } finally {
-      if (sendBtnEl) sendBtnEl.disabled = false;
-      syncRouteUi();
-    }
+    targetPopoverOpen = false;
+    renderTargetPopover();
+    await dispatchSendMessage(msgObj?.id || null, {
+      text: rawText,
+      instructions: pinPayload.instructions,
+      pins: pinPayload.pins,
+      target,
+      route,
+    });
   }
 
   buildShell();
@@ -1395,6 +2228,18 @@ export function createAgentChatPanel({
     syncFromCadJob,
     syncFromPrescanSetup,
     syncFromPipelineRun,
+    syncFromProjectChat,
+    upsertProjectEvent,
+    setActivityState,
+    clearView,
+    showEarlier,
+    isCompactMode: () => compactMode,
+    setCompactMode: (next) => {
+      compactMode = Boolean(next);
+      syncVerbosityUi();
+      renderFeed();
+    },
+    getActiveTarget: () => getEffectiveTarget(),
     scrollToLatest,
     focusComposer: (prefill = null) => {
       setOpen(true, { focusInput: true });

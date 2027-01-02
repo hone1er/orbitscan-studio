@@ -723,9 +723,24 @@ export function createSetupPanel({
     on("btnS1ArmAiRig", "click", (e) => callbacks.toggleArmAiRig?.(e.currentTarget));
     on("btnS1SyncFilaments", "click", (e) => callbacks.syncPrinterFilaments?.(e.currentTarget));
     on("btnS1JumpPolyBudget", "click", () => {
-      const target = $("reconPolyBudgetRow") || $("reconDetail");
+      callbacks.expandCard?.("s1-build");
+      const buildCard = $("buildCard");
+      if (buildCard) {
+        if ("open" in buildCard) buildCard.open = true;
+        if (buildCard.classList?.contains?.("is-collapsed")) {
+          const toggleBtn = buildCard.querySelector?.('[data-testid="card-collapse-toggle-s1-build"], .studio-card-toggle');
+          if (toggleBtn && typeof toggleBtn.click === "function") {
+            toggleBtn.click();
+          } else {
+            buildCard.classList.remove("is-collapsed");
+            const body = $("cardBody-s1-build");
+            if (body) body.hidden = false;
+          }
+        }
+      }
+      const target = $("reconPolyBudgetRow") || $("reconPolyBudget") || $("reconDetail");
       target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
-      $("reconPolyBudgetSelect")?.focus?.();
+      $("reconPolyBudget")?.focus?.();
     });
 
     const handleNameEdit = (e) => {

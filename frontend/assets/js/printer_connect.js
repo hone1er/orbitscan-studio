@@ -856,10 +856,17 @@ export function createPrinterConnectController({
         ]));
 
         if (gates.length > 0) {
-          const gateRow = el("div", { style: "display:flex;gap:4px;flex-wrap:wrap;" });
-          for (const g of gates.slice(0, 7)) {
+          const sortedGates = [
+            ...gates.filter((g) => !g.passed),
+            ...gates.filter((g) => g.passed),
+          ];
+          const gateRow = el("div", {
+            style: "display:flex;gap:4px;flex-wrap:wrap;",
+            "data-testid": "s4-gate-list",
+          });
+          for (const g of sortedGates) {
             gateRow.appendChild(el("span", {
-              class: `badge ${g.passed ? "b-pass" : "b-muted"}`,
+              class: `badge ${g.passed ? "b-pass" : "b-warn"}`,
               "data-testid": `s4-gate-${g.key}`,
             }, `${g.passed ? "✓" : "○"} ${g.label}`));
           }
