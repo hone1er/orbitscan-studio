@@ -1292,6 +1292,129 @@ def _project_name_for_job(ext_id: str, job_id: str) -> str:
     return project_name(SCANS_DIR / sid) if sid else ""
 
 
+_SESSION_EXT_JOBS: Dict[str, List[Dict[str, Any]]] = {}
+_EXT_PAUSED_STATUSES = frozenset({"waiting_input", "awaiting_input", "needs_input"})
+_EXT_FAILED_STATUSES = frozenset({"failed", "error", "cancelled", "timeout"})
+
+
+def get_session_extension_jobs(session_id: str) -> List[Dict[str, Any]]:
+    """Return tracked standalone extension jobs for `session_id` (non-blocking in-memory snapshot)."""
+    return [dict(item) for item in _SESSION_EXT_JOBS.get(str(session_id or ""), ())]
+
+
+def _track_extension_job_state(
+    session_id: str,
+    ext_id: str,
+    job_id: str,
+    *,
+    status: str,
+    message: str = "",
+    extension_name: Optional[str] = None,
+) -> None:
+    if not session_id or not ext_id or not job_id:
+        return
+    bucket = _SESSION_EXT_JOBS.setdefault(session_id, [])
+    rec = {
+        "extension_id": ext_id,
+        "extension_name": extension_name or ext_id,
+        "job_id": job_id,
+        "status": str(status or "queued").strip().lower(),
+        "message": str(message or "")[:400],
+    }
+    for idx, existing in enumerate(bucket):
+        if existing.get("extension_id") == ext_id and existing.get("job_id") == job_id:
+            bucket[idx] = rec
+            return
+    bucket.append(rec)
+    if len(bucket) > 30:
+        del bucket[:-30]
+
+
+async def _emit_extension_blackboard_event(
+    session_id: str,
+    *,
+    ext_id: str,
+    ext_name: str,
+    job_id: str,
+    status: str,
+    message: str = "",
+    open_questions: Optional[List[str]] = None,
+    artifacts: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    if not session_id or not job_id:
+        return
+    st_low = str(status or "queued").strip().lower()
+    _track_extension_job_state(
+        session_id,
+        ext_id,
+        job_id,
+        status=st_low,
+        message=message,
+        extension_name=ext_name,
+    )
+    try:
+        from backend import chat_stream
+    except Exception:
+        return
+
+    if st_low in _EXT_PAUSED_STATUSES:
+        q_detail = message or ("; ".join(open_questions or []) if open_questions else f"{ext_name} needs your input.")
+        gate_id = f"ext:{ext_id}:{job_id}"
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "extension",
+                "run_id": job_id,
+                "sender": ext_name,
+                "type": "gate",
+                "stage": "waiting_input",
+                "status": "pending",
+                "text": q_detail,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "extension_gate",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": f"{ext_name} needs your input",
+                    "detail": q_detail,
+                    "inspect_target": None,
+                    "actions": [
+                        {"id": "approve", "label": "Approve", "cls": "emerald"},
+                        {"id": "reject", "label": "Reject", "cls": "ghost"},
+                    ],
+                    "meta": {"extension_id": ext_id, "job_id": job_id},
+                },
+            },
+            broadcast=True,
+        )
+        return
+
+    is_fail = st_low in _EXT_FAILED_STATUSES
+    is_done = st_low in ("completed", "done", "succeeded", "ok")
+    await chat_stream.record_session_chat_event(
+        session_id,
+        {
+            "id": f"ext_job:{ext_id}:{job_id}",
+            "source": "extension",
+            "run_id": job_id,
+            "sender": ext_name,
+            "type": "tool_call",
+            "stage": st_low,
+            "status": "error" if is_fail else ("ok" if is_done else "running"),
+            "ok": False if is_fail else (True if is_done else None),
+            "tool": ext_id,
+            "args_summary": ext_name,
+            "result_summary": message or f"Status: {st_low}",
+            "artifacts": artifacts or [],
+            "text": message or f"{ext_name}: {st_low}",
+            "tone": "error" if is_fail else ("ok" if is_done else "info"),
+        },
+        broadcast=True,
+    )
+
+
 def _remember_project_job(session_id: str, ext_id: str, job_id: str) -> None:
     path = _project_jobs_path(session_id)
     with _PROJECT_JOBS_LOCK:
@@ -1463,6 +1586,16 @@ async def dispatch_extension_run(ext_id: str, payload: Optional[Dict[str, Any]] 
 
     if session_id and res.get("job_id"):
         await asyncio.to_thread(_remember_project_job, session_id, ext["id"], str(res["job_id"]))
+        if not payload.get("upstream") and not payload.get("_from_pipeline"):
+            await _emit_extension_blackboard_event(
+                session_id,
+                ext_id=ext["id"],
+                ext_name=str(ext.get("name") or ext["id"]),
+                job_id=str(res["job_id"]),
+                status=str(res.get("status") or "queued"),
+                message=str(res.get("message") or f"Started {ext.get('name') or ext['id']}"),
+                open_questions=res.get("open_questions") if isinstance(res.get("open_questions"), list) else None,
+            )
 
     return {
         "ok": bool(res.get("ok", True)),
@@ -1510,6 +1643,18 @@ async def fetch_extension_job_detail(ext_id: str, job_id: str) -> Dict[str, Any]
         })
     detail["extension_id"] = ext["id"]
     detail["artifacts"] = artifacts
+    job_sid = await asyncio.to_thread(_session_id_for_job, ext["id"], clean_job)
+    if job_sid:
+        await _emit_extension_blackboard_event(
+            job_sid,
+            ext_id=ext["id"],
+            ext_name=str(ext.get("name") or ext["id"]),
+            job_id=clean_job,
+            status=str(detail.get("status") or "running"),
+            message=str(detail.get("message") or detail.get("error") or ""),
+            open_questions=detail.get("open_questions") if isinstance(detail.get("open_questions"), list) else None,
+            artifacts=artifacts,
+        )
     return detail
 
 
@@ -1606,6 +1751,30 @@ async def reply_extension_job(
         msg = str(exc).strip()
         err_desc = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
         raise HTTPException(status_code=502, detail=f"Extension reply error ({err_desc})") from exc
+
+    job_sid = await asyncio.to_thread(_session_id_for_job, ext["id"], clean_job)
+    if job_sid:
+        try:
+            from backend import chat_stream
+
+            await chat_stream.resolve_session_gate(
+                job_sid,
+                f"ext:{ext['id']}:{clean_job}",
+                action_id=clean_dec or "reply",
+                resolved_label=(
+                    "Approved" if clean_dec == "approve" else ("Rejected" if clean_dec == "reject" else "Replied")
+                ),
+            )
+            _track_extension_job_state(
+                job_sid,
+                ext["id"],
+                clean_job,
+                status=str(res.get("status") or "running"),
+                message=str(res.get("message") or clean_msg),
+                extension_name=str(ext.get("name") or ext["id"]),
+            )
+        except Exception:
+            pass
 
     return {
         "ok": True,

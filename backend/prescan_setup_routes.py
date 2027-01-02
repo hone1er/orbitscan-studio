@@ -987,6 +987,7 @@ def append_prescan_chat_event(
     event: Dict[str, Any],
     *,
     max_events: int = 150,
+    session_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Append or update in-place a structured `ps['chat_events']` item keyed strictly by `event['id']`."""
     if not isinstance(ps, dict) or not isinstance(event, dict):
@@ -1004,17 +1005,58 @@ def append_prescan_chat_event(
     if not isinstance(events, list):
         events = []
         ps["chat_events"] = events
+    result_ev: Optional[Dict[str, Any]] = None
     for idx in range(len(events) - 1, -1, -1):
         existing = events[idx]
         if isinstance(existing, dict) and existing.get("id") == ev_id:
             merged = dict(existing)
             merged.update(cleaned)
             events[idx] = merged
-            return merged
-    events.append(cleaned)
-    if len(events) > max_events:
-        del events[: len(events) - max_events]
-    return cleaned
+            result_ev = merged
+            break
+    if result_ev is None:
+        events.append(cleaned)
+        if len(events) > max_events:
+            del events[: len(events) - max_events]
+        result_ev = cleaned
+
+    if isinstance(session_data, dict):
+        try:
+            from backend import chat_stream
+
+            mirrored = dict(result_ev)
+            mirrored.setdefault("source", "prescan")
+            if ps.get("run_id") and not mirrored.get("run_id"):
+                mirrored["run_id"] = str(ps["run_id"])
+            chat_stream.append_project_chat_event(session_data, mirrored)
+        except Exception:
+            pass
+    return result_ev
+
+
+def _mirror_prescan_events_to_session(
+    session_data: Dict[str, Any],
+    ps: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Mirror `ps['chat_events']` into `session_data['project_chat_events']`, returning newly bumped events."""
+    if not isinstance(session_data, dict) or not isinstance(ps, dict):
+        return []
+    try:
+        from backend import chat_stream
+    except Exception:
+        return []
+    before_seq = int(session_data.get("project_chat_seq") or 0)
+    run_id = str(ps.get("run_id") or "") or None
+    for raw_ev in ps.get("chat_events") or ():
+        if not isinstance(raw_ev, dict):
+            continue
+        ev_copy = dict(raw_ev)
+        ev_copy.setdefault("source", "prescan")
+        if run_id and not ev_copy.get("run_id"):
+            ev_copy["run_id"] = run_id
+        chat_stream.append_project_chat_event(session_data, ev_copy)
+    emitted, _ = chat_stream.get_events_after(session_data, after_seq=before_seq)
+    return emitted
 
 
 def _probe_preview_rel(rec: Dict[str, Any]) -> Optional[str]:
@@ -1253,6 +1295,28 @@ async def _broadcast_prescan_setup(
     session_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     hub = _require_ctx("get_hub")()
+    load_session = _CTX.get("load_session")
+    save_session = _CTX.get("save_session")
+    mirrored_events: List[Dict[str, Any]] = []
+    latest_seq = 0
+    try:
+        from backend import chat_stream
+
+        if callable(load_session) and callable(save_session):
+            async with hub.session_lock(session_id):
+                s_live = load_session(session_id)
+                mirrored_events = _mirror_prescan_events_to_session(s_live, prescan_state)
+                latest_seq = int(s_live.get("project_chat_seq") or 0)
+                if mirrored_events:
+                    save_session(session_id, s_live)
+                if session_data is not None and mirrored_events:
+                    session_data["project_chat_events"] = s_live.get("project_chat_events")
+                    session_data["project_chat_seq"] = latest_seq
+        for ev in mirrored_events:
+            await chat_stream.broadcast_project_chat_event(session_id, ev, latest_seq)
+    except Exception:
+        logger.debug("Pre-scan blackboard mirror skipped for session=%s", session_id, exc_info=True)
+
     clients = getattr(hub, "clients", None)
     targets = set(clients.keys()) if isinstance(clients, dict) else set()
     targets.add(session_id)
@@ -1647,7 +1711,12 @@ async def _capture_and_analyze_probe(
     await _broadcast_prescan_setup(session_id, ps_start)
 
     error_or_estop = False
+    lease_mgr = getattr(hub, "hardware_lease", None)
+    lease_acquired = False
     try:
+        if lease_mgr is not None:
+            await lease_mgr.acquire("prescan", session_id=session_id, label="AI Pre-Scan Setup")
+            lease_acquired = True
         if getattr(hub.rig, "_stop_requested", False):
             error_or_estop = True
             raise HTTPException(status_code=409, detail="Rig emergency stop requested.")
@@ -1915,6 +1984,11 @@ async def _capture_and_analyze_probe(
     finally:
         if error_or_estop or not keep_optics or getattr(hub.rig, "_stop_requested", False):
             await _reset_prescan_optics(session_id)
+        if lease_acquired and lease_mgr is not None:
+            try:
+                await asyncio.shield(lease_mgr.release("prescan", session_id=session_id))
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -1983,6 +2057,37 @@ async def _transition_to_awaiting_part_removal(
                 "actions": cal_actions,
             },
         )
+        try:
+            from backend import chat_stream
+
+            gate_id = f"prescan_cal:{cal_req['id']}"
+            chat_stream.append_project_chat_event(
+                data,
+                {
+                    "id": f"gate:{gate_id}",
+                    "source": "prescan",
+                    "run_id": str(ps.get("run_id") or "") or None,
+                    "sender": "Pre-Scan Agent",
+                    "type": "gate",
+                    "stage": "awaiting_part_removal",
+                    "status": "pending",
+                    "text": clean_reason,
+                    "tone": "warn",
+                    "gate": {
+                        "gate_id": gate_id,
+                        "gate_kind": "prescan_calibration",
+                        "status": "pending",
+                        "blocking": True,
+                        "title": "Scale Calibration Needed",
+                        "detail": clean_reason,
+                        "inspect_target": None,
+                        "actions": cal_actions,
+                        "meta": {"cal_request_id": cal_req["id"], "allow_override": bool(allow_override)},
+                    },
+                },
+            )
+        except Exception:
+            pass
         ps["updated_at"] = _now_iso()
         data["prescan_setup"] = ps
         save_session(session_id, data)
@@ -2049,6 +2154,7 @@ async def _lock_plan_and_maybe_launch(
             if pending_payload is not None
             else f"Locked optics ({plan['zoom_factor']:.2f}×) ready for Auto-Scan."
         )
+        ps["agent_summary"] = ps["message"]
         optics_bits = [
             f"{plan['zoom_factor']:.2f}×",
             f"focus={plan['focus_mode']}" if plan["focus_mode"] == "auto" else f"focus={float(plan['focus_position']):.2f}",
@@ -2766,6 +2872,48 @@ async def acknowledge_prescan_calibration(
                     ],
                 },
             )
+            try:
+                from backend import chat_stream
+
+                cal_req_obj = ps_done.get("calibration_request") if isinstance(ps_done.get("calibration_request"), dict) else {}
+                cal_id = str(cal_req_obj.get("id") or uuid.uuid4().hex[:8])
+                chat_stream.resolve_project_gate(
+                    d_done,
+                    f"prescan_cal:{cal_id}",
+                    action_id="prescan_part_removed",
+                    resolved_label="Part Removed — Calibrated",
+                )
+                rep_gate_id = f"prescan_replace:{cal_id}"
+                chat_stream.append_project_chat_event(
+                    d_done,
+                    {
+                        "id": f"gate:{rep_gate_id}",
+                        "source": "prescan",
+                        "run_id": str(ps_done.get("run_id") or "") or None,
+                        "sender": "Pre-Scan Agent",
+                        "type": "gate",
+                        "stage": "awaiting_part_replace",
+                        "status": "pending",
+                        "text": ps_done["message"],
+                        "tone": "ok",
+                        "gate": {
+                            "gate_id": rep_gate_id,
+                            "gate_kind": "prescan_calibration",
+                            "status": "pending",
+                            "blocking": True,
+                            "title": "Place Part Back to Start Scan",
+                            "detail": ps_done["message"],
+                            "inspect_target": None,
+                            "actions": [
+                                {"id": "prescan_part_replaced", "label": "Part Placed Back — Start Scan", "cls": "primary"},
+                                {"id": "prescan_cancel", "label": "Cancel", "cls": "ghost"},
+                            ],
+                            "meta": {"cal_request_id": cal_id},
+                        },
+                    },
+                )
+            except Exception:
+                pass
             ps_done["updated_at"] = _now_iso()
             d_done["prescan_setup"] = ps_done
             save_session(session_id, d_done)
@@ -2802,6 +2950,19 @@ async def acknowledge_prescan_calibration(
                 },
             )
             ps_ov["updated_at"] = _now_iso()
+            try:
+                from backend import chat_stream
+
+                cal_req_obj = ps_ov.get("calibration_request") if isinstance(ps_ov.get("calibration_request"), dict) else {}
+                if cal_req_obj.get("id"):
+                    chat_stream.resolve_project_gate(
+                        d_ov,
+                        f"prescan_cal:{cal_req_obj['id']}",
+                        action_id="prescan_override_skip",
+                        resolved_label="Override Skipped Calibration",
+                    )
+            except Exception:
+                pass
             d_ov["prescan_setup"] = ps_ov
             save_session(session_id, d_ov)
         base_plan = (
@@ -2844,6 +3005,19 @@ async def acknowledge_prescan_calibration(
             },
         )
         ps_rp["updated_at"] = _now_iso()
+        try:
+            from backend import chat_stream
+
+            cal_req_obj = ps_rp.get("calibration_request") if isinstance(ps_rp.get("calibration_request"), dict) else {}
+            if cal_req_obj.get("id"):
+                chat_stream.resolve_project_gate(
+                    d_rp,
+                    f"prescan_replace:{cal_req_obj['id']}",
+                    action_id="prescan_part_replaced",
+                    resolved_label="Part Placed Back — Starting Scan",
+                )
+        except Exception:
+            pass
         d_rp["prescan_setup"] = ps_rp
         save_session(session_id, d_rp)
     base_plan = (
@@ -2967,6 +3141,12 @@ async def cancel_prescan_setup(session_id: str) -> Dict[str, Any]:
             },
         )
         ps["updated_at"] = _now_iso()
+        try:
+            from backend import chat_stream
+
+            chat_stream.expire_project_gates(data, gate_kind="prescan_calibration", source="prescan")
+        except Exception:
+            pass
         data["prescan_setup"] = ps
         save_session(session_id, data)
 

@@ -1520,10 +1520,54 @@ async def _run_single_capture(
         )
 
         # 6. Increment per-session split shot budget counter under session_lock
+        preview_rel = str(record.get("jpg_saved_path") or saved_path)
+        thumb_url: Optional[str] = None
+        try:
+            from backend import chat_stream
+
+            thumb_url = chat_stream.build_session_file_thumbnail_url(session_id, preview_rel)
+        except Exception:
+            thumb_url = None
+        shot_ev_saved: Optional[Dict[str, Any]] = None
+        shot_latest_seq = 0
         async with hub.session_lock(session_id):
             latest = load_session(session_id)
             shots_used, split_counts = _increment_shot_counter(latest, purpose)
+            try:
+                from backend import chat_stream
+
+                shot_ev_saved = chat_stream.append_project_chat_event(
+                    latest,
+                    {
+                        "id": f"av_shot:{pair_id}",
+                        "source": "active_vision",
+                        "run_id": pair_id,
+                        "sender": "Active Vision",
+                        "type": "mcp_call",
+                        "stage": purpose,
+                        "status": "ok",
+                        "ok": True,
+                        "server": "OrbitScan MCP",
+                        "tool": "capture_active_vision_shot",
+                        "args_summary": f"arm {actual_pose['arm_deg']:.1f}° · pan {actual_pose['turntable_deg']:.1f}° · {optics_summary}",
+                        "args_detail": {"pose": actual_pose, "optics": optics_payload, "purpose": purpose},
+                        "result_summary": f"Captured {filename} ({shots_used}/{shot_limit})",
+                        "result_detail": {"filename": filename, "saved_path": saved_path, "shots_used": shots_used, "shot_limit": shot_limit},
+                        "thumbnail_url": thumb_url,
+                    },
+                )
+                shot_latest_seq = int(latest.get("project_chat_seq") or 0)
+            except Exception:
+                pass
             save_session(session_id, latest)
+
+        if shot_ev_saved:
+            try:
+                from backend import chat_stream
+
+                await chat_stream.broadcast_project_chat_event(session_id, shot_ev_saved, shot_latest_seq)
+            except Exception:
+                pass
 
         await _emit_active_vision_activity(
             session_id,
@@ -1951,10 +1995,15 @@ async def capture_active_vision_shot(
         )
 
     _ACTIVE_VISION_BUSY_SESSION = session_id
+    lease_mgr = getattr(hub, "hardware_lease", None)
+    lease_acquired = False
     cap_res: Optional[Dict[str, Any]] = None
     cap_error: Optional[str] = None
     started_at = round(time.time(), 3)
     try:
+        if lease_mgr is not None:
+            await lease_mgr.acquire("active_vision", session_id=session_id, label="AI Active Vision")
+            lease_acquired = True
         cap_res = await _run_single_capture(
             session_id,
             spec,
@@ -1970,6 +2019,11 @@ async def capture_active_vision_shot(
         cap_error = str(getattr(exc, "detail", exc))
         raise
     finally:
+        if lease_acquired and lease_mgr is not None:
+            try:
+                await asyncio.shield(lease_mgr.release("active_vision", session_id=session_id))
+            except Exception:
+                pass
         # Emit terminal activity BEFORE optics reset so reset WS frames remain strictly last.
         final_shots = int((cap_res or {}).get("shots_used", shots_used))
         last_fn = (cap_res or {}).get("filename")
@@ -1984,6 +2038,27 @@ async def capture_active_vision_shot(
                 else f"AI captured {'CAD close-up' if spec['purpose'] == 'cad_inspect' else 'NBV photo'} ({last_fn or 'saved'}) — resetting optics."
             )
         )
+        if term_phase in ("error", "aborted"):
+            try:
+                from backend import chat_stream
+
+                await chat_stream.record_session_chat_event(
+                    session_id,
+                    {
+                        "id": f"av_term:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                        "source": "active_vision",
+                        "sender": "Active Vision",
+                        "type": "assistant",
+                        "stage": term_phase,
+                        "status": term_phase,
+                        "ok": False,
+                        "tone": "warn" if term_phase == "aborted" else "error",
+                        "text": term_msg,
+                    },
+                    broadcast=True,
+                )
+            except Exception:
+                pass
         await _emit_active_vision_activity(
             session_id,
             {
@@ -2187,7 +2262,12 @@ async def execute_active_vision_nbv(
 
     nbv_error: Optional[str] = None
     started_at = round(time.time(), 3)
+    lease_mgr = getattr(hub, "hardware_lease", None)
+    lease_acquired = False
     try:
+        if lease_mgr is not None:
+            await lease_mgr.acquire("active_vision", session_id=session_id, label="AI Active Vision NBV")
+            lease_acquired = True
         for idx, spec in enumerate(parsed_specs, start=1):
             if getattr(hub.rig, "_stop_requested", False):
                 aborted = True
@@ -2209,6 +2289,11 @@ async def execute_active_vision_nbv(
         nbv_error = str(getattr(exc, "detail", exc))
         raise
     finally:
+        if lease_acquired and lease_mgr is not None:
+            try:
+                await asyncio.shield(lease_mgr.release("active_vision", session_id=session_id))
+            except Exception:
+                pass
         # Emit terminal activity BEFORE optics reset so reset WS frames remain strictly last.
         is_estop = aborted or bool(getattr(hub.rig, "_stop_requested", False))
         term_phase = "aborted" if is_estop else ("error" if nbv_error is not None else "completed")
@@ -2222,6 +2307,27 @@ async def execute_active_vision_nbv(
                 else f"AI NBV sweep complete ({len(captured)}/{len(parsed_specs)} captured) — resetting optics."
             )
         )
+        if term_phase in ("error", "aborted"):
+            try:
+                from backend import chat_stream
+
+                await chat_stream.record_session_chat_event(
+                    session_id,
+                    {
+                        "id": f"av_nbv_term:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                        "source": "active_vision",
+                        "sender": "Active Vision",
+                        "type": "assistant",
+                        "stage": term_phase,
+                        "status": term_phase,
+                        "ok": False,
+                        "tone": "warn" if term_phase == "aborted" else "error",
+                        "text": term_msg,
+                    },
+                    broadcast=True,
+                )
+            except Exception:
+                pass
         await _emit_active_vision_activity(
             session_id,
             {
@@ -2331,7 +2437,55 @@ async def request_active_vision_part_flip(
             "user_note": "",
         }
         data["part_flip_request"] = flip_req
+        flip_gate_ev: Optional[Dict[str, Any]] = None
+        flip_latest_seq = 0
+        try:
+            from backend import chat_stream
+
+            flip_gate_id = f"part_flip:{flip_req['id']}"
+            flip_detail = f"{clean_reason} — {clean_orient}"
+            if clean_features:
+                flip_detail += f" (Missing: {', '.join(clean_features[:4])})"
+            flip_gate_ev = chat_stream.append_project_chat_event(
+                data,
+                {
+                    "id": f"gate:{flip_gate_id}",
+                    "source": "active_vision",
+                    "run_id": flip_req["id"],
+                    "sender": "Active Vision",
+                    "type": "gate",
+                    "stage": "part_flip",
+                    "status": "pending",
+                    "text": flip_detail,
+                    "tone": "warn",
+                    "gate": {
+                        "gate_id": flip_gate_id,
+                        "gate_kind": "part_flip",
+                        "status": "pending",
+                        "blocking": True,
+                        "title": "Flip Part Over on Platter",
+                        "detail": flip_detail,
+                        "inspect_target": {"stage": 1, "layer": "raw"},
+                        "actions": [
+                            {"id": "flipped", "label": "Part Flipped — Resume", "cls": "emerald"},
+                            {"id": "dismissed", "label": "Skip Flip", "cls": "ghost"},
+                        ],
+                        "meta": {"flip_id": flip_req["id"], "next_action": next_action},
+                    },
+                },
+            )
+            flip_latest_seq = int(data.get("project_chat_seq") or 0)
+        except Exception:
+            pass
         save_session(session_id, data)
+
+    if flip_gate_ev:
+        try:
+            from backend import chat_stream
+
+            await chat_stream.broadcast_project_chat_event(session_id, flip_gate_ev, flip_latest_seq)
+        except Exception:
+            pass
 
     feat_suffix = f" Missing: {', '.join(clean_features[:4])}." if clean_features else ""
     notif_body = f"{clean_reason} — {clean_orient}.{feat_suffix}"
@@ -2425,7 +2579,33 @@ async def acknowledge_active_vision_part_flip(
         flip_req["acknowledged_at"] = now_iso
         flip_req["user_note"] = clean_note
         data["part_flip_request"] = flip_req
+        resolved_flip_ev: Optional[Dict[str, Any]] = None
+        resolved_flip_seq = 0
+        try:
+            from backend import chat_stream
+
+            if flip_req.get("id"):
+                resolved_flip_ev, already_res = chat_stream.resolve_project_gate(
+                    data,
+                    f"part_flip:{flip_req['id']}",
+                    action_id=ack_status,
+                    resolved_label="Part Flipped" if ack_status == "flipped" else "Flip Skipped",
+                    resolved_at=now_iso,
+                )
+                if already_res:
+                    resolved_flip_ev = None
+                resolved_flip_seq = int(data.get("project_chat_seq") or 0)
+        except Exception:
+            pass
         save_session(session_id, data)
+
+    if resolved_flip_ev:
+        try:
+            from backend import chat_stream
+
+            await chat_stream.broadcast_project_chat_event(session_id, resolved_flip_ev, resolved_flip_seq)
+        except Exception:
+            pass
 
     try:
         clients = getattr(hub, "clients", None)

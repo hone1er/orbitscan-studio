@@ -64,6 +64,160 @@ def set_ws_broadcaster(
 
 _MAX_CHAT_EVENTS = 300
 _HOME_PATH_RE = re.compile(r"/(?:Users|home)/[^/\s\"']+/")
+_REVIEW_TOOLS = frozenset({"review_packet", "review_record", "independent_review"})
+
+
+def _infer_cad_event_source(job: Dict[str, Any], event: Dict[str, Any]) -> str:
+    raw_src = str(event.get("source") or "").strip().lower()
+    if raw_src in ("cad", "review"):
+        return raw_src
+    stage = str(event.get("stage") or "").strip().lower()
+    sender = str(event.get("sender") or "").strip().lower()
+    tool = str(event.get("tool") or "").strip().lower()
+    if stage == "independent_review" or "reviewer" in sender or tool in _REVIEW_TOOLS:
+        return "review"
+    if str(job.get("stage") or "").strip().lower() == "independent_review" and event.get("type") != "user":
+        return "review"
+    return "cad"
+
+
+def _mirror_cad_event_to_blackboard(job: Dict[str, Any], cleaned: Dict[str, Any]) -> None:
+    """Mirror a CAD/Reviewer event into `chat_stream` (write-only; reviewer never reads builder chat)."""
+    scan_id = str(job.get("scan_id") or "").strip()
+    if not scan_id:
+        return
+    try:
+        from backend import chat_stream
+
+        mirrored = dict(cleaned)
+        mirrored["source"] = _infer_cad_event_source(job, cleaned)
+        if job.get("id") and not mirrored.get("run_id"):
+            mirrored["run_id"] = str(job["id"])
+        chat_stream.record_session_chat_event_sync(scan_id, mirrored, broadcast=True)
+    except Exception:
+        logger.debug("Blackboard mirror skipped for CAD job %s", job.get("id"), exc_info=True)
+
+
+def emit_cad_gate_events_for_job(job: Dict[str, Any]) -> None:
+    """Emit canonical gate cards (`cad_question`, `cad_exec_consent`, `cad_usage_limit`) for a CAD job."""
+    if not isinstance(job, dict):
+        return
+    scan_id = str(job.get("scan_id") or "").strip()
+    job_id = str(job.get("id") or "").strip()
+    if not scan_id or not job_id:
+        return
+    try:
+        from backend import chat_stream
+    except Exception:
+        return
+
+    st_low = str(job.get("status") or "").strip().lower()
+    if st_low == "waiting_input" and job.get("waiting_for_part_flip") is not True:
+        q_text = str(job.get("pending_question") or "CAD Agent is waiting for your reply.").strip()
+        gate_id = f"cad_question:{job_id}"
+        chat_stream.record_session_chat_event_sync(
+            scan_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "cad",
+                "run_id": job_id,
+                "sender": "CAD Agent",
+                "type": "gate",
+                "stage": str(job.get("stage") or "waiting_input"),
+                "status": "pending",
+                "text": q_text,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "cad_question",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": "CAD Agent needs your input",
+                    "detail": q_text,
+                    "inspect_target": {"stage": 3, "layer": "cad"},
+                    "actions": [
+                        {"id": "reply", "label": "Continue", "cls": "primary"},
+                        {"id": "cancel", "label": "Cancel Job", "cls": "ghost"},
+                    ],
+                    "meta": {"job_id": job_id},
+                },
+            },
+            broadcast=True,
+        )
+
+    if str(job.get("handoff_reason") or "").strip().lower() == "exec_consent_required":
+        detail_txt = str(
+            job.get("handoff_detail")
+            or "Enable 1-Click Local Agent Execution in OrbitScan Settings to launch this CAD agent automatically."
+        ).strip()
+        gate_id = f"cad_exec_consent:{job_id}"
+        chat_stream.record_session_chat_event_sync(
+            scan_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "cad",
+                "run_id": job_id,
+                "sender": "CAD Agent",
+                "type": "gate",
+                "stage": "handoff_ready",
+                "status": "pending",
+                "text": detail_txt,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "cad_exec_consent",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": "Local Agent Execution Required",
+                    "detail": detail_txt,
+                    "inspect_target": None,
+                    "actions": [
+                        {"id": "enable", "label": "Enable Local Agent Execution", "cls": "primary"},
+                        {"id": "dismiss", "label": "Dismiss", "cls": "ghost"},
+                    ],
+                    "meta": {"job_id": job_id},
+                },
+            },
+            broadcast=True,
+        )
+
+    ul = job.get("usage_limit")
+    if st_low == "paused" and (str(job.get("pause_reason") or "").lower() == "usage_limit" or isinstance(ul, dict)):
+        ul_msg = (
+            str(ul.get("message") or job.get("error") or "AI provider usage limit reached.").strip()
+            if isinstance(ul, dict)
+            else str(job.get("error") or "AI provider usage limit reached.").strip()
+        )
+        gate_id = f"cad_usage_limit:{job_id}"
+        chat_stream.record_session_chat_event_sync(
+            scan_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "cad",
+                "run_id": job_id,
+                "sender": "CAD Agent",
+                "type": "gate",
+                "stage": "usage_limit",
+                "status": "pending",
+                "text": ul_msg,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "cad_usage_limit",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": "AI Provider Usage Limit Reached",
+                    "detail": ul_msg,
+                    "inspect_target": {"stage": 3, "layer": "cad"},
+                    "actions": [
+                        {"id": "resume", "label": "Resume / Retry", "cls": "primary"},
+                        {"id": "cancel", "label": "Cancel Job", "cls": "ghost"},
+                    ],
+                    "meta": {"job_id": job_id},
+                },
+            },
+            broadcast=True,
+        )
 
 
 def append_job_chat_event(
@@ -88,17 +242,22 @@ def append_job_chat_event(
     if not isinstance(events, list):
         events = []
         job["chat_events"] = events
+    result_ev: Optional[Dict[str, Any]] = None
     for idx in range(len(events) - 1, -1, -1):
         existing = events[idx]
         if isinstance(existing, dict) and existing.get("id") == ev_id:
             merged = dict(existing)
             merged.update(cleaned)
             events[idx] = merged
-            return merged
-    events.append(cleaned)
-    if len(events) > max_events:
-        del events[: len(events) - max_events]
-    return cleaned
+            result_ev = merged
+            break
+    if result_ev is None:
+        events.append(cleaned)
+        if len(events) > max_events:
+            del events[: len(events) - max_events]
+        result_ev = cleaned
+    _mirror_cad_event_to_blackboard(job, result_ev)
+    return result_ev
 
 
 def build_cad_job_ws_payload(job: Dict[str, Any]) -> Dict[str, Any]:
@@ -384,6 +543,7 @@ def _save_job_state(job_dir: Path, job: Dict[str, Any]) -> None:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+    emit_cad_gate_events_for_job(job)
     emit_cad_job_updated(job)
 
 

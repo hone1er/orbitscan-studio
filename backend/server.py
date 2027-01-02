@@ -172,7 +172,10 @@ from backend.extensions import (
 from backend.focus_stack import focus_stack_files
 from backend.flip_advisory import assess_flip_recommendation_from_stl
 from backend import active_vision_routes
+from backend import chat_routes
+from backend import chat_stream
 from backend import prescan_setup_routes
+from backend.hardware_lease import HardwareBusyError, HardwareLeaseManager
 from backend import rig_vibration
 from backend import geometry_routes
 from backend.guides import router as guides_router
@@ -865,6 +868,7 @@ class HubState:
         # Bounded read-only cache for backfilled flip recommendations: (session_id, mtime_ns) -> dict
         self.flip_advisory_cache: Dict[tuple[str, int], Dict[str, Any]] = {}
         self.rig = RigController()
+        self.hardware_lease = HardwareLeaseManager(broadcaster=self._broadcast_hardware_lease)
         self.auto_scans: Dict[str, Dict] = {}
         self.auto_scan_tasks: Dict[str, asyncio.Task] = {}
         # (session_id, pair_id) -> list of uploaded frame dicts + asyncio.Event waiter
@@ -1039,6 +1043,20 @@ class HubState:
         """Alias for `active_autoscan_session()`."""
         return self.active_autoscan_session()
 
+    async def _broadcast_hardware_lease(
+        self,
+        session_id: Optional[str],
+        payload: Dict[str, Any],
+    ) -> None:
+        targets = set(self.clients.keys())
+        if session_id:
+            targets.add(session_id)
+        for sid in targets:
+            try:
+                await self.broadcast(sid, payload)
+            except Exception:
+                pass
+
     async def emergency_stop_rig(
         self,
         attempts: int = 3,
@@ -1046,6 +1064,7 @@ class HubState:
         timeout_s: float = 1.8,
     ) -> Dict:
         """Issue emergency rig stop with fast timeout; alert immediately on first failure while retrying."""
+        await self.hardware_lease.preempt_estop(session_id=session_id)
         last_exc: Optional[Exception] = None
         alerted = False
         for idx in range(max(1, int(attempts))):
@@ -2646,6 +2665,8 @@ async def security_and_auth_middleware(request: Request, call_next):
                 resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
                 resp.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
                 return resp
+            request.state.is_master = is_master
+            request.state.auth_device_id = auth_device_id
 
     if (
         request.method == "GET"
@@ -2679,6 +2700,18 @@ async def security_and_auth_middleware(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
     return response
+
+
+@app.exception_handler(HardwareBusyError)
+async def _hardware_busy_exception_handler(_request: Request, exc: HardwareBusyError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "detail": exc.detail,
+            "error_code": exc.error_code,
+            "current_lease": exc.current_lease,
+        },
+    )
 
 
 app.include_router(extensions_router)
@@ -2722,6 +2755,21 @@ prescan_setup_routes.configure_context(
     valid_capture_profiles=_CAPTURE_PROFILES,
 )
 app.include_router(prescan_setup_routes.router)
+chat_stream.bind_broadcaster(hub.broadcast)
+chat_stream.bind_session_io(
+    load_session=_load_session,
+    save_session=_save_session,
+    session_lock=hub.session_lock,
+)
+chat_routes.configure_context(
+    get_hub=lambda: hub,
+    load_session=_load_session,
+    save_session=_save_session,
+    approve_checkpoint=lambda sid, gate, pl=None: approve_session_checkpoint(sid, gate, pl),
+    reset_checkpoint=lambda sid, gate: reset_session_checkpoint(sid, gate),
+    device_allows_cad_exec=_device_allows_cad_exec,
+)
+app.include_router(chat_routes.router)
 
 
 @app.get("/api/health")
@@ -4514,7 +4562,22 @@ async def _update_autopilot_stage(
     async with hub.session_lock(session_id):
         d = _load_session(session_id)
         d["autopilot_state"] = state
+        ap_ev = chat_stream.append_project_chat_event(
+            d,
+            {
+                "id": f"autopilot:{stage}:{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}",
+                "source": "active_vision" if stage.startswith("nbv") else "system",
+                "sender": "Active Vision" if stage.startswith("nbv") else "Autopilot",
+                "type": "milestone",
+                "stage": stage,
+                "status": "running",
+                "text": message,
+                "tone": "info",
+            },
+        )
+        ap_seq = int(d.get("project_chat_seq") or 0)
         _save_session(session_id, d)
+    await chat_stream.broadcast_project_chat_event(session_id, ap_ev, ap_seq)
     await hub.broadcast(session_id, {"type": "autopilot_update", "autopilot_state": state})
     return state
 
@@ -7575,6 +7638,7 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
 
         hub.rig._stop_requested = False
         hub.calibration_stop_requested = False
+        await hub.hardware_lease.acquire("rig_calibration", session_id=session_id or None, label="Rig Calibration")
         hub.calibration_active_run_id = run_id
         hub.calibration_active_mat_preset = mat_preset
         hub.calibration_active_scale_factor = printer_scale_factor
@@ -7841,6 +7905,10 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
                 await hub.broadcast_rig_calibration_update(dict(hub.calibration_state))
             if hub.auto_scans.get(lock_key) is cal_state:
                 hub.auto_scans.pop(lock_key, None)
+            try:
+                await asyncio.shield(hub.hardware_lease.release("rig_calibration", session_id=session_id or None))
+            except Exception:
+                pass
 
         # Build joint-intrinsic refined observations from ephemeral correspondences first!
         joint_fn = getattr(rig_kinematics, "refine_calibration_observations_with_joint_intrinsics", None)
@@ -8202,6 +8270,7 @@ async def calibrate_rig_vibration(payload: Optional[Dict[str, Any]] = Body(defau
         )
 
     run_id = f"rvib_{uuid.uuid4().hex[:8]}"
+    await hub.hardware_lease.acquire("rig_vibration", label="Arm Vibration Tuning")
     is_sim = bool(hub.rig.is_simulated)
     hub.rig._stop_requested = False
     hub.vibration_stop_requested = False
@@ -8481,6 +8550,10 @@ async def calibrate_rig_vibration(payload: Optional[Dict[str, Any]] = Body(defau
         hub.imu_recording_target = None
         if not is_sim:
             await hub.set_phone_imu_stream(False, run_id=run_id)
+        try:
+            await asyncio.shield(hub.hardware_lease.release("rig_vibration"))
+        except Exception:
+            pass
 
 
 @app.get("/api/rig/status")
@@ -8871,21 +8944,22 @@ async def rig_jog(payload: Dict) -> Dict:
                     ),
                 )
             hub.rig._stop_requested = False
-            if payload.get("home"):
-                st = await hub.rig.home()
-            elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
-                try:
-                    probe_val = float(payload["arm_probe_deg"])
-                except (TypeError, ValueError) as exc:
-                    raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
-                st = await hub.rig.probe_arm(probe_val)
-            elif "delta_deg" in payload:
-                st = await hub.rig.step(float(payload["delta_deg"]))
-            else:
-                st = await hub.rig.move(
-                    turntable_deg=payload.get("turntable_deg"),
-                    arm_deg=payload.get("arm_deg"),
-                )
+            async with hub.hardware_lease.hold("manual_jog", label="Manual Rig Jog"):
+                if payload.get("home"):
+                    st = await hub.rig.home()
+                elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
+                    try:
+                        probe_val = float(payload["arm_probe_deg"])
+                    except (TypeError, ValueError) as exc:
+                        raise HTTPException(status_code=400, detail="arm_probe_deg must be a number between -3.0 and +3.0") from exc
+                    st = await hub.rig.probe_arm(probe_val)
+                elif "delta_deg" in payload:
+                    st = await hub.rig.step(float(payload["delta_deg"]))
+                else:
+                    st = await hub.rig.move(
+                        turntable_deg=payload.get("turntable_deg"),
+                        arm_deg=payload.get("arm_deg"),
+                    )
     except HTTPException:
         raise
     except ValueError as exc:
@@ -9107,10 +9181,13 @@ async def rig_aim_to_view(session_id: str, payload: Dict = Body(default={})) -> 
 
     hub.rig._stop_requested = False
     try:
-        st = await hub.rig.move(
-            turntable_deg=solved["unwrapped_turntable_deg"],
-            arm_deg=solved["arm_deg"],
-        )
+        async with hub.hardware_lease.hold("aim_to_view", session_id=session_id, label="Aim Rig to View"):
+            st = await hub.rig.move(
+                turntable_deg=solved["unwrapped_turntable_deg"],
+                arm_deg=solved["arm_deg"],
+            )
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RigNotHomedError as exc:
@@ -11071,6 +11148,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             )
         ),
     }
+    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
     hub.auto_scans[session_id] = state
     if effective_capture_mode == "continuous_sweep":
         task = asyncio.create_task(
@@ -12593,6 +12671,10 @@ async def _run_continuous_sweep_loop(
                     await hub._broadcast_stop_failure(stop_text, session_id)
                 except Exception:
                     pass
+        try:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        except Exception:
+            pass
 
 
 async def _run_auto_scan_loop(
@@ -13059,6 +13141,10 @@ async def _run_auto_scan_loop(
                     await hub._broadcast_stop_failure(stop_text, session_id)
                 except Exception:
                     pass
+        try:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        except Exception:
+            pass
 
 
 async def _remove_frame_silently(session_id: str, frame_id: str) -> None:
@@ -14669,6 +14755,24 @@ async def _run_reconstruction_pipeline(
         _update_elapsed()
         await hub.broadcast(session_id, {"type": "reconstruction_update", "job": job})
 
+    recon_run_id = f"recon_{int(job.get('started_at') or time.time())}"
+    await chat_stream.record_session_chat_event(
+        session_id,
+        {
+            "id": f"recon:{recon_run_id}:start",
+            "source": "recon",
+            "run_id": recon_run_id,
+            "sender": "3D Reconstruction",
+            "type": "milestone",
+            "stage": "reconstructing",
+            "status": "running",
+            "ok": None,
+            "text": f"Starting 3D reconstruction ({engine} · {detail} · {len(selected_frames)} frames)…",
+            "tone": "info",
+        },
+        broadcast=True,
+    )
+
     try:
         # Drain any in-flight capture-time pre-staging & live visual hull tasks before inspecting recon_input/
         await hub.prestage_manager.drain(session_id, timeout=5.0)
@@ -15989,6 +16093,28 @@ async def _run_reconstruction_pipeline(
             _save_session(session_id, data)
         await mesh_edit_sessions.scan_changed(session_id)
         await hub.broadcast(session_id, {"type": "reconstruction_complete", "job": job, "metrology": report})
+        dims_r = report.get("dimensions_mm") or {}
+        dim_label = (
+            f"{dims_r['x']} × {dims_r['y']} × {dims_r['z']} mm"
+            if all(dims_r.get(k) is not None for k in ("x", "y", "z"))
+            else "STL ready"
+        )
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"recon:{recon_run_id}:done",
+                "source": "recon",
+                "run_id": recon_run_id,
+                "sender": "3D Reconstruction",
+                "type": "milestone",
+                "stage": "completed",
+                "status": "ok",
+                "ok": True,
+                "text": f"3D mesh ready ({dim_label}).",
+                "tone": "ok",
+            },
+            broadcast=True,
+        )
 
         # Zero-Touch Autopilot: quiet intermediate ping when NBV / AI CAD / Pipeline will send the final ping!
         auto_pl = _normalize_auto_pipeline(data.get("auto_pipeline"))
@@ -16221,6 +16347,22 @@ async def _run_reconstruction_pipeline(
             pass
         await push_job()
         if not job.get("cancelled"):
+            await chat_stream.record_session_chat_event(
+                session_id,
+                {
+                    "id": f"recon:{recon_run_id}:fail",
+                    "source": "recon",
+                    "run_id": recon_run_id,
+                    "sender": "3D Reconstruction",
+                    "type": "milestone",
+                    "stage": "error",
+                    "status": "error",
+                    "ok": False,
+                    "text": f"3D reconstruction failed: {str(exc)[:240]}",
+                    "tone": "error",
+                },
+                broadcast=True,
+            )
             try:
                 err_snip = str(exc)[:180] or "3D reconstruction failed — check OrbitScan Studio for details."
                 await notifier.notify_event(
@@ -16273,12 +16415,47 @@ async def _pause_at_checkpoint(
             if cad_job_id:
                 ap_state["cad_job_id"] = str(cad_job_id)
             data["autopilot_state"] = ap_state
+        sig = compute_artifact_signature(data, gate)
+        spec_cp = CHECKPOINT_SPEC_BY_ID[gate]
+        cp_gate_id = f"checkpoint:{gate}:{sig}"
+        cp_gate_ev = chat_stream.append_project_chat_event(
+            data,
+            {
+                "id": f"gate:{cp_gate_id}",
+                "source": "checkpoint",
+                "run_id": sig,
+                "sender": "Workflow Checkpoint",
+                "type": "gate",
+                "stage": gate,
+                "status": "pending",
+                "text": reason,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": cp_gate_id,
+                    "gate_kind": "workflow_checkpoint",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": f"{spec_cp['step_label']} · Approval Required",
+                    "detail": reason,
+                    "inspect_target": {
+                        "stage": spec_cp["inspect_stage"],
+                        "layer": spec_cp["inspect_layer"],
+                    },
+                    "actions": [
+                        {"id": "approve", "label": f"Approve {spec_cp['short_label']}", "cls": "emerald"},
+                        {"id": "reset", "label": "Reset", "cls": "ghost"},
+                    ],
+                    "meta": {"checkpoint": gate, "artifact_sig": sig},
+                },
+            },
+        )
+        cp_seq = int(data.get("project_chat_seq") or 0)
         _save_session(session_id, data)
         summary = evaluate_checkpoint_states(data)
-        sig = compute_artifact_signature(data, gate)
         wf_state = dict(data.get("workflow_checkpoints") or {})
         out_ap_state = data.get("autopilot_state")
 
+    await chat_stream.broadcast_project_chat_event(session_id, cp_gate_ev, cp_seq)
     await hub.broadcast(
         session_id,
         {
@@ -16610,6 +16787,13 @@ async def approve_session_checkpoint(
                     continue
                 _, drained = mark_checkpoint_approved(data, g, note=note)
                 collected_actions.extend(drained)
+                g_sig = compute_artifact_signature(data, g)
+                chat_stream.resolve_project_gate(
+                    data,
+                    f"checkpoint:{g}:{g_sig}",
+                    action_id="approve",
+                    resolved_label=f"Approved {CHECKPOINT_SPEC_BY_ID[g]['short_label']}",
+                )
             pending_actions = dedupe_pending_actions(collected_actions)
             ap_st = data.get("autopilot_state")
             if (

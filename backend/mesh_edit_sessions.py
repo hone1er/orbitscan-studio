@@ -249,11 +249,146 @@ def _change(sdir: Path, change: Optional[Callable[[Dict[str, Any]], None]] = Non
     return _public_state(sdir, state)
 
 
+async def _emit_mesh_edit_blackboard(session_id: str, shown: Dict[str, Any]) -> None:
+    """Emit Mesh Edit lifecycle events and `mesh_edit_preview` gate cards to the project blackboard."""
+    try:
+        from backend import chat_stream
+    except Exception:
+        return
+    pending = shown.get("pending") if isinstance(shown, dict) else None
+    if not isinstance(pending, dict):
+        return
+    edit_id = str(pending.get("edit_id") or "").strip()
+    status = str(pending.get("status") or "").strip().lower()
+    if not edit_id or not status:
+        return
+
+    summary = str(pending.get("summary") or "").strip()
+    if status in ("planning", "working"):
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"mesh_edit:{edit_id}:work",
+                "source": "mesh_edit",
+                "run_id": edit_id,
+                "sender": "Mesh Edit",
+                "type": "tool_call",
+                "stage": status,
+                "status": "running",
+                "ok": None,
+                "tool": "mesh_edit_preview",
+                "args_summary": summary or ("Planning mesh edit…" if status == "planning" else "Applying mesh edit…"),
+                "text": summary or ("Planning mesh edit…" if status == "planning" else "Applying mesh edit…"),
+            },
+            broadcast=True,
+        )
+    elif status == "question":
+        q_txt = str(pending.get("question") or "Mesh Edit needs clarification.").strip()
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"mesh_edit:{edit_id}:question",
+                "source": "mesh_edit",
+                "run_id": edit_id,
+                "sender": "Mesh Edit",
+                "type": "assistant",
+                "stage": "question",
+                "status": "waiting_input",
+                "tone": "warn",
+                "text": q_txt,
+            },
+            broadcast=True,
+        )
+    elif status == "failed":
+        err_txt = str(pending.get("error") or "Mesh edit failed.").strip()
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"mesh_edit:{edit_id}:work",
+                "source": "mesh_edit",
+                "run_id": edit_id,
+                "sender": "Mesh Edit",
+                "type": "tool_call",
+                "stage": "error",
+                "status": "error",
+                "ok": False,
+                "tool": "mesh_edit_preview",
+                "result_summary": err_txt[:200],
+                "text": err_txt,
+                "tone": "error",
+            },
+            broadcast=True,
+        )
+    elif status == "ready":
+        preview_url = pending.get("preview_url")
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"mesh_edit:{edit_id}:work",
+                "source": "mesh_edit",
+                "run_id": edit_id,
+                "sender": "Mesh Edit",
+                "type": "tool_call",
+                "stage": "ready",
+                "status": "ok",
+                "ok": True,
+                "tool": "mesh_edit_preview",
+                "result_summary": summary or "Preview ready",
+            },
+            broadcast=True,
+        )
+        gate_id = f"mesh_edit:{edit_id}"
+        actions = [
+            {"id": "accept", "label": "Accept", "cls": "emerald"},
+            {"id": "discard", "label": "Discard", "cls": "ghost"},
+            {"id": "undo", "label": "Undo", "cls": "amber"},
+        ]
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "mesh_edit",
+                "run_id": edit_id,
+                "sender": "Mesh Edit",
+                "type": "gate",
+                "stage": "preview_ready",
+                "status": "pending",
+                "text": summary or "Mesh edit preview is ready to inspect.",
+                "tone": "info",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "mesh_edit_preview",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": "Mesh Edit Preview Ready",
+                    "detail": summary or "Inspect the modified scan mesh preview and accept or discard.",
+                    "inspect_target": {"stage": 1, "layer": "raw"},
+                    "preview_url": preview_url,
+                    "actions": actions,
+                    "meta": {"edit_id": edit_id, "preview_url": preview_url},
+                },
+            },
+            broadcast=True,
+        )
+
+
+def peek_session_state(session_id: str) -> Optional[Dict[str, Any]]:
+    """Lightweight read of current mesh-edit public state for Project Blackboard activity computation."""
+    try:
+        sdir = _session_dir(session_id)
+        if not (sdir / "session.json").is_file():
+            return None
+        return _change(sdir)
+    except Exception:
+        return None
+
+
 async def _change_and_tell(
     session_id: str, sdir: Path, change: Optional[Callable[[Dict[str, Any]], None]] = None
 ) -> Dict[str, Any]:
     shown = await asyncio.to_thread(_change, sdir, change)
     await _broadcast(session_id, {"type": "mesh_edit_updated", "mesh_edit": shown})
+    await _emit_mesh_edit_blackboard(session_id, shown)
     return shown
 
 
@@ -434,6 +569,7 @@ def _update_pending(sdir: Path, edit_id: str, **fields: Any) -> Dict[str, Any]:
 async def _show_progress(session_id: str, sdir: Path, edit_id: str, **fields: Any) -> None:
     shown = await asyncio.to_thread(_update_pending, sdir, edit_id, **fields)
     await _broadcast(session_id, {"type": "mesh_edit_updated", "mesh_edit": shown})
+    await _emit_mesh_edit_blackboard(session_id, shown)
 
 
 def _prepare_request(sdir: Path, model: Path, pending: Dict[str, Any]) -> mesh_edit_ai.EditRequest:
@@ -657,6 +793,7 @@ def _check_edit_id(state: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, 
 @router.post("/accept", dependencies=_GATE)
 async def accept_mesh_edit(session_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     sdir = _checked_dir(session_id)
+    edit_id_ref = str(payload.get("edit_id") or "").strip()
 
     def change(state: Dict[str, Any]) -> None:
         pending = _check_edit_id(state, payload)
@@ -666,12 +803,26 @@ async def accept_mesh_edit(session_id: str, payload: Dict[str, Any] = Body(...))
         state["notice"] = None
         _add_edit(sdir, state, preview, pending["operations"], pending["report"]["dimensions_after_mm"])
 
-    return await _change_and_tell(session_id, sdir, change)
+    shown = await _change_and_tell(session_id, sdir, change)
+    if edit_id_ref:
+        try:
+            from backend import chat_stream
+
+            await chat_stream.resolve_session_gate(
+                session_id,
+                f"mesh_edit:{edit_id_ref}",
+                action_id="accept",
+                resolved_label="Accepted",
+            )
+        except Exception:
+            pass
+    return shown
 
 
 @router.post("/discard", dependencies=_GATE)
 async def discard_mesh_edit(session_id: str, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     sdir = _checked_dir(session_id)
+    edit_id_ref = str(payload.get("edit_id") or "").strip()
 
     def change(state: Dict[str, Any]) -> None:
         _check_edit_id(state, payload)
@@ -679,6 +830,18 @@ async def discard_mesh_edit(session_id: str, payload: Dict[str, Any] = Body(...)
 
     shown = await _change_and_tell(session_id, sdir, change)
     _stop_work(session_id)
+    if edit_id_ref:
+        try:
+            from backend import chat_stream
+
+            await chat_stream.resolve_session_gate(
+                session_id,
+                f"mesh_edit:{edit_id_ref}",
+                action_id="discard",
+                resolved_label="Discarded",
+            )
+        except Exception:
+            pass
     return shown
 
 

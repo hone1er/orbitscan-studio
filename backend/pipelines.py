@@ -396,6 +396,114 @@ async def delete_pipeline(pipeline_id: str) -> bool:
         return True
 
 
+async def _emit_pipeline_blackboard_event(
+    run: Dict[str, Any],
+    *,
+    event_kind: str,
+    step_res: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Emit pipeline step milestones and `pipeline_gate` gate cards onto the session blackboard."""
+    session_id = str(run.get("session_id") or "").strip()
+    run_id = str(run.get("id") or "").strip()
+    if not session_id or not run_id:
+        return
+    try:
+        from backend import chat_stream
+    except Exception:
+        return
+
+    pl_name = str(run.get("pipeline_name") or run.get("pipeline_id") or "Pipeline").strip()
+    step_id = str((step_res or {}).get("step_id") or "")
+    ext_id = str((step_res or {}).get("extension_id") or "")
+    step_msg = str((step_res or {}).get("message") or (step_res or {}).get("error") or "").strip()
+
+    if event_kind == "waiting_input" and step_res is not None:
+        gate_id = f"pipeline:{run_id}:{step_id or 'step'}"
+        questions = step_res.get("open_questions") if isinstance(step_res.get("open_questions"), list) else []
+        detail_txt = step_msg or ("; ".join(str(q) for q in questions if q) if questions else f"{pl_name} paused for input.")
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"gate:{gate_id}",
+                "source": "pipeline",
+                "run_id": run_id,
+                "sender": pl_name,
+                "type": "gate",
+                "stage": step_id or "waiting_input",
+                "status": "pending",
+                "text": detail_txt,
+                "tone": "warn",
+                "gate": {
+                    "gate_id": gate_id,
+                    "gate_kind": "pipeline_gate",
+                    "status": "pending",
+                    "blocking": True,
+                    "title": f"{pl_name} · {ext_id or step_id or 'Step'} needs input",
+                    "detail": detail_txt,
+                    "inspect_target": None,
+                    "actions": [
+                        {"id": "approve", "label": "Approve & Continue", "cls": "emerald"},
+                        {"id": "reject", "label": "Reject", "cls": "ghost"},
+                    ],
+                    "meta": {
+                        "run_id": run_id,
+                        "step_id": step_id,
+                        "extension_id": ext_id,
+                        "job_id": step_res.get("job_id"),
+                    },
+                },
+            },
+            broadcast=True,
+        )
+        return
+
+    if event_kind in ("step_started", "step_completed", "step_failed") and step_res is not None:
+        st_map = {"step_started": "running", "step_completed": "ok", "step_failed": "error"}
+        ok_map = {"step_started": None, "step_completed": True, "step_failed": False}
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"pl_step:{run_id}:{step_id or ext_id}",
+                "source": "pipeline",
+                "run_id": run_id,
+                "sender": pl_name,
+                "type": "milestone",
+                "stage": step_id or ext_id or "step",
+                "status": st_map[event_kind],
+                "ok": ok_map[event_kind],
+                "tool": ext_id or None,
+                "text": f"{pl_name} · {ext_id or step_id}: {step_msg or event_kind.replace('_', ' ')}",
+                "tone": "error" if event_kind == "step_failed" else ("ok" if event_kind == "step_completed" else "info"),
+                "artifacts": step_res.get("artifacts") if isinstance(step_res.get("artifacts"), list) else [],
+            },
+            broadcast=True,
+        )
+        return
+
+    if event_kind in ("completed", "failed"):
+        ok_val = event_kind == "completed"
+        await chat_stream.record_session_chat_event(
+            session_id,
+            {
+                "id": f"pl_run:{run_id}:done",
+                "source": "pipeline",
+                "run_id": run_id,
+                "sender": pl_name,
+                "type": "milestone",
+                "stage": event_kind,
+                "status": "ok" if ok_val else "error",
+                "ok": ok_val,
+                "text": (
+                    f"Pipeline '{pl_name}' completed."
+                    if ok_val
+                    else f"Pipeline '{pl_name}' failed: {run.get('error') or 'step error'}"
+                ),
+                "tone": "ok" if ok_val else "error",
+            },
+            broadcast=True,
+        )
+
+
 async def _persist_run_snapshot(
     run: Dict[str, Any],
     *,
@@ -1067,7 +1175,9 @@ async def _execute_steps_from(
             step_res["message"] = f"Dispatching to {step['extension_id']}..."
             run["updated_at"] = _now_iso()
             await _persist_run_snapshot(run, broadcast_event="step_started")
+            await _emit_pipeline_blackboard_event(run, event_kind="step_started", step_res=step_res)
 
+            dispatch_payload["_from_pipeline"] = True
             dispatch_res = await extensions.dispatch_extension_run(step["extension_id"], dispatch_payload)
             raw_result = dispatch_res.get("result") if isinstance(dispatch_res.get("result"), dict) else {}
             job_id = dispatch_res.get("job_id")
@@ -1149,6 +1259,7 @@ async def _execute_steps_from(
                 run["paused_job_id"] = job_id
                 run["updated_at"] = _now_iso()
                 await _persist_run_snapshot(run, broadcast_event="waiting_input")
+                await _emit_pipeline_blackboard_event(run, event_kind="waiting_input", step_res=step_res)
                 await _notify_pipeline_outcome(run, paused_step=step_res)
                 return run
 
@@ -1167,6 +1278,7 @@ async def _execute_steps_from(
                 step_res["finished_at"] = _now_iso()
                 step_res["events_emitted"].append("step.failed")
                 await _persist_run_snapshot(run, broadcast_event="step_failed")
+                await _emit_pipeline_blackboard_event(run, event_kind="step_failed", step_res=step_res)
                 continue
 
             # Terminal success: fetch job detail if not already fetched via polling
@@ -1189,6 +1301,7 @@ async def _execute_steps_from(
 
             _finalize_step_detail(step_res, job_id, cur_status, detail, raw_result)
             await _persist_run_snapshot(run, broadcast_event="step_completed")
+            await _emit_pipeline_blackboard_event(run, event_kind="step_completed", step_res=step_res)
 
         except HTTPException as exc:
             step_res["status"] = "failed"
@@ -1218,7 +1331,9 @@ async def _execute_steps_from(
     run["paused_job_id"] = None
     run["finished_at"] = _now_iso()
     run["updated_at"] = _now_iso()
-    await _persist_run_snapshot(run, broadcast_event="failed" if failed_step is not None else "completed")
+    final_ev = "failed" if failed_step is not None else "completed"
+    await _persist_run_snapshot(run, broadcast_event=final_ev)
+    await _emit_pipeline_blackboard_event(run, event_kind=final_ev)
     await _notify_pipeline_outcome(run)
     return run
 
@@ -1556,6 +1671,20 @@ async def resume_pipeline_run(
     clean_dec = str(decision or "").strip().lower() or None
     if clean_reply or clean_dec:
         await extensions.reply_extension_job(step["extension_id"], job_id, clean_reply, decision=clean_dec)
+    if run.get("session_id"):
+        try:
+            from backend import chat_stream
+
+            await chat_stream.resolve_session_gate(
+                str(run["session_id"]),
+                f"pipeline:{run_id}:{step_res.get('step_id') or 'step'}",
+                action_id=clean_dec or "reply",
+                resolved_label=(
+                    "Approved" if clean_dec == "approve" else ("Rejected" if clean_dec == "reject" else "Replied")
+                ),
+            )
+        except Exception:
+            pass
 
     async def _finish_resume() -> Dict[str, Any]:
         run["status"] = "running"
