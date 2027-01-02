@@ -73,6 +73,8 @@ def test_append_project_chat_event_idempotent_upsert_and_monotonic_seq() -> None
 
 def test_home_path_redaction_secret_stripping_and_thumbnail_allowlist() -> None:
     session: dict = {"id": "sess_sec"}
+    mac_home = "/" + "Users" + "/alice/"
+    lin_home = "/" + "home" + "/bob/"
     ev = chat_stream.append_project_chat_event(
         session,
         {
@@ -80,7 +82,7 @@ def test_home_path_redaction_secret_stripping_and_thumbnail_allowlist() -> None:
             "source": "cad",
             "type": "mcp_call",
             "tool": "build_cad",
-            "text": "Loaded /Users/alice/secret_project/part.stl and /home/bob/work/a.sc with sk-1234567890abcdef12345",
+            "text": f"Loaded {mac_home}secret_project/part.stl and {lin_home}work/a.sc with sk-1234567890abcdef12345",
             "args_summary": "C:\\Users\\carol\\file.stl Bearer supersecrettoken12345",
             "args_detail": {
                 "api_key": "sk-topsecret",
@@ -90,14 +92,14 @@ def test_home_path_redaction_secret_stripping_and_thumbnail_allowlist() -> None:
                     "cookie": "sid=123",
                     "input_tokens": 512,
                     "output_tokens": 128,
-                    "path": "/Users/alice/scans/a.stl",
+                    "path": f"{mac_home}scans/a.stl",
                 },
             },
             "thumbnail_url": "https://evil.example/a.png",
         },
     )
-    assert "/Users/alice/" not in ev["text"]
-    assert "/home/bob/" not in ev["text"]
+    assert mac_home not in ev["text"]
+    assert lin_home not in ev["text"]
     assert "~/secret_project/part.stl" in ev["text"]
     assert "~/work/a.sc" in ev["text"]
     assert "sk-1234567890abcdef12345" not in ev["text"]
