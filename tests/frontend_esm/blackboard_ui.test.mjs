@@ -851,6 +851,12 @@ describe("Printer Connect all-11 gates sorting & Setup Panel poly budget jump", 
 
     // 2. Passive mesh_edit in active_targets must NOT hijack Stage 4 extensions_note
     assert.equal(chat.getActiveTarget().kind, "extensions_note");
+    // Target popover must include and select extensions_note even when activeTargets only contains mesh_edit
+    panel.findTestId("agent-chat-route").click();
+    const extOpt = panel.findTestId("agent-chat-target-option-extensions_note");
+    assert.ok(extOpt, "extensions_note must appear in Stage 4 target popover");
+    assert.equal(extOpt.getAttribute("aria-selected"), "true");
+    panel.findTestId("agent-chat-route").click();
 
     // 3. Stage 1 must also keep cad_brief instead of passive mesh_edit
     ctx = { activeStage: 1, hasScanMesh: true, meshEditOpen: false };

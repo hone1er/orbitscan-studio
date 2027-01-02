@@ -465,6 +465,39 @@ def test_explicit_composer_target_pill_routing_override_retry_and_paused_cad_exc
         assert "Chamfer inner mounting boss 0.8 mm" in server._load_session(sid)["auto_pipeline"]["notes"]
 
 
+def test_idle_stage4_extensions_note_sends_cleanly_and_selected_in_popover(live_studio_url: str) -> None:
+    """Finding #2 [P1]: Idle Stage 4 routes to extensions_note, highlights it in popover, and saves cleanly."""
+    sid = _seed_project(live_studio_url, "Idle Stage 4 Note Part", with_scan=True)
+    with _open_studio(live_studio_url, width=1440, height=900) as page:
+        page.wait_for_function("() => window.__orbitscanStudio.scanViewport.hasMesh()", timeout=15000)
+        page.click('[data-testid="stage-tab-4"]')
+        page.click('[data-testid="toggle-agent-chat-btn"]')
+        page.wait_for_selector('[data-testid="agent-chat-panel"].open', timeout=5000)
+
+        route_pill = page.locator('[data-testid="agent-chat-route"]')
+        page.wait_for_function(
+            "() => document.querySelector('[data-testid=\"agent-chat-route\"]')?.dataset.routeKind === 'extensions_note'",
+            timeout=10000,
+        )
+        route_pill.click()
+        popover = page.locator('[data-testid="agent-chat-target-popover"]')
+        popover.wait_for(state="visible", timeout=5000)
+        ext_opt = popover.locator('[data-testid="agent-chat-target-option-extensions_note"]')
+        assert ext_opt.count() == 1
+        assert ext_opt.get_attribute("aria-selected") == "true"
+        ext_opt.click()
+
+        page.fill('[data-testid="agent-chat-input"]', "Run cost estimator with PETG batch of 10")
+        page.click('[data-testid="agent-chat-send"]')
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('[data-testid="chat-delivery-tag"]')]
+              .some((el) => el.textContent.includes('Saved to project notes'))""",
+            timeout=10000,
+        )
+        assert page.locator('[data-testid="chat-retry-send-btn"]').count() == 0
+        assert "PETG batch of 10" in server._load_session(sid)["auto_pipeline"]["notes"]
+
+
 # ---------------------------------------------------------------------------
 # 3a. Cross-Stage Pinned "Action Needed (N)" Strip
 # ---------------------------------------------------------------------------

@@ -1113,16 +1113,17 @@ export function createAgentChatPanel({
       return;
     }
     const current = getEffectiveTarget();
-    const list = activeTargets.length > 0
-      ? activeTargets
-      : [{
-          kind: current.kind,
-          id: current.id || "",
-          label: current.label,
-          tone: current.tone || "",
-          placeholder: current.placeholder || "",
-          accepts_text: current.accepts_text !== false,
-        }];
+    const list = activeTargets.length > 0 ? activeTargets.slice() : [];
+    if (!list.some((t) => targetMatches(t, current))) {
+      list.unshift({
+        kind: current.kind,
+        id: current.id || "",
+        label: current.label,
+        tone: current.tone || "",
+        placeholder: current.placeholder || "",
+        accepts_text: current.accepts_text !== false,
+      });
+    }
     const frag = doc.createDocumentFragment();
     for (const t of list) {
       const btn = doc.createElement("button");

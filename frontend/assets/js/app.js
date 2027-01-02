@@ -5820,14 +5820,11 @@ import {
             });
           }
         } else if (msg.type === "hardware_lease_updated") {
-          const leaseSid = msg.session_id || sid;
-          if (currentSession?.id === leaseSid) {
-            activeHardwareLease = msg.lease && typeof msg.lease === "object" && !msg.lease.preempted
-              ? msg.lease
-              : null;
-            agentChatRef?.setActivityState?.({ hardware_lease: activeHardwareLease });
-            syncStudioShellState();
-          }
+          activeHardwareLease = msg.lease && typeof msg.lease === "object" && !msg.lease.preempted
+            ? msg.lease
+            : null;
+          agentChatRef?.setActivityState?.({ hardware_lease: activeHardwareLease });
+          syncStudioShellState();
         } else if (msg.type === "mesh_edit_updated" && msg.mesh_edit) {
           const editSid = msg.session_id || sid;
           if (currentSession?.id === editSid) {
@@ -18928,7 +18925,7 @@ import {
               if (maybeSendMeshEdit) {
                 await handleMeshEditUpdated(maybeSendMeshEdit);
               }
-              if (resolvedTarget.kind === "cad_brief" && typeof tr?.notes === "string") {
+              if ((resolvedTarget.kind === "cad_brief" || resolvedTarget.kind === "extensions_note") && typeof tr?.notes === "string") {
                 setProjectNotes(tr.notes);
               }
               return { ok: true, ...out };

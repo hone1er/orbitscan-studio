@@ -20,7 +20,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import uuid
 
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from backend.auth_matrix import MASTER_ONLY_DENIED_DETAIL, PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL
 from backend.chat_stream import (
@@ -93,6 +93,31 @@ def _require_cad_exec_if_paired(request: Optional[Request]) -> None:
         dev_id = getattr(request.state, "auth_device_id", None)
         if not callable(checker) or not checker(dev_id):
             raise HTTPException(status_code=403, detail=PAIRED_DEVICE_CAD_EXEC_DENIED_DETAIL)
+
+
+def _require_json_content_type(request: Request) -> None:
+    """Enforce strict application/json Content-Type (415) before FastAPI parses the JSON body."""
+    ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if ct != "application/json":
+        raise HTTPException(
+            status_code=415,
+            detail="Content-Type must be application/json on project chat mutating endpoints.",
+        )
+
+
+def _require_cad_or_mesh_mutation_gate(request: Request) -> None:
+    """Enforce strict JSON Content-Type (415) + loopback-or-API-token gate (403)."""
+    from backend.cad_agent.store import _require_cad_agent_mutation_gate
+
+    _require_cad_agent_mutation_gate(request)
+
+
+async def broadcast_session_activity(session_id: str) -> None:
+    """Recompute and broadcast `project_activity_state` for a session."""
+    load_session = _require_ctx("load_session")
+    session_data = load_session(session_id)
+    activity, _ = await _gather_live_activity(session_id, session_data)
+    await broadcast_project_activity_state(session_id, activity)
 
 
 def _latest_cad_job_for_session(session_id: str) -> Optional[Dict[str, Any]]:
@@ -244,7 +269,7 @@ async def get_project_chat_events(
     }
 
 
-@router.post("/api/sessions/{session_id}/chat/send")
+@router.post("/api/sessions/{session_id}/chat/send", dependencies=[Depends(_require_json_content_type)])
 async def send_project_chat_message(
     session_id: str,
     request: Request,
@@ -311,6 +336,7 @@ async def send_project_chat_message(
         event_run_id = str(ps_out.get("run_id") or target_id or "") or None
 
     elif target_kind in ("cad_reply", "cad_live_steer", "cad_queue_steer"):
+        _require_cad_or_mesh_mutation_gate(request)
         _require_cad_exec_if_paired(request)
         from backend.cad_agent import routes as cad_routes
 
@@ -372,6 +398,7 @@ async def send_project_chat_message(
                 save_session(session_id, s_cur)
 
     elif target_kind == "cad_revision":
+        _require_cad_or_mesh_mutation_gate(request)
         _require_cad_exec_if_paired(request)
         from backend.cad_agent import routes as cad_routes
 
@@ -405,6 +432,7 @@ async def send_project_chat_message(
         event_run_id = str(job["id"])
 
     elif target_kind == "mesh_edit":
+        _require_cad_or_mesh_mutation_gate(request)
         from backend import mesh_edit_sessions
 
         me_state = await mesh_edit_sessions.get_mesh_edit(session_id)
@@ -491,9 +519,10 @@ async def send_project_chat_message(
         event_run_id = ext_job_id
 
     else:
-        # target_kind == "cad_brief"
-        delivery_mode = "cad_brief"
-        delivery_tag = "Saved to CAD brief"
+        # target_kind in ("cad_brief", "extensions_note")
+        is_ext_note = target_kind == "extensions_note"
+        delivery_mode = "extensions_note" if is_ext_note else "cad_brief"
+        delivery_tag = "Saved to project notes" if is_ext_note else "Saved to CAD brief"
         event_source = "user"
         event_run_id = None
         async with hub.session_lock(session_id):
@@ -574,7 +603,7 @@ def _find_action_label(gate: Dict[str, Any], action_id: str) -> str:
     return action_id
 
 
-@router.post("/api/sessions/{session_id}/chat/gates/{gate_id}/act")
+@router.post("/api/sessions/{session_id}/chat/gates/{gate_id}/act", dependencies=[Depends(_require_json_content_type)])
 async def act_on_project_gate(
     session_id: str,
     gate_id: str,
@@ -680,6 +709,7 @@ async def act_on_project_gate(
             raise HTTPException(status_code=400, detail=f"Unsupported workflow_checkpoint action '{action_id}'.")
 
     elif gate_kind == "mesh_edit_preview":
+        _require_cad_or_mesh_mutation_gate(request)
         from backend import mesh_edit_sessions
 
         edit_id = str(meta.get("edit_id") or gate_ev.get("run_id") or "").strip()
@@ -736,6 +766,7 @@ async def act_on_project_gate(
             raise HTTPException(status_code=400, detail=f"Unsupported extension_gate action '{action_id}'.")
 
     elif gate_kind == "cad_question":
+        _require_cad_or_mesh_mutation_gate(request)
         _require_cad_exec_if_paired(request)
         from backend.cad_agent import routes as cad_routes
 
@@ -749,6 +780,7 @@ async def act_on_project_gate(
             dispatch_result = await cad_routes.api_cad_agent_job_reply(job_id, {"message": reply_txt})
 
     elif gate_kind == "cad_exec_consent":
+        _require_cad_or_mesh_mutation_gate(request)
         _require_master_if_paired(request)
         from backend.cad_agent import routes as cad_routes
 
@@ -762,6 +794,7 @@ async def act_on_project_gate(
             raise HTTPException(status_code=400, detail=f"Unsupported cad_exec_consent action '{action_id}'.")
 
     elif gate_kind == "cad_usage_limit":
+        _require_cad_or_mesh_mutation_gate(request)
         _require_cad_exec_if_paired(request)
         from backend.cad_agent import routes as cad_routes
 

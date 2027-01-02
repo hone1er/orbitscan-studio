@@ -44,7 +44,7 @@ def isolated_studio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "prescan_setup": prescan_setup_routes._default_prescan_setup(),
     }
     (sdir / "session.json").write_text(json.dumps(session_data), encoding="utf-8")
-    client = TestClient(server.app)
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
     yield client, sid, scans_dir
     asyncio.run(server.hub.hardware_lease.preempt_estop())
 
@@ -442,3 +442,189 @@ def test_prescan_apply_updates_agent_summary_clearing_stale_probe_text(isolated_
     assert "Probe 1" not in ps_out["agent_summary"]
     assert "2.15×" in ps_out["agent_summary"]
     assert ps_out["agent_summary"] == ps_out["message"]
+
+
+def test_chat_routes_enforce_mutation_gate_on_lan_and_non_json(
+    isolated_studio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #1 [P0]: Non-loopback LAN clients without ORBITSCAN_API_TOKEN get 403; non-JSON gets 415."""
+    _local_client, sid, _ = isolated_studio
+    monkeypatch.setenv("ORBITSCAN_ALLOW_CAD_CODE_EXEC", "0")
+
+    data = server._load_session(sid)
+    for gid, gkind, act_id, meta in (
+        ("g_exec", "cad_exec_consent", "enable", {"job_id": "j1"}),
+        ("g_q", "cad_question", "reply", {"job_id": "j1"}),
+        ("g_ul", "cad_usage_limit", "resume", {"job_id": "j1"}),
+        ("g_me", "mesh_edit_preview", "accept", {"edit_id": "e_1234567890ab"}),
+    ):
+        chat_stream.append_project_chat_event(
+            data,
+            {
+                "id": f"gate:{gid}",
+                "source": "cad" if gkind.startswith("cad_") else "mesh_edit",
+                "type": "gate",
+                "text": gid,
+                "gate": {
+                    "gate_id": gid,
+                    "gate_kind": gkind,
+                    "status": "pending",
+                    "blocking": True,
+                    "title": gid,
+                    "actions": [{"id": act_id, "label": "Go"}],
+                    "meta": meta,
+                },
+            },
+        )
+    server._save_session(sid, data)
+
+    with TestClient(server.app, client=("203.0.113.20", 50000)) as remote:
+        for gid, act in (
+            ("g_exec", "enable"),
+            ("g_q", "reply"),
+            ("g_ul", "resume"),
+            ("g_me", "accept"),
+        ):
+            r = remote.post(f"/api/sessions/{sid}/chat/gates/{gid}/act", json={"action_id": act})
+            assert r.status_code == 403, f"Expected 403 for remote gate {gid}, got {r.status_code}: {r.text}"
+
+        for tkind, tid in (
+            ("cad_reply", "j1"),
+            ("cad_live_steer", "j1"),
+            ("cad_queue_steer", "j1"),
+            ("cad_revision", "j1"),
+            ("mesh_edit", None),
+        ):
+            r = remote.post(
+                f"/api/sessions/{sid}/chat/send",
+                json={"target": {"kind": tkind, "id": tid}, "text": "hello"},
+            )
+            assert r.status_code == 403, f"Expected 403 for remote target {tkind}, got {r.status_code}: {r.text}"
+
+    with TestClient(server.app, client=("127.0.0.1", 50000)) as local:
+        r_415 = local.post(
+            f"/api/sessions/{sid}/chat/send",
+            content='{"target":{"kind":"mesh_edit","id":null},"text":"cut"}',
+            headers={"Content-Type": "text/plain"},
+        )
+        assert r_415.status_code == 415
+        r_415_gate = local.post(
+            f"/api/sessions/{sid}/chat/gates/g_exec/act",
+            content='{"action_id":"enable"}',
+            headers={"Content-Type": "text/plain"},
+        )
+        assert r_415_gate.status_code == 415
+
+
+def test_extensions_note_target_saves_project_notes_and_appends_event(isolated_studio) -> None:
+    """Finding #2 [P1]: Idle Stage 4 extensions_note target returns 200 and saves project notes."""
+    client, sid, _ = isolated_studio
+    r = client.post(
+        f"/api/sessions/{sid}/chat/send",
+        json={
+            "client_message_id": "msg_ext_note_1",
+            "target": {"kind": "extensions_note", "id": ""},
+            "text": "Prefer PETG for production batch",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["delivery_mode"] == "extensions_note"
+    assert body["delivery_tag"] == "Saved to project notes"
+    assert "PETG" in server._load_session(sid)["auto_pipeline"]["notes"]
+    assert any(e["id"] == "msg_ext_note_1" for e in server._load_session(sid)["project_chat_events"])
+
+
+@pytest.mark.asyncio
+async def test_mesh_edit_preview_gate_omits_undo_when_can_undo_false(
+    isolated_studio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #5 [P2]: First mesh edit preview gate card hides Undo until history exists."""
+    _client, sid, _ = isolated_studio
+    from backend import mesh_edit_sessions
+
+    captured: list[Dict[str, Any]] = []
+
+    async def _fake_record(_sid: str, event: Dict[str, Any], **_kw: Any) -> Dict[str, Any]:
+        captured.append(event)
+        return event
+
+    monkeypatch.setattr(chat_stream, "record_session_chat_event", _fake_record)
+
+    await mesh_edit_sessions._emit_mesh_edit_blackboard(
+        sid,
+        {
+            "can_undo": False,
+            "pending": {"edit_id": "e_000000000001", "status": "ready", "summary": "First cut", "preview_url": "/x.stl"},
+        },
+    )
+    gate_first = next(e for e in captured if e.get("type") == "gate")
+    assert [a["id"] for a in gate_first["gate"]["actions"]] == ["accept", "discard"]
+
+    captured.clear()
+    await mesh_edit_sessions._emit_mesh_edit_blackboard(
+        sid,
+        {
+            "can_undo": True,
+            "pending": {"edit_id": "e_000000000002", "status": "ready", "summary": "Second cut", "preview_url": "/y.stl"},
+        },
+    )
+    gate_second = next(e for e in captured if e.get("type") == "gate")
+    assert [a["id"] for a in gate_second["gate"]["actions"]] == ["accept", "discard", "undo"]
+
+
+def test_direct_checkpoint_approve_broadcasts_chat_event_and_activity(
+    isolated_studio,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #5 [P2]: Direct checkpoint approve broadcasts gate resolution & activity state."""
+    client, sid, _ = isolated_studio
+    from backend.checkpoints import compute_artifact_signature
+
+    data = server._load_session(sid)
+    data["auto_pipeline"]["checkpoints"] = {"mesh_approval": True}
+    sig = compute_artifact_signature(data, "mesh_approval")
+    chat_stream.append_project_chat_event(
+        data,
+        {
+            "id": f"gate:checkpoint:mesh_approval:{sig}",
+            "source": "checkpoint",
+            "type": "gate",
+            "stage": "mesh_approval",
+            "text": "Approve mesh",
+            "gate": {
+                "gate_id": f"checkpoint:mesh_approval:{sig}",
+                "gate_kind": "workflow_checkpoint",
+                "status": "pending",
+                "blocking": True,
+                "title": "Mesh Approval",
+                "actions": [{"id": "approve", "label": "Approve"}],
+                "meta": {"checkpoint": "mesh_approval"},
+            },
+        },
+    )
+    server._save_session(sid, data)
+
+    chat_events_bc: list[tuple[str, Dict[str, Any]]] = []
+    activity_bc: list[str] = []
+
+    async def _fake_bc_ev(s: str, ev: Dict[str, Any], _seq: int) -> None:
+        chat_events_bc.append((s, ev))
+
+    from backend import chat_routes
+
+    async def _fake_bc_act(s: str) -> None:
+        activity_bc.append(s)
+
+    monkeypatch.setattr(chat_stream, "broadcast_project_chat_event", _fake_bc_ev)
+    monkeypatch.setattr(chat_routes, "broadcast_session_activity", _fake_bc_act)
+
+    r = client.post(f"/api/sessions/{sid}/checkpoints/mesh_approval/approve", json={"note": "Ship it", "resume": False})
+    assert r.status_code == 200
+    assert len(chat_events_bc) == 1
+    assert chat_events_bc[0][0] == sid
+    assert chat_events_bc[0][1]["gate"]["status"] == "resolved"
+    assert activity_bc == [sid]

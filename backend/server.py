@@ -11070,12 +11070,13 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "turntable_deg": hub.rig.turntable_deg,
             "message": "Ring 1 · Spinning 360°",
         }
-        hub.auto_scans[session_id] = state
         await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+        hub.auto_scans[session_id] = state
         try:
             task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
             hub.auto_scan_tasks[session_id] = task
         except Exception:
+            hub.auto_scans.pop(session_id, None)
             await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
             raise
         return state
@@ -13546,6 +13547,11 @@ async def _run_cleanup_scan_loop(
             await hub._broadcast_stop_failure(stop_text, session_id)
         _push_rig_lcd("*** STOPPED! ***", "Motors Halted", ttl_s=8.0)
         await push()
+    finally:
+        try:
+            await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        except Exception:
+            pass
 
 
 @app.post("/api/sessions/{session_id}/auto-scan/cleanup")
@@ -13661,21 +13667,27 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
         "turntable_deg": hub.rig.turntable_deg,
         "message": f"Starting Clean-Up Scan ({selected_count} blurry spot{'s' if selected_count != 1 else ''})...",
     }
+    await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Clean-Up Scan")
     hub.auto_scans[session_id] = state
-    task = asyncio.create_task(
-        _run_cleanup_scan_loop(
-            session_id=session_id,
-            targets=all_targets,
-            manual_arm=manual_arm,
-            settle_ms=settle_ms,
-            max_retries=max_retries,
-            upload_timeout_s=upload_timeout_s,
-            auto_reconstruct=auto_reconstruct,
-            recon_detail=recon_detail,
-            dry_run=dry_run,
+    try:
+        task = asyncio.create_task(
+            _run_cleanup_scan_loop(
+                session_id=session_id,
+                targets=all_targets,
+                manual_arm=manual_arm,
+                settle_ms=settle_ms,
+                max_retries=max_retries,
+                upload_timeout_s=upload_timeout_s,
+                auto_reconstruct=auto_reconstruct,
+                recon_detail=recon_detail,
+                dry_run=dry_run,
+            )
         )
-    )
-    hub.auto_scan_tasks[session_id] = task
+        hub.auto_scan_tasks[session_id] = task
+    except Exception:
+        hub.auto_scans.pop(session_id, None)
+        await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
+        raise
     return state
 
 
@@ -16800,6 +16812,8 @@ async def approve_session_checkpoint(
 
     already_approved = False
     pending_actions: List[Dict[str, Any]] = []
+    resolved_chat_events: List[Dict[str, Any]] = []
+    latest_chat_seq = 0
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         all_eval = evaluate_checkpoint_states(data)
@@ -16826,12 +16840,15 @@ async def approve_session_checkpoint(
                 _, drained = mark_checkpoint_approved(data, g, note=note)
                 collected_actions.extend(drained)
                 g_sig = compute_artifact_signature(data, g)
-                chat_stream.resolve_project_gate(
+                res_ev, already_res = chat_stream.resolve_project_gate(
                     data,
                     f"checkpoint:{g}:{g_sig}",
                     action_id="approve",
                     resolved_label=f"Approved {CHECKPOINT_SPEC_BY_ID[g]['short_label']}",
                 )
+                if res_ev is not None and not already_res:
+                    resolved_chat_events.append(res_ev)
+            latest_chat_seq = int(data.get("project_chat_seq") or 0)
             pending_actions = dedupe_pending_actions(collected_actions)
             ap_st = data.get("autopilot_state")
             if (
@@ -16862,6 +16879,16 @@ async def approve_session_checkpoint(
             "checkpoint_summary": summary,
             "resumed": [],
         }
+
+    for res_ev in resolved_chat_events:
+        try:
+            await chat_stream.broadcast_project_chat_event(session_id, res_ev, latest_chat_seq)
+        except Exception:
+            pass
+    try:
+        await chat_routes.broadcast_session_activity(session_id)
+    except Exception:
+        pass
 
     await hub.broadcast(
         session_id,
@@ -16924,6 +16951,10 @@ async def reset_session_checkpoint(session_id: str, gate: str) -> Dict[str, Any]
             "autopilot_state": out_ap_state,
         },
     )
+    try:
+        await chat_routes.broadcast_session_activity(session_id)
+    except Exception:
+        pass
     return {"ok": True, "checkpoint": gate, "checkpoint_summary": summary}
 
 

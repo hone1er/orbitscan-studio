@@ -341,8 +341,9 @@ async def _emit_mesh_edit_blackboard(session_id: str, shown: Dict[str, Any]) -> 
         actions = [
             {"id": "accept", "label": "Accept", "cls": "emerald"},
             {"id": "discard", "label": "Discard", "cls": "ghost"},
-            {"id": "undo", "label": "Undo", "cls": "amber"},
         ]
+        if bool(shown.get("can_undo")):
+            actions.append({"id": "undo", "label": "Undo", "cls": "amber"})
         await chat_stream.record_session_chat_event(
             session_id,
             {

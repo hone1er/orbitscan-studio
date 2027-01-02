@@ -81,6 +81,7 @@ VALID_TARGET_KINDS = frozenset(
         "mesh_edit",
         "cad_revision",
         "cad_brief",
+        "extensions_note",
     }
 )
 
