@@ -12936,10 +12936,22 @@ async def _launch_reconstruction_job(
             max_polys = max(0, min(_MAX_POLY_BUDGET, int(raw_preset_mp or 0)))
         except (TypeError, ValueError):
             max_polys = 0
-    if explicit_max_polys and max_polys > 0 and detail != "raw" and engine_caps.custom_detail_supported:
-        detail = "custom"
+    _rk_custom_poly_ceiling = 250_000
+    is_rk_route = engine in ("auto", "realitykit")
+    boxed_raw_requested = False
     if detail == "custom" and max_polys == 0:
-        max_polys = 500_000
+        max_polys = _rk_custom_poly_ceiling if cad_fast else 500_000
+    if cad_fast:
+        if explicit_max_polys and max_polys > 0 and detail != "raw" and engine_caps.custom_detail_supported:
+            detail = "custom"
+    elif max_polys > _rk_custom_poly_ceiling and is_rk_route:
+        # RealityKit `.custom` hard-clamps scene meshes at 250k triangles.
+        # Route >250k budgets under RealityKit to 2-pass boxed `.raw` instead.
+        if explicit_max_polys or detail in ("raw", "custom"):
+            detail = "raw"
+            boxed_raw_requested = True
+    elif explicit_max_polys and 0 < max_polys <= _rk_custom_poly_ceiling and detail != "raw" and engine_caps.custom_detail_supported:
+        detail = "custom"
     raw_sens = payload.get("sensitivity")
     if raw_sens in ("normal", "high"):
         sensitivity = str(raw_sens)
@@ -12963,7 +12975,16 @@ async def _launch_reconstruction_job(
     explicit_max_dim = payload.get("max_image_dim") is not None
     raw_max_dim = payload.get("max_image_dim")
     if raw_max_dim is None:
-        if background_blur_mask and detail in ("full", "custom") and has_mat and is_rig_scan:
+        if boxed_raw_requested:
+            host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
+            if host_ram_gb <= 16.5:
+                # Preserve 16 GB RackMac pixel-budget cap (3024–3600 px) so boxed `.raw` never OOMs/swaps.
+                raw_max_dim = 3024 if (background_blur_mask or len(pass_frames) >= 96) else 3600
+            elif preset_obj is not None and preset_obj.max_image_dim > 0:
+                raw_max_dim = preset_obj.max_image_dim
+            else:
+                raw_max_dim = 4032
+        elif background_blur_mask and detail in ("full", "custom") and has_mat and is_rig_scan:
             host_ram_gb = (float(get_host_resources().get("ram_total_mb") or 0.0) / 1024.0) or 16.0
             wants_hi_dim = detail == "custom" and max_polys > 1_000_000
             if host_ram_gb <= 16.5:
@@ -13063,6 +13084,16 @@ async def _launch_reconstruction_job(
         session_data=data,
         selected_frames=selected_frames,
     )
+    if eff_engine_for_gate != "realitykit":
+        boxed_raw_requested = False
+    if boxed_raw_requested and not explicit_max_dim:
+        host_res_box = get_host_resources()
+        total_ram_mb_box = float(host_res_box.get("ram_total_mb") or 0.0)
+        host_ram_gb_box = (total_ram_mb_box / 1024.0) if total_ram_mb_box > 0.0 else 16.0
+        if host_ram_gb_box <= 16.5:
+            box_cap_dim = 3024 if (background_blur_mask or len(selected_frames) >= 96) else 3600
+            if max_image_dim == 0 or max_image_dim > box_cap_dim:
+                max_image_dim = box_cap_dim
     has_lidar_depth = any(
         str(f.get("depth_source") or (f.get("analysis") or {}).get("depth_source") or "").strip().lower() == "lidar"
         for f in selected_frames
@@ -13152,6 +13183,10 @@ async def _launch_reconstruction_job(
         "preset": preset_obj.id if preset_obj else None,
         "cad_fast": cad_fast,
         "max_polys": max_polys,
+        "boxed_raw_requested": boxed_raw_requested,
+        "boxed_raw_used": False,
+        "bbox_summary": None,
+        "boxed_raw_fallback_reason": None,
         "engine_capabilities": engine_caps.to_dict(),
         "timings": ReconTimings().to_dict(),
         "usable_frames": len(selected_frames),
@@ -14390,9 +14425,231 @@ async def _run_reconstruction_pipeline(
             t_recon_start = time.monotonic()
             rk_poses_path = raw_out / "rk_poses.json"
             rk_checkpoint_dir = raw_out / "checkpoints"
+            job.setdefault("boxed_raw_used", False)
+            job.setdefault("bbox_summary", None)
+            job.setdefault("boxed_raw_fallback_reason", None)
+
+            wants_boxed_raw = bool(
+                job.get("boxed_raw_requested")
+                or (detail == "raw" and max_polys > 250_000 and not cad_fast)
+            )
+            rk_bbox_path: Optional[Path] = None
+            rk_bbox_summary: Optional[Dict[str, Any]] = None
+            pass1_ran = False
+            if wants_boxed_raw and attempts:
+                caps_raw = eff_caps.raw if isinstance(eff_caps.raw, dict) else {}
+                supports_boxed_raw = bool(
+                    (eff_caps.abi >= 2 or eff_caps.custom_detail_supported)
+                    and eff_caps.export_poses_supported
+                    and caps_raw.get("poses_only_supported") is not False
+                    and caps_raw.get("bbox_json_supported") is not False
+                )
+                if not supports_boxed_raw:
+                    job["boxed_raw_fallback_reason"] = "engine_unsupported"
+                    job["log"].append(
+                        "2-pass boxed `.raw` skipped (engine lacks poses-only/bbox-json support); using unboxed `.raw`."
+                    )
+                    await push_job()
+                else:
+                    from backend.recon_engine.boxed_raw import (
+                        build_and_write_bbox_json,
+                        collect_rig_camera_poses_mm,
+                    )
+
+                    ref_aruco_poses: Dict[str, Any] = {}
+                    if joint_frame_aruco_poses:
+                        ref_aruco_poses = dict(joint_frame_aruco_poses)
+                    else:
+                        for f in selected_frames:
+                            pose_obj = (f.get("analysis") or {}).get("pose")
+                            if isinstance(pose_obj, dict) and pose_obj.get("pose_valid"):
+                                fname = staged_names.get(f.get("id", ""), f.get("filename", ""))
+                                if fname:
+                                    ref_aruco_poses[fname] = pose_obj
+                    ref_rig_poses: Dict[str, Any] = {}
+                    if len(ref_aruco_poses) < 4:
+                        rig_cal_p1 = session_snapshot.get("rig_calibration") or _load_global_rig_calibration()
+                        ref_rig_poses = collect_rig_camera_poses_mm(selected_frames, staged_names, rig_cal_p1)
+
+                    if len(ref_aruco_poses) < 4 and len(ref_rig_poses) < 4:
+                        job["boxed_raw_fallback_reason"] = "no_reference_poses"
+                        job["log"].append(
+                            "2-pass boxed `.raw` skipped (need >=4 ArUco or calibrated rig poses for OBB); using unboxed `.raw`."
+                        )
+                        await push_job()
+                    else:
+                        p1_masking, p1_vision_mask, p1_ordering, p1_sens, _ = attempts[0]
+                        p1_use_precomp = bool(
+                            p1_masking
+                            and not p1_vision_mask
+                            and precomputed_masks_dir is not None
+                            and not precomputed_masks_dir.is_symlink()
+                        )
+                        p1_poses_path = raw_out / "pass1_rk_poses.json"
+                        p1_pc_path = raw_out / "pass1_point_cloud.json"
+                        p1_bbox_target = raw_out / "rk_bbox.json"
+                        raw_out.mkdir(parents=True, exist_ok=True)
+                        p1_cmd = [
+                            str(SWIFT_ENGINE_BIN),
+                            "--input-dir", str(rk_input_dir if not p1_masking else stage_dir),
+                            "--output-dir", str(raw_out),
+                            "--detail", "raw",
+                            "--sensitivity", p1_sens,
+                            "--ordering", p1_ordering,
+                            "--masking", "true" if p1_masking else "false",
+                            "--vision-mask", "true" if (p1_vision_mask and p1_masking) else "false",
+                            "--poses-only",
+                            "--export-poses", str(p1_poses_path),
+                            "--point-cloud-out", str(p1_pc_path),
+                        ]
+                        if p1_use_precomp and precomputed_masks_dir is not None:
+                            p1_cmd.extend(["--precomputed-masks-dir", str(precomputed_masks_dir)])
+                        if max_image_dim > 0:
+                            p1_cmd.extend(["--max-image-dim", str(max_image_dim)])
+                        if eff_use_depth_sidecars and has_any_depth_sidecar:
+                            p1_cmd.append("--use-depth-sidecars")
+                        if eff_caps.checkpoint_supported:
+                            rk_checkpoint_dir.mkdir(parents=True, exist_ok=True)
+                            p1_cmd.extend(["--checkpoint-dir", str(rk_checkpoint_dir)])
+
+                        job["log"].append(
+                            f"Pass 1/2 (boxed `.raw`): solving fast `.poses` + `.pointCloud` to fit platter-aligned OBB{dim_note}..."
+                        )
+                        await push_job()
+                        p1_launch_cmd = _wrap_recon_subprocess_cmd(p1_cmd, cpu_mode=cpu_mode)
+                        p1_proc = await process_launcher.create_async_proc(
+                            p1_launch_cmd,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                            start_new_session=(os.name == "posix"),
+                        )
+                        hub.active_procs[session_id] = p1_proc
+                        if p1_proc.pid is not None:
+                            heavy_job_runner.register_process(
+                                f"recon_{session_id}",
+                                int(p1_proc.pid),
+                                cmd_hint=Path(p1_launch_cmd[0]).name if p1_launch_cmd else None,
+                            )
+                        p1_stall_s = max(10.0, float(os.environ.get("ORBITSCAN_RECON_STALL_TIMEOUT_S", "300")))
+                        p1_last_ev = time.monotonic()
+                        p1_errors: List[str] = []
+                        try:
+                            assert p1_proc.stdout is not None
+                            while True:
+                                if job.get("cancelled"):
+                                    raise asyncio.CancelledError()
+                                try:
+                                    p1_line = await asyncio.wait_for(p1_proc.stdout.readline(), timeout=4.0)
+                                except asyncio.TimeoutError:
+                                    _update_elapsed()
+                                    if job.get("cancelled"):
+                                        raise asyncio.CancelledError() from None
+                                    if (time.monotonic() - p1_last_ev) >= p1_stall_s:
+                                        if p1_proc.returncode is None:
+                                            try:
+                                                p1_proc.terminate()
+                                            except ProcessLookupError:
+                                                pass
+                                            try:
+                                                await asyncio.wait_for(p1_proc.wait(), timeout=2.0)
+                                            except asyncio.TimeoutError:
+                                                try:
+                                                    p1_proc.kill()
+                                                except ProcessLookupError:
+                                                    pass
+                                                await p1_proc.wait()
+                                        p1_errors.append("pass1_stalled")
+                                        break
+                                    await push_job()
+                                    continue
+                                if not p1_line:
+                                    break
+                                p1_last_ev = time.monotonic()
+                                _update_elapsed()
+                                p1_txt = p1_line.decode("utf-8", errors="replace").strip()
+                                if not p1_txt:
+                                    continue
+                                try:
+                                    p1_ev = json.loads(p1_txt)
+                                except Exception:
+                                    continue
+                                p1_type = p1_ev.get("event")
+                                if p1_type == "progress":
+                                    frac = max(0.0, min(1.0, float(p1_ev.get("fraction", 0.0))))
+                                    _set_progress(0.12 + 0.12 * frac)
+                                    await push_job()
+                                elif p1_type in ("error", "failed"):
+                                    p1_errors.append(str(p1_ev.get("message") or "pass1_error"))
+                            p1_rc = await p1_proc.wait()
+                            if job.get("cancelled"):
+                                raise asyncio.CancelledError()
+                        finally:
+                            hub.active_procs.pop(session_id, None)
+
+                        pass1_ran = True
+                        if p1_rc == 0 and not p1_errors and p1_poses_path.is_file() and p1_pc_path.is_file():
+                            written_bbox, bbox_diag = await asyncio.to_thread(
+                                build_and_write_bbox_json,
+                                p1_poses_path,
+                                p1_bbox_target,
+                                point_cloud_path=p1_pc_path,
+                                frame_aruco_poses=ref_aruco_poses or None,
+                                rig_camera_poses_mm=ref_rig_poses or None,
+                                preset_name=session_snapshot.get("mat_preset") or "standard",
+                                printer_scale_factor=float(session_snapshot.get("printer_scale_factor") or 1.0),
+                            )
+                            if written_bbox is not None:
+                                rk_bbox_path = written_bbox
+                                rk_bbox_summary = bbox_diag.get("summary")
+                                job["bbox_summary"] = rk_bbox_summary
+                                ext_mm = (rk_bbox_summary or {}).get("mat_bounds_mm", {}).get("extent_mm") or []
+                                ext_note = f" ({ext_mm[0]:.1f}×{ext_mm[1]:.1f}×{ext_mm[2]:.1f} mm)" if len(ext_mm) == 3 else ""
+                                job["log"].append(
+                                    f"Pass 1/2 fitted platter-aligned OBB{ext_note} "
+                                    f"(Sim3 RMS={(rk_bbox_summary or {}).get('sim3_rms_mm')} mm, "
+                                    f"pts={(rk_bbox_summary or {}).get('part_point_count')}); launching Pass 2/2 boxed `.raw`."
+                                )
+                                await push_job()
+                            else:
+                                job["boxed_raw_fallback_reason"] = str(bbox_diag.get("reason") or "obb_failed")
+                                job["log"].append(
+                                    f"Pass 1/2 OBB could not reach high confidence ({job['boxed_raw_fallback_reason']}) — "
+                                    "falling back cleanly to unboxed `.raw`."
+                                )
+                                await push_job()
+                        else:
+                            job["boxed_raw_fallback_reason"] = (
+                                p1_errors[0][:120] if p1_errors else f"pass1_failed_rc_{p1_rc}"
+                            )
+                            job["log"].append(
+                                f"Pass 1/2 poses/point-cloud failed ({job['boxed_raw_fallback_reason']}) — "
+                                "falling back cleanly to unboxed `.raw`."
+                            )
+                            await push_job()
+
+            effective_attempts: List[tuple[bool, bool, str, str, str, Optional[Path]]] = []
+            for idx_a, att in enumerate(attempts):
+                if idx_a == 0 and rk_bbox_path is not None:
+                    effective_attempts.append((att[0], att[1], att[2], att[3], att[4], rk_bbox_path))
+                    effective_attempts.append(
+                        (
+                            att[0],
+                            att[1],
+                            att[2],
+                            att[3],
+                            "Boxed `.raw` Pass 2 failed — retrying unboxed `.raw` cleanly...",
+                            None,
+                        )
+                    )
+                else:
+                    effective_attempts.append((att[0], att[1], att[2], att[3], att[4], None))
+
             last_rk_error: Optional[RuntimeError] = None
-            for attempt_idx, (cur_masking, cur_vision_mask, cur_ordering, cur_sens, retry_msg) in enumerate(attempts):
+            for attempt_idx, (cur_masking, cur_vision_mask, cur_ordering, cur_sens, retry_msg, cur_bbox_path) in enumerate(effective_attempts):
                 if attempt_idx > 0:
+                    if rk_bbox_path is not None and cur_bbox_path is None and job.get("boxed_raw_fallback_reason") is None:
+                        job["boxed_raw_fallback_reason"] = "pass2_bbox_failed"
+                    job["boxed_raw_used"] = False
                     job["log"].append(retry_msg)
                     await asyncio.to_thread(shutil.rmtree, raw_out, True)
                     raw_out.mkdir(parents=True, exist_ok=True)
@@ -14404,11 +14661,13 @@ async def _run_reconstruction_pipeline(
                 use_blurbg_this_attempt = bool(
                     not cur_masking and not cur_vision_mask and rk_input_dir != stage_dir and not rk_input_dir.is_symlink()
                 )
+                boxed_note = ", boxed_obb=on" if cur_bbox_path is not None else ""
                 job["log"].append(
                     f"Launching Apple Silicon RealityKit engine (detail={detail}, sensitivity={cur_sens}, "
                     f"ordering={cur_ordering}, masking={'on' if cur_masking else 'off'}"
                     f"{', blur_bg=on' if use_blurbg_this_attempt else (', platter_mask=on' if use_precomp_this_attempt else (', vision_mask=on' if (cur_vision_mask and cur_masking) else ''))}"
-                    f"{f', max_polys={max_polys:,}' if (detail == 'custom' or cad_fast) else ''}"
+                    f"{boxed_note}"
+                    f"{f', max_polys={max_polys:,}' if (detail == 'custom' or cad_fast or cur_bbox_path is not None) else ''}"
                     f"{dim_note}, cpu={cpu_mode} [{cpu_label}])..."
                 )
                 await push_job()
@@ -14423,6 +14682,8 @@ async def _run_reconstruction_pipeline(
                     "--masking", "true" if cur_masking else "false",
                     "--vision-mask", "true" if (cur_vision_mask and cur_masking) else "false",
                 ]
+                if cur_bbox_path is not None:
+                    cmd.extend(["--bbox-json", str(cur_bbox_path)])
                 if use_precomp_this_attempt and precomputed_masks_dir is not None:
                     cmd.extend(["--precomputed-masks-dir", str(precomputed_masks_dir)])
                 if max_image_dim > 0:
@@ -14433,7 +14694,7 @@ async def _run_reconstruction_pipeline(
                     cmd.append("--export-usdz")
                 # ABI v2 / custom-detail fast flags (never sent to ABI v1 binaries or legacy mocks)
                 if eff_caps.abi >= 2 or eff_caps.custom_detail_supported:
-                    if cad_fast and eff_caps.cad_fast_supported:
+                    if cad_fast and eff_caps.cad_fast_supported and cur_bbox_path is None:
                         cmd.append("--cad-fast")
                     if max_polys > 0:
                         cmd.extend(["--max-polys", str(max_polys)])
@@ -14539,7 +14800,8 @@ async def _run_reconstruction_pipeline(
                             continue
                         if etype == "progress":
                             frac = max(0.0, min(1.0, float(ev.get("fraction", 0.0))))
-                            _set_progress(0.12 + 0.73 * frac)
+                            prog_base = 0.24 if pass1_ran else 0.12
+                            _set_progress(prog_base + (0.85 - prog_base) * frac)
                             await push_job()
                         elif etype == "progress_info":
                             eta_val = ev.get("eta_seconds")
@@ -14606,10 +14868,14 @@ async def _run_reconstruction_pipeline(
                         raise RuntimeError("RealityKit engine exited without producing a reconstructed mesh.")
                     last_rk_error = None
                     used_object_masking = bool(cur_masking)
+                    job["boxed_raw_used"] = bool(cur_bbox_path is not None)
+                    if cur_bbox_path is not None:
+                        job["bbox_summary"] = rk_bbox_summary
+                        job["boxed_raw_fallback_reason"] = None
                     break
                 except RuntimeError as rk_exc:
                     last_rk_error = rk_exc
-                    if attempt_idx + 1 >= len(attempts):
+                    if attempt_idx + 1 >= len(effective_attempts):
                         raise
                 finally:
                     hub.active_procs.pop(session_id, None)

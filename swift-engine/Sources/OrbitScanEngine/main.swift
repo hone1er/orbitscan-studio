@@ -27,6 +27,9 @@ struct EngineOptions {
     var maxPolys: Int = 350_000
     var checkpointDir: URL? = nil
     var exportPosesPath: URL? = nil
+    var posesOnly: Bool = false
+    var pointCloudOutPath: URL? = nil
+    var bboxJsonPath: URL? = nil
     var precomputedMasksDir: URL? = nil
     var engine: String = "realitykit"
     var posesJsonPath: URL? = nil
@@ -92,6 +95,9 @@ func parseArgs() -> EngineOptions? {
     var maxPolys = 350_000
     var checkpointPath: String?
     var exportPosesPath: String?
+    var posesOnly = false
+    var pointCloudOutPath: String?
+    var bboxJsonPath: String?
     var precomputedMasksPath: String?
     var engineStr = "realitykit"
     var posesJsonStr: String?
@@ -153,6 +159,12 @@ func parseArgs() -> EngineOptions? {
             if i + 1 < args.count { checkpointPath = args[i + 1]; i += 1 }
         case "--export-poses":
             if i + 1 < args.count { exportPosesPath = args[i + 1]; i += 1 }
+        case "--poses-only":
+            posesOnly = parseOptionalBoolArg(args: args, index: &i)
+        case "--point-cloud-out":
+            if i + 1 < args.count { pointCloudOutPath = args[i + 1]; i += 1 }
+        case "--bbox-json":
+            if i + 1 < args.count { bboxJsonPath = args[i + 1]; i += 1 }
         case "--precomputed-masks-dir":
             if i + 1 < args.count { precomputedMasksPath = args[i + 1]; i += 1 }
         case "--engine":
@@ -177,7 +189,7 @@ func parseArgs() -> EngineOptions? {
     guard let inP = inputPath, let outP = outputPath else {
         emitJSON([
             "event": "error",
-            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--engine realitykit|hypermesh] [--poses-json <rig_poses.json>] [--voxel-size-mm 0.25] [--live-mesh-out <preview.osmb>] [--detail preview|reduced|medium|full|raw|custom] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--precomputed-masks-dir <dir>]"
+            "message": "Usage: orbitscan-engine --input-dir <dir> --output-dir <dir> [--engine realitykit|hypermesh] [--poses-json <rig_poses.json>] [--voxel-size-mm 0.25] [--live-mesh-out <preview.osmb>] [--detail preview|reduced|medium|full|raw|custom] [--sensitivity normal|high] [--ordering unordered|sequential] [--masking true|false] [--vision-mask true|false] [--mask-dilate 0.015] [--use-depth-sidecars] [--export-usdz] [--max-image-dim 4032] [--cad-fast|--no-textures] [--max-polys 350000] [--checkpoint-dir <dir>] [--export-poses <file.json>] [--poses-only] [--point-cloud-out <file.json|.ply>] [--bbox-json <file.json>] [--precomputed-masks-dir <dir>]"
         ])
         return nil
     }
@@ -208,6 +220,8 @@ func parseArgs() -> EngineOptions? {
     let precomputedMasksDir = precomputedMasksPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
     let checkpointDir = checkpointPath.map { URL(fileURLWithPath: $0, isDirectory: true) }
     let exportPosesURL = exportPosesPath.map { URL(fileURLWithPath: $0) }
+    let pointCloudOutURL = pointCloudOutPath.map { URL(fileURLWithPath: $0) }
+    let bboxJsonURL = bboxJsonPath.map { URL(fileURLWithPath: $0) }
     let posesJsonURL = posesJsonStr.map { URL(fileURLWithPath: $0) }
     let liveMeshOutURL = liveMeshOutStr.map { URL(fileURLWithPath: $0) }
 
@@ -228,6 +242,9 @@ func parseArgs() -> EngineOptions? {
         maxPolys: maxPolys,
         checkpointDir: checkpointDir,
         exportPosesPath: exportPosesURL,
+        posesOnly: posesOnly,
+        pointCloudOutPath: pointCloudOutURL,
+        bboxJsonPath: bboxJsonURL,
         precomputedMasksDir: precomputedMasksDir,
         engine: engineStr,
         posesJsonPath: posesJsonURL,
@@ -335,12 +352,43 @@ func writePosesJSON(
             ?? "sample_\(id)"
         let t = pose.translation
         let q = pose.rotation
-        records.append([
+        var record: [String: Any] = [
             "id": id,
             "filename": filename,
             "position": [Double(t.x), Double(t.y), Double(t.z)],
             "rotation_quat_xyzw": [Double(q.imag.x), Double(q.imag.y), Double(q.imag.z), Double(q.real)]
-        ])
+        ]
+        if #available(macOS 26.0, *) {
+            if let k = pose.intrinsics {
+                let c0 = k.columns.0
+                let c1 = k.columns.1
+                let c2 = k.columns.2
+                let vals = [
+                    Double(c0.x), Double(c1.x), Double(c2.x),
+                    Double(c0.y), Double(c1.y), Double(c2.y),
+                    Double(c0.z), Double(c1.z), Double(c2.z)
+                ]
+                if vals.allSatisfy({ $0.isFinite }) {
+                    record["intrinsics"] = [
+                        [vals[0], vals[1], vals[2]],
+                        [vals[3], vals[4], vals[5]],
+                        [vals[6], vals[7], vals[8]]
+                    ]
+                }
+            }
+            if let ld = pose.lensDistortionData {
+                let cx = Double(ld.center.x)
+                let cy = Double(ld.center.y)
+                let lut = ld.radialLookupTable.map { Double($0) }
+                if cx.isFinite && cy.isFinite && lut.allSatisfy({ $0.isFinite }) {
+                    record["lensDistortionData"] = [
+                        "center": [cx, cy],
+                        "radialLookupTable": lut
+                    ]
+                }
+            }
+        }
+        records.append(record)
     }
 
     let payload: [String: Any] = ["poses": records]
@@ -375,6 +423,9 @@ struct OrbitScanEngineMain {
                 "supported": supported,
                 "vision_masking_supported": visionSupported,
                 "custom_detail_supported": customDetailSupported,
+                "poses_only_supported": customDetailSupported,
+                "point_cloud_supported": customDetailSupported,
+                "bbox_json_supported": customDetailSupported,
                 "metal_supported": metalDevice != nil,
                 "hypermesh_metal_supported": metalDevice != nil,
                 "metal_device": metalDevice?.name ?? "",
@@ -400,6 +451,14 @@ struct OrbitScanEngineMain {
         if let posesURL = opts.exportPosesPath {
             cliPathChecks.append(("--export-poses", posesURL))
             cliPathChecks.append(("--export-poses parent directory", posesURL.deletingLastPathComponent()))
+        }
+        if let pcURL = opts.pointCloudOutPath {
+            cliPathChecks.append(("--point-cloud-out", pcURL))
+            cliPathChecks.append(("--point-cloud-out parent directory", pcURL.deletingLastPathComponent()))
+        }
+        if let bboxURL = opts.bboxJsonPath {
+            cliPathChecks.append(("--bbox-json", bboxURL))
+            cliPathChecks.append(("--bbox-json parent directory", bboxURL.deletingLastPathComponent()))
         }
         if let posesJsonURL = opts.posesJsonPath {
             cliPathChecks.append(("--poses-json", posesJsonURL))
@@ -453,20 +512,46 @@ struct OrbitScanEngineMain {
         }
 
         let objDir = opts.outputDir.appendingPathComponent("obj", isDirectory: true)
-        try? fm.removeItem(at: objDir)
         let usdzURL = opts.outputDir.appendingPathComponent("raw_model.usdz")
-        try? fm.removeItem(at: usdzURL)
+        if !opts.posesOnly {
+            try? fm.removeItem(at: objDir)
+            try? fm.removeItem(at: usdzURL)
+        }
 
         var config = PhotogrammetrySession.Configuration()
         config.featureSensitivity = opts.sensitivity
         config.sampleOrdering = opts.ordering
         config.isObjectMaskingEnabled = opts.objectMasking
 
+        var requestGeometry: PhotogrammetrySession.Request.Geometry? = nil
+        if !opts.posesOnly, let bboxURL = opts.bboxJsonPath {
+            if #available(macOS 14.0, *) {
+                do {
+                    let parsedBox = try loadOrientedBoundingBoxJSON(from: bboxURL)
+                    requestGeometry = makeRequestGeometry(from: parsedBox)
+                } catch {
+                    emitJSON([
+                        "event": "error",
+                        "message": "Failed to load --bbox-json '\(bboxURL.path)': \(error)"
+                    ])
+                    exit(1)
+                }
+            } else {
+                emitJSON([
+                    "event": "notice",
+                    "message": "--bbox-json requires macOS 14.0+; proceeding without oriented bounding box"
+                ])
+            }
+        }
+
         var effectiveDetail: PhotogrammetrySession.Request.Detail = opts.detail
         var cadFastActive = false
         var customDetailActive = false
 
-        if opts.cadFast || opts.customDetail {
+        // Guard: `--detail raw` with `--bbox-json` MUST never silently route through `.custom`,
+        // because Apple RealityKit hard-clamps `.custom` scene meshes at 250k triangles.
+        let forceBoxedRaw = (!opts.posesOnly && opts.detail == .raw && opts.bboxJsonPath != nil)
+        if !opts.posesOnly && (opts.cadFast || opts.customDetail) && !forceBoxedRaw {
             if #available(macOS 14.0, *) {
                 var spec = PhotogrammetrySession.Configuration.CustomDetailSpecification()
                 spec.maximumPolygonCount = UInt(opts.maxPolys)
@@ -490,6 +575,11 @@ struct OrbitScanEngineMain {
                     "message": "Custom polygon budget requires macOS 14.0+; falling back to standard detail preset"
                 ])
             }
+        } else if forceBoxedRaw && (opts.cadFast || opts.customDetail) {
+            emitJSON([
+                "event": "notice",
+                "message": "Boxed --detail raw mode active; keeping .raw instead of .custom to avoid 250k triangle clamp"
+            ])
         }
 
         if let ckptDir = opts.checkpointDir {
@@ -561,6 +651,8 @@ struct OrbitScanEngineMain {
                     "max_image_dim": opts.maxImageDim,
                     "cad_fast": cadFastActive,
                     "custom_detail": customDetailActive,
+                    "poses_only": opts.posesOnly,
+                    "bbox_applied": requestGeometry != nil,
                     "max_polys": opts.maxPolys,
                     "workers": workers,
                     "max_in_flight": recommendedMaxBuffered(workerCount: workers)
@@ -578,6 +670,8 @@ struct OrbitScanEngineMain {
                     "max_image_dim": opts.maxImageDim,
                     "cad_fast": cadFastActive,
                     "custom_detail": customDetailActive,
+                    "poses_only": opts.posesOnly,
+                    "bbox_applied": requestGeometry != nil,
                     "max_polys": opts.maxPolys
                 ])
                 session = try PhotogrammetrySession(input: opts.inputDir, configuration: config)
@@ -587,26 +681,58 @@ struct OrbitScanEngineMain {
             exit(1)
         }
 
-        // Primary OBJ request (geometry-only .custom when --cad-fast is enabled, else requested preset).
-        // When --export-usdz is also requested, emit a textured reduced/preview USDZ cleanly without
-        // interfering with the geometry-only .custom OBJ pass.
-        var requests: [PhotogrammetrySession.Request] = [
-            .modelFile(url: objDir, detail: effectiveDetail)
-        ]
-        if opts.exportUsdz {
-            let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
-            requests.append(.modelFile(url: usdzURL, detail: usdzDetail))
-        }
+        // Build PhotogrammetrySession requests:
+        // - Pass-1 `--poses-only`: request `.poses` (and optional `.pointCloud` on macOS 14+) without building a mesh.
+        // - Standard / Pass-2: primary OBJ request (with optional OrientedBoundingBox geometry) + optional USDZ/poses/pointCloud.
+        var requests: [PhotogrammetrySession.Request] = []
         var posesRequested = false
-        if opts.exportPosesPath != nil {
+        var pointCloudRequested = false
+        let effectivePosesOutURL: URL? = opts.posesOnly
+            ? (opts.exportPosesPath ?? opts.outputDir.appendingPathComponent("rk_poses.json"))
+            : opts.exportPosesPath
+
+        if opts.posesOnly {
             if #available(macOS 14.0, *) {
                 requests.append(.poses)
                 posesRequested = true
+                if opts.pointCloudOutPath != nil {
+                    requests.append(.pointCloud)
+                    pointCloudRequested = true
+                }
             } else {
                 emitJSON([
-                    "event": "notice",
-                    "message": "--export-poses requires macOS 14.0+; skipping pose export"
+                    "event": "error",
+                    "message": "--poses-only requires macOS 14.0+"
                 ])
+                exit(1)
+            }
+        } else {
+            requests.append(.modelFile(url: objDir, detail: effectiveDetail, geometry: requestGeometry))
+            if opts.exportUsdz {
+                let usdzDetail: PhotogrammetrySession.Request.Detail = (opts.detail == .preview) ? .preview : .reduced
+                requests.append(.modelFile(url: usdzURL, detail: usdzDetail, geometry: requestGeometry))
+            }
+            if effectivePosesOutURL != nil {
+                if #available(macOS 14.0, *) {
+                    requests.append(.poses)
+                    posesRequested = true
+                } else {
+                    emitJSON([
+                        "event": "notice",
+                        "message": "--export-poses requires macOS 14.0+; skipping pose export"
+                    ])
+                }
+            }
+            if opts.pointCloudOutPath != nil {
+                if #available(macOS 14.0, *) {
+                    requests.append(.pointCloud)
+                    pointCloudRequested = true
+                } else {
+                    emitJSON([
+                        "event": "notice",
+                        "message": "--point-cloud-out requires macOS 14.0+; skipping point cloud export"
+                    ])
+                }
             }
         }
 
@@ -615,12 +741,15 @@ struct OrbitScanEngineMain {
 
         var modelCompletedCount = 0
         var totalCompletedCount = 0
+        var posesCompleted = false
+        var pointCloudCompleted = false
         var invalidSamples = 0
         var skippedSamples = 0
         var maxFraction: Double = 0.0
         var requestErrors: [String] = []
         var streamFailed = false
         var exportedPosesCount: Int? = nil
+        var exportedPointCount: Int? = nil
 
         func buildStageTimingsMs(endNs: UInt64) -> [String: Double] {
             let snap = metrics.snapshot()
@@ -648,10 +777,14 @@ struct OrbitScanEngineMain {
                         let timings = buildStageTimingsMs(endNs: endNs)
                         let rssMB = peakRssMB()
                         let thermalStr = thermalStateName()
-                        if modelCompletedCount > 0 && requestErrors.isEmpty {
+                        let passSucceeded = opts.posesOnly
+                            ? (posesCompleted && (!pointCloudRequested || pointCloudCompleted) && requestErrors.isEmpty)
+                            : (modelCompletedCount > 0 && requestErrors.isEmpty)
+                        if passSucceeded {
                             var donePayload: [String: Any] = [
                                 "event": "completed",
-                                "obj_dir": objDir.path,
+                                "poses_only": opts.posesOnly,
+                                "bbox_applied": requestGeometry != nil,
                                 "invalid_samples": invalidSamples,
                                 "skipped_samples": skippedSamples,
                                 "cad_fast": cadFastActive,
@@ -659,12 +792,19 @@ struct OrbitScanEngineMain {
                                 "peak_rss_mb": rssMB,
                                 "thermal_state": thermalStr
                             ]
-                            if opts.exportUsdz {
+                            if !opts.posesOnly {
+                                donePayload["obj_dir"] = objDir.path
+                            }
+                            if !opts.posesOnly && opts.exportUsdz {
                                 donePayload["usdz_path"] = usdzURL.path
                             }
-                            if let posesURL = opts.exportPosesPath, let count = exportedPosesCount {
+                            if let posesURL = effectivePosesOutURL, let count = exportedPosesCount {
                                 donePayload["poses_path"] = posesURL.path
                                 donePayload["poses_count"] = count
+                            }
+                            if let pcURL = opts.pointCloudOutPath, let count = exportedPointCount {
+                                donePayload["point_cloud_path"] = pcURL.path
+                                donePayload["point_count"] = count
                             }
                             emitJSON(donePayload)
                         } else {
@@ -697,7 +837,7 @@ struct OrbitScanEngineMain {
                                 "completed_requests": modelCompletedCount
                             ])
                         case .poses(let poses):
-                            if #available(macOS 14.0, *), let posesURL = opts.exportPosesPath {
+                            if #available(macOS 14.0, *), let posesURL = effectivePosesOutURL {
                                 do {
                                     let count = try writePosesJSON(
                                         poses: poses,
@@ -705,6 +845,7 @@ struct OrbitScanEngineMain {
                                         to: posesURL
                                     )
                                     exportedPosesCount = count
+                                    posesCompleted = true
                                     emitJSON([
                                         "event": "poses_exported",
                                         "path": posesURL.path,
@@ -716,13 +857,39 @@ struct OrbitScanEngineMain {
                                     emitJSON(["event": "error", "message": msg])
                                 }
                             }
+                        case .pointCloud(let cloud):
+                            if #available(macOS 14.0, *), let pcURL = opts.pointCloudOutPath {
+                                do {
+                                    let count = try writePointCloud(cloud, to: pcURL)
+                                    exportedPointCount = count
+                                    pointCloudCompleted = true
+                                    emitJSON([
+                                        "event": "point_cloud_exported",
+                                        "path": pcURL.path,
+                                        "point_count": count
+                                    ])
+                                } catch {
+                                    let msg = "Failed to write point cloud: \(error)"
+                                    requestErrors.append(msg)
+                                    emitJSON(["event": "error", "message": msg])
+                                }
+                            }
                         default:
                             break
                         }
                     case .requestProgress(_, let fraction):
                         let clamped = min(1.0, max(0.0, fraction))
-                        let denom = Double(max(1, requests.count - (posesRequested ? 1 : 0)))
-                        let overall = min(1.0, (Double(modelCompletedCount) + clamped) / denom)
+                        let completedForProgress: Int
+                        let denom: Double
+                        if opts.posesOnly {
+                            completedForProgress = totalCompletedCount
+                            denom = Double(max(1, requests.count))
+                        } else {
+                            let auxCount = (posesRequested ? 1 : 0) + (pointCloudRequested ? 1 : 0)
+                            completedForProgress = modelCompletedCount
+                            denom = Double(max(1, requests.count - auxCount))
+                        }
+                        let overall = min(1.0, (Double(completedForProgress) + clamped) / denom)
                         maxFraction = max(maxFraction, overall)
                         emitJSON([
                             "event": "progress",
@@ -771,7 +938,12 @@ struct OrbitScanEngineMain {
         }
 
         await outputTask.value
-        if streamFailed || !requestErrors.isEmpty || modelCompletedCount == 0 {
+        let exitSucceeded = !streamFailed && requestErrors.isEmpty && (
+            opts.posesOnly
+                ? (posesCompleted && (!pointCloudRequested || pointCloudCompleted))
+                : (modelCompletedCount > 0)
+        )
+        if !exitSucceeded {
             exit(1)
         }
     }

@@ -865,20 +865,31 @@ def test_poly_budget_normalization_routing_and_limits(
         ]
         sess_path.write_text(json.dumps(sess), encoding="utf-8")
 
-        # 1. Explicit 2M -> detail='custom', max_polys=2_000_000, cad_fast=False
+        # 1. Explicit 2M (> 250k RealityKit .custom clamp) -> 2-pass boxed detail='raw', max_polys=2_000_000, cad_fast=False
         r1 = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 2_000_000})
         assert r1.status_code == 200
         b1 = r1.json()
-        assert b1["detail"] == "custom"
+        assert b1["detail"] == "raw"
+        assert b1["boxed_raw_requested"] is True
         assert b1["max_polys"] == 2_000_000
         assert b1["cad_fast"] is False
+        assert 3024 <= b1["max_image_dim"] <= 3600
 
         server.hub.active_jobs.pop(sid, None)
-        # 2. Explicit 15M -> clamped to 10M
+        # 2. Explicit 15M -> clamped to 10M, routes to 2-pass boxed detail='raw'
         r2 = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 15_000_000})
         assert r2.status_code == 200
-        assert r2.json()["detail"] == "custom"
+        assert r2.json()["detail"] == "raw"
+        assert r2.json()["boxed_raw_requested"] is True
         assert r2.json()["max_polys"] == 10_000_000
+
+        server.hub.active_jobs.pop(sid, None)
+        # 2b. Explicit 150k (<= 250k) -> stays on detail='custom'
+        r2b = client.post(f"/api/sessions/{sid}/reconstruct", json={"engine": "realitykit", "detail": "full", "max_polys": 150_000})
+        assert r2b.status_code == 200
+        assert r2b.json()["detail"] == "custom"
+        assert r2b.json()["boxed_raw_requested"] is False
+        assert r2b.json()["max_polys"] == 150_000
 
         server.hub.active_jobs.pop(sid, None)
         # 3. Omitted / 0 -> stays detail='full'
