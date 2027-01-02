@@ -546,6 +546,32 @@ def test_multi_gate_unapproved_gates_and_atomic_also_approve_for_manual_print(
         assert body["unapproved_gates"] == ["cad_approval", "print_approval"]
         assert not dispatched_printer
 
+        # 1b. Reload / GET checkpoints must preserve required_gates so UI keeps combined CTA after reload
+        r_chk = client.get(f"/api/sessions/{sid}/checkpoints")
+        assert r_chk.status_code == 200
+        chk_map = r_chk.json()["checkpoint_summary"]
+        assert chk_map["cad_approval"]["status"] == "waiting_approval"
+        assert chk_map["cad_approval"]["required_gates"] == ["cad_approval", "print_approval"]
+        assert chk_map["print_approval"]["required_gates"] == []
+
+        # Disabling print_approval shrinks cad_approval.required_gates dynamically to ["cad_approval"]
+        r_dis = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"checkpoints": {"cad_approval": True, "print_approval": False}}},
+        )
+        assert r_dis.status_code == 200
+        chk_shrunk = client.get(f"/api/sessions/{sid}/checkpoints").json()["checkpoint_summary"]
+        assert chk_shrunk["cad_approval"]["required_gates"] == ["cad_approval"]
+
+        # Re-enabling print_approval restores ["cad_approval", "print_approval"] while still waiting
+        r_reen = client.post(
+            f"/api/sessions/{sid}/settings",
+            json={"auto_pipeline": {"checkpoints": {"cad_approval": True, "print_approval": True}}},
+        )
+        assert r_reen.status_code == 200
+        chk_restored = client.get(f"/api/sessions/{sid}/checkpoints").json()["checkpoint_summary"]
+        assert chk_restored["cad_approval"]["required_gates"] == ["cad_approval", "print_approval"]
+
         # 2. Strict HTTP 400 validation for invalid also_approve entries
         for bad_also in ("print_approval", 123, {"print_approval": True}, ["bogus_gate"], [123], [""]):
             r_bad = client.post(
@@ -567,6 +593,8 @@ def test_multi_gate_unapproved_gates_and_atomic_also_approve_for_manual_print(
         assert app_body["approved_gates"] == ["cad_approval", "print_approval"]
         assert app_body["checkpoint_summary"]["cad_approval"]["green"] is True
         assert app_body["checkpoint_summary"]["print_approval"]["green"] is True
+        assert app_body["checkpoint_summary"]["cad_approval"]["required_gates"] == []
+        assert app_body["checkpoint_summary"]["print_approval"]["required_gates"] == []
         assert len(app_body["resumed"]) == 1
         assert app_body["resumed"][0]["kind"] == "printer_dispatch"
         assert app_body["resumed"][0]["ok"] is True

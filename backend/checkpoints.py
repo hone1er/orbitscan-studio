@@ -291,9 +291,23 @@ def evaluate_checkpoint_states(session_data: Dict[str, Any]) -> Dict[str, Dict[s
             "requested_at": stored.get("requested_at") if enabled else None,
             "approved_at": stored.get("approved_at") if (enabled and is_approved_current) else None,
             "reason": str(stored.get("reason") or "") if (enabled and status == "waiting_approval") else "",
+            "required_gates": [],
             "pending_action_count": len(pending_public) if enabled else 0,
             "pending_actions": pending_public if enabled else [],
         }
+    for cid in CHECKPOINT_IDS:
+        entry_out = out[cid]
+        if not (entry_out["enabled"] and entry_out["status"] == "waiting_approval"):
+            continue
+        stored = stored_map.get(cid) if isinstance(stored_map.get(cid), dict) else {}
+        raw_req = stored.get("required_gates") if isinstance(stored.get("required_gates"), list) else []
+        req_filtered: List[str] = [cid]
+        for gid in raw_req:
+            if not isinstance(gid, str) or gid not in CHECKPOINT_SPEC_BY_ID or gid in req_filtered:
+                continue
+            if out[gid]["enabled"] and not out[gid]["green"]:
+                req_filtered.append(gid)
+        entry_out["required_gates"] = req_filtered
     return out
 
 
@@ -345,6 +359,7 @@ def record_waiting_approval(
     *,
     reason: str,
     pending_action: Optional[Dict[str, Any]] = None,
+    required_gates: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Mark ``gate`` as waiting for human approval and queue ``pending_action`` without duplicates."""
     if gate not in CHECKPOINT_SPEC_BY_ID:
@@ -360,6 +375,16 @@ def record_waiting_approval(
     existing_actions: List[Dict[str, Any]] = []
     if entry.get("artifact_sig") == current_sig and isinstance(entry.get("pending_actions"), list):
         existing_actions = [a for a in entry["pending_actions"] if isinstance(a, dict)]
+
+    req_gates: List[str] = [gate]
+    if entry.get("artifact_sig") == current_sig and isinstance(entry.get("required_gates"), list):
+        for gid in entry["required_gates"]:
+            if isinstance(gid, str) and gid in CHECKPOINT_SPEC_BY_ID and gid not in req_gates:
+                req_gates.append(gid)
+    if required_gates:
+        for gid in required_gates:
+            if isinstance(gid, str) and gid in CHECKPOINT_SPEC_BY_ID and gid not in req_gates:
+                req_gates.append(gid)
 
     if isinstance(pending_action, dict):
         new_key = _action_dedupe_key(pending_action)
@@ -382,6 +407,7 @@ def record_waiting_approval(
         "approved_sig": None,
         "approved_note": "",
         "reason": str(reason or spec["default_block_reason"]).strip()[:600],
+        "required_gates": req_gates,
         "pending_actions": existing_actions,
     }
     store[gate] = updated
@@ -417,6 +443,7 @@ def mark_checkpoint_approved(
         "approved_sig": current_sig,
         "approved_note": clean_note,
         "reason": "",
+        "required_gates": [],
         "pending_actions": [],
     }
     store[gate] = updated
@@ -440,6 +467,7 @@ def reset_checkpoint(session_data: Dict[str, Any], gate: str) -> Dict[str, Any]:
         "approved_sig": None,
         "approved_note": "",
         "reason": "",
+        "required_gates": [],
         "pending_actions": [],
     }
     store[gate] = updated

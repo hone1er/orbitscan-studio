@@ -235,6 +235,11 @@ export function resolveCheckpointSummary(session) {
           stale: Boolean(entry.stale),
           has_output: Boolean(entry.has_output),
           reason: String(entry.reason || ""),
+          required_gates: Array.isArray(entry.required_gates)
+            ? entry.required_gates.filter((id) => typeof id === "string" && id.trim())
+            : (Array.isArray(entry.unapproved_gates)
+              ? entry.unapproved_gates.filter((id) => typeof id === "string" && id.trim())
+              : []),
           pending_action_count: Number(entry.pending_action_count || 0),
           pending_actions: Array.isArray(entry.pending_actions) ? entry.pending_actions : [],
         };
@@ -247,6 +252,7 @@ export function resolveCheckpointSummary(session) {
           stale: false,
           has_output: false,
           reason: "",
+          required_gates: [],
           pending_action_count: 0,
           pending_actions: [],
         };
@@ -275,6 +281,9 @@ export function resolveCheckpointSummary(session) {
       stale: Boolean(stored.stale),
       has_output: false,
       reason: enabled && status === "waiting_approval" ? String(stored.reason || "") : "",
+      required_gates: enabled && status === "waiting_approval" && Array.isArray(stored.required_gates)
+        ? stored.required_gates.filter((id) => typeof id === "string" && id.trim())
+        : [],
       pending_action_count: Array.isArray(stored.pending_actions) ? stored.pending_actions.length : 0,
       pending_actions: Array.isArray(stored.pending_actions) ? stored.pending_actions : [],
     };
@@ -759,6 +768,16 @@ export function renderCheckpointApprovalBanner(
   const blockedIdSet = new Set(
     (Array.isArray(blockedGates) ? blockedGates : []).map((id) => String(id || "").trim()).filter(Boolean)
   );
+  for (const wg of waitingGates) {
+    const persisted = [
+      ...(Array.isArray(wg.required_gates) ? wg.required_gates : []),
+      ...(Array.isArray(wg.unapproved_gates) ? wg.unapproved_gates : []),
+    ];
+    for (const gid of persisted) {
+      const clean = String(gid || "").trim();
+      if (clean) blockedIdSet.add(clean);
+    }
+  }
   const blockedUnapproved = enabledGates.filter((g) => blockedIdSet.has(g.id) && (!g.green || g.stale));
 
   const targetGates = [];

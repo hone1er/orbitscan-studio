@@ -508,4 +508,51 @@ describe("checkpoints UI components", () => {
     await modalEl.byId("pfBtnSaveOnly").click();
     assert.equal(savedProject.skipAutoPipelines, true);
   });
+
+  it("keeps combined Approve CAD & Print CTA after reload using persisted required_gates", () => {
+    const doc = createFakeDom();
+    const banner = doc.createElement("div");
+    let approveCall = null;
+    renderCheckpointApprovalBanner(doc, banner, {
+      blockedGates: [],
+      session: {
+        id: "scan_reload",
+        checkpoint_summary: {
+          scan_approval: { id: "scan_approval", short_label: "Scan", step_label: "Scan → Mesh", enabled: false, status: "disabled", green: true, stale: false, required_gates: [] },
+          mesh_approval: { id: "mesh_approval", short_label: "3D Mesh", step_label: "Mesh → CAD", enabled: false, status: "disabled", green: true, stale: false, required_gates: [] },
+          cad_approval: {
+            id: "cad_approval",
+            short_label: "CAD",
+            step_label: "CAD → Extensions",
+            enabled: true,
+            status: "waiting_approval",
+            green: false,
+            stale: false,
+            reason: "Human approval for CAD & Print is required before sending or starting a print.",
+            required_gates: ["cad_approval", "print_approval"],
+            pending_actions: [{ kind: "printer_dispatch", label: "Send to 3D Printer" }],
+          },
+          print_approval: {
+            id: "print_approval",
+            short_label: "Print",
+            step_label: "Extensions → Print",
+            enabled: true,
+            status: "pending",
+            green: false,
+            stale: false,
+            required_gates: [],
+            pending_actions: [],
+          },
+        },
+      },
+      onApprove: (gateId, _btn, opts) => { approveCall = { gateId, opts }; },
+    });
+
+    const approveBtn = banner.findAll((n) => n.getAttribute("data-testid") === "checkpoint-approve-btn")[0];
+    assert.ok(approveBtn);
+    assert.equal(approveBtn.textContent, "✓ Approve CAD & Print");
+    assert.equal(approveBtn.dataset.alsoApprove, "print_approval");
+    approveBtn.click();
+    assert.deepEqual(approveCall, { gateId: "cad_approval", opts: { alsoApprove: ["print_approval"] } });
+  });
 });

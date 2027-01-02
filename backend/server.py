@@ -3655,6 +3655,7 @@ async def dispatch_session_model_to_printer(session_id: str, payload: Dict = Bod
             first_gate,
             reason=reason,
             pending_action=pending_dispatch_action,
+            required_gates=unapproved,
             notify=False,
         )
         raise CheckpointRequiredError(
@@ -15956,6 +15957,7 @@ async def _pause_at_checkpoint(
     *,
     reason: str,
     pending_action: Optional[Dict[str, Any]] = None,
+    required_gates: Optional[Sequence[str]] = None,
     set_autopilot_waiting: bool = False,
     cad_job_id: Optional[str] = None,
     notify: bool = True,
@@ -15967,7 +15969,13 @@ async def _pause_at_checkpoint(
     async with hub.session_lock(session_id):
         data = _load_session(session_id)
         part_name = str(data.get("name") or session_id)
-        record_waiting_approval(data, gate, reason=reason, pending_action=pending_action)
+        record_waiting_approval(
+            data,
+            gate,
+            reason=reason,
+            pending_action=pending_action,
+            required_gates=required_gates,
+        )
         if set_autopilot_waiting:
             ap_state: Dict[str, Any] = {
                 "stage": "awaiting_checkpoint",
@@ -16208,6 +16216,7 @@ async def _resume_checkpoint_actions(
                             first_gate,
                             reason=reason,
                             pending_action=dict(action),
+                            required_gates=unapproved,
                             notify=False,
                         )
                         raise CheckpointRequiredError(
