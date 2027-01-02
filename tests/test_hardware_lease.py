@@ -232,3 +232,165 @@ def test_cleanup_scan_acquires_blocks_and_releases_hardware_lease(
             assert server.hub.hardware_lease.current_lease_dict() is None
 
         asyncio.run(_exercise_acquire_and_error_finally())
+
+
+def test_resume_and_next_ring_preserve_state_and_estop_on_lease_contention(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding #1/#2/#3: /auto-scan/resume, /next-ring, /start, /cleanup preserve state & E-Stop latch on 409."""
+    import json
+    from fastapi.testclient import TestClient
+    from backend import server
+
+    scans_dir = tmp_path / "scans"
+    sid = "sess_lease_order"
+    sdir = scans_dir / sid
+    sdir.mkdir(parents=True, exist_ok=True)
+    session_data = {
+        "id": sid,
+        "name": "Lease Order Part",
+        "created_at": "2027-01-01T00:00:00",
+        "frames": [],
+        "cleanup_targets": [{"arm_deg": 35.0, "turntable_deg": 90.0, "frame_id": "f1"}],
+        "auto_pipeline": {},
+    }
+    (sdir / "session.json").write_text(json.dumps(session_data), encoding="utf-8")
+    monkeypatch.setattr(server, "SCANS_DIR", scans_dir)
+    monkeypatch.setattr(server.hub.rig, "connected", True)
+    monkeypatch.setattr(server.hub.rig, "arm_homed", True)
+    monkeypatch.setattr(server.hub.rig, "elev_mode", "stepper")
+
+    async def _noop_broadcast(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def _fake_stop(**_kw: Any) -> Dict[str, Any]:
+        return {"connected": True, "stopped": True}
+
+    monkeypatch.setattr(server.hub, "broadcast", _noop_broadcast)
+    monkeypatch.setattr(server.hub.rig, "stop", _fake_stop)
+
+    async def _run_all() -> None:
+        fresh_mgr = HardwareLeaseManager(broadcaster=server.hub._broadcast_hardware_lease)
+        monkeypatch.setattr(server.hub, "hardware_lease", fresh_mgr)
+        monkeypatch.setattr(server.hub, "auto_scans", {})
+        monkeypatch.setattr(server.hub, "auto_scan_tasks", {})
+
+        # 1. /auto-scan/resume under contention preserves stopped state, resume_context & _stop_requested
+        saved_ctx = {
+            "elevation_angles": [20.0, 40.0],
+            "shots_per_ring": 12,
+            "next_ring_idx": 0,
+            "next_shot_idx": 3,
+            "manual_arm": False,
+            "capture_mode": "stop_and_go",
+            "dry_run": True,
+        }
+        server.hub.auto_scans[sid] = {
+            "status": "stopped",
+            "can_resume": True,
+            "resume_context": dict(saved_ctx),
+            "completed_shots": 3,
+            "captured_photos": 3,
+        }
+        server.hub.rig._stop_requested = True
+        await fresh_mgr.acquire("prescan", session_id=sid, label="AI Pre-Scan")
+
+        with pytest.raises(HardwareBusyError):
+            await server.resume_auto_scan(sid, {})
+        st_after = server.hub.auto_scans[sid]
+        assert st_after["status"] == "stopped"
+        assert st_after["can_resume"] is True
+        assert st_after["resume_context"] == saved_ctx
+        assert server.hub.rig._stop_requested is True
+        assert server.hub.active_autoscan_session() is None
+
+        # Release lease and retry resume -> succeeds cleanly & clears E-Stop latch
+        await fresh_mgr.release("prescan", session_id=sid, force=True)
+
+        async def _fake_auto_loop(**_kw: Any) -> None:
+            await fresh_mgr.release("auto_scan", session_id=sid, force=True)
+
+        monkeypatch.setattr(server, "_run_auto_scan_loop", _fake_auto_loop)
+        resumed = await server.resume_auto_scan(sid, {})
+        assert resumed["status"] == "running"
+        assert server.hub.rig._stop_requested is False
+        await server.hub.auto_scan_tasks[sid]
+        assert fresh_mgr.current_lease_dict() is None
+
+        # 2. _start_manual_arm_ring (next-ring) under contention preserves waiting_for_arm & ring_index
+        server.hub.auto_scan_tasks.pop(sid, None)
+        server.hub.auto_scans[sid] = {
+            "status": "waiting_for_arm",
+            "manual_arm": True,
+            "ring_index": 1,
+            "shots_per_ring": 12,
+            "completed_shots": 12,
+            "captured_photos": 12,
+        }
+        server.hub.rig._stop_requested = True
+        await fresh_mgr.acquire("prescan", session_id=sid, label="AI Pre-Scan")
+
+        with pytest.raises(HardwareBusyError):
+            await server._start_manual_arm_ring(sid)
+        st_ma = server.hub.auto_scans[sid]
+        assert st_ma["status"] == "waiting_for_arm"
+        assert st_ma["ring_index"] == 1
+        assert server.hub.rig._stop_requested is True
+        assert server.hub.auto_scan_tasks.get(sid) is None
+
+        # Release lease and retry next-ring -> succeeds cleanly & advances to ring 2
+        await fresh_mgr.release("prescan", session_id=sid, force=True)
+
+        async def _fake_ma_loop(_sid: str, **_kw: Any) -> None:
+            await fresh_mgr.release("auto_scan", session_id=_sid, force=True)
+
+        monkeypatch.setattr(server, "_run_manual_arm_ring_loop", _fake_ma_loop)
+        next_st = await server._start_manual_arm_ring(sid)
+        assert next_st["status"] == "running"
+        assert next_st["ring_index"] == 2
+        assert server.hub.rig._stop_requested is False
+        await server.hub.auto_scan_tasks[sid]
+        assert fresh_mgr.current_lease_dict() is None
+
+        # 3. start_auto_scan / start_cleanup_scan preserve E-Stop latch on 409 hardware_busy
+        server.hub.auto_scans.pop(sid, None)
+        server.hub.rig._stop_requested = True
+        await fresh_mgr.acquire("prescan", session_id=sid, label="AI Pre-Scan")
+        with pytest.raises(HardwareBusyError):
+            await server.start_auto_scan(sid, {"dry_run": True, "auto_connect_rig": False, "elevation_angles": [25.0], "shots_per_ring": 6})
+        assert server.hub.rig._stop_requested is True
+        assert sid not in server.hub.auto_scans
+        with pytest.raises(HardwareBusyError):
+            await server.start_cleanup_scan(sid, {"dry_run": True, "auto_connect_rig": False})
+        assert server.hub.rig._stop_requested is True
+        assert sid not in server.hub.auto_scans
+        await fresh_mgr.release("prescan", session_id=sid, force=True)
+
+        # 4. Full-auto start_auto_scan rolls back auto_scans[sid] and lease if create_task raises
+        orig_create_task = asyncio.create_task
+
+        def _boom_create_task(coro):
+            coro.close()
+            raise RuntimeError("simulated task spawn failure")
+
+        monkeypatch.setattr(asyncio, "create_task", _boom_create_task)
+        with pytest.raises(RuntimeError, match="simulated task spawn failure"):
+            await server.start_auto_scan(sid, {"dry_run": True, "auto_connect_rig": False, "elevation_angles": [25.0], "shots_per_ring": 6})
+        monkeypatch.setattr(asyncio, "create_task", orig_create_task)
+        assert sid not in server.hub.auto_scans
+        assert fresh_mgr.current_lease_dict() is None
+
+    asyncio.run(_run_all())
+
+    # 5. Contending HTTP /api/rig/jog preserves _stop_requested on 409 hardware_busy
+    with TestClient(server.app, client=("127.0.0.1", 50000)) as client:
+        server.hub.hardware_lease = HardwareLeaseManager(broadcaster=server.hub._broadcast_hardware_lease)
+        server.hub.auto_scans = {}
+        server.hub.auto_scan_tasks = {}
+        asyncio.run(server.hub.hardware_lease.acquire("prescan", session_id=sid, label="AI Pre-Scan"))
+        server.hub.rig._stop_requested = True
+        r = client.post("/api/rig/jog", json={"delta_deg": 5.0})
+        assert r.status_code == 409
+        assert r.json()["error_code"] == "hardware_busy"
+        assert server.hub.rig._stop_requested is True

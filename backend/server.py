@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from contextlib import asynccontextmanager
+import copy
 import functools
 import hashlib
 import hmac
@@ -7636,9 +7637,9 @@ async def calibrate_rig_kinematics(payload: Optional[Dict[str, Any]] = Body(defa
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        await hub.hardware_lease.acquire("rig_calibration", session_id=session_id or None, label="Rig Calibration")
         hub.rig._stop_requested = False
         hub.calibration_stop_requested = False
-        await hub.hardware_lease.acquire("rig_calibration", session_id=session_id or None, label="Rig Calibration")
         hub.calibration_active_run_id = run_id
         hub.calibration_active_mat_preset = mat_preset
         hub.calibration_active_scale_factor = printer_scale_factor
@@ -8947,8 +8948,8 @@ async def rig_jog(payload: Dict) -> Dict:
                         "Press Emergency Stop first."
                     ),
                 )
-            hub.rig._stop_requested = False
             async with hub.hardware_lease.hold("manual_jog", label="Manual Rig Jog"):
+                hub.rig._stop_requested = False
                 if payload.get("home"):
                     st = await hub.rig.home()
                 elif "arm_probe_deg" in payload and payload["arm_probe_deg"] is not None:
@@ -9183,9 +9184,9 @@ async def rig_aim_to_view(session_id: str, payload: Dict = Body(default={})) -> 
             ),
         )
 
-    hub.rig._stop_requested = False
     try:
         async with hub.hardware_lease.hold("aim_to_view", session_id=session_id, label="Aim Rig to View"):
+            hub.rig._stop_requested = False
             st = await hub.rig.move(
                 turntable_deg=solved["unwrapped_turntable_deg"],
                 arm_deg=solved["arm_deg"],
@@ -10721,28 +10722,29 @@ async def _start_manual_arm_ring(
                 detail=f"Motorized rig is already busy running an Auto-Scan for session '{other_sid}'. Stop it first.",
             )
 
-    if auto_reconstruct_override is not None:
-        state["auto_reconstruct"] = auto_reconstruct_override
-
-    shots_per_ring = int(state.get("shots_per_ring") or 18)
-    next_ring = int(state.get("ring_index") or 0) + 1
-    state["ring_index"] = next_ring
-    state["total_rings"] = None
-    state["ring_completed_shots"] = 0
-    state["total_shots"] = next_ring * shots_per_ring
-    state["status"] = "running"
-    state["stop_requested"] = False
-    state["can_resume"] = False
-    state.pop("resume_context", None)
-    state["error"] = None
-    state["next_suggested_deg"] = None
-    state["message"] = f"Ring {next_ring} · Spinning 360°"
-    state["arm_deg"] = hub.rig.arm_deg
-    state["turntable_deg"] = hub.rig.turntable_deg
-    hub.rig._stop_requested = False
-
+    prev_state = copy.deepcopy(state)
     await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
     try:
+        hub.rig._stop_requested = False
+        if auto_reconstruct_override is not None:
+            state["auto_reconstruct"] = auto_reconstruct_override
+
+        shots_per_ring = int(state.get("shots_per_ring") or 18)
+        next_ring = int(state.get("ring_index") or 0) + 1
+        state["ring_index"] = next_ring
+        state["total_rings"] = None
+        state["ring_completed_shots"] = 0
+        state["total_shots"] = next_ring * shots_per_ring
+        state["status"] = "running"
+        state["stop_requested"] = False
+        state["can_resume"] = False
+        state.pop("resume_context", None)
+        state["error"] = None
+        state["next_suggested_deg"] = None
+        state["message"] = f"Ring {next_ring} · Spinning 360°"
+        state["arm_deg"] = hub.rig.arm_deg
+        state["turntable_deg"] = hub.rig.turntable_deg
+
         await hub.broadcast(
             session_id,
             {
@@ -10754,6 +10756,7 @@ async def _start_manual_arm_ring(
         task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
         hub.auto_scan_tasks[session_id] = task
     except Exception:
+        hub.auto_scans[session_id] = prev_state
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
     return state
@@ -11025,9 +11028,6 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
     ):
         auto_focus_platter = False
 
-    # Clear any prior emergency-stop latch before starting a fresh user-initiated Auto-Scan
-    hub.rig._stop_requested = False
-
     if manual_arm:
         state = {
             "status": "running",
@@ -11071,6 +11071,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             "message": "Ring 1 · Spinning 360°",
         }
         await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan (Manual Arm)")
+        hub.rig._stop_requested = False
         hub.auto_scans[session_id] = state
         try:
             task = asyncio.create_task(_run_manual_arm_ring_loop(session_id))
@@ -11164,6 +11165,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
         ),
     }
     await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
+    hub.rig._stop_requested = False
     hub.auto_scans[session_id] = state
     try:
         if effective_capture_mode == "continuous_sweep":
@@ -11201,6 +11203,7 @@ async def start_auto_scan(session_id: str, payload: Optional[Dict] = Body(defaul
             )
         hub.auto_scan_tasks[session_id] = task
     except Exception:
+        hub.auto_scans.pop(session_id, None)
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
     return state
@@ -11355,7 +11358,11 @@ async def stop_auto_scan(session_id: str) -> Dict:
     if state:
         state["stop_failed"] = False
         state["stop_error"] = None
-        if state.get("status") in ("stop_failed", "waiting_for_arm"):
+        active_task = hub.auto_scan_tasks.get(session_id)
+        no_live_task = active_task is None or active_task.done()
+        if state.get("status") in ("stop_failed", "waiting_for_arm") or (
+            state.get("status") == "running" and no_live_task
+        ):
             state["status"] = "stopped"
             state["error"] = None
             state["message"] = (
@@ -11485,85 +11492,86 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
                 ),
             )
 
-    hub.rig._stop_requested = False
-
-    state["status"] = "running"
-    state["stop_requested"] = False
-    state["stop_failed"] = False
-    state["stop_error"] = None
-    state["error"] = None
-    state["can_resume"] = False
-    state["resumed"] = True
-    state["next_suggested_deg"] = None
-    state["arm_deg"] = hub.rig.arm_deg
-    state["turntable_deg"] = hub.rig.turntable_deg
-    state.pop("resume_context", None)
-
-    settle_ms = int(ctx.get("settle_ms") if ctx.get("settle_ms") is not None else 200)
-    upload_timeout_s = float(ctx.get("upload_timeout_s") or 12.0)
-    auto_reconstruct = bool(ctx.get("auto_reconstruct", True))
-    recon_detail = str(ctx.get("detail") or "full")
-    dry_run = bool(ctx.get("dry_run", False))
-    auto_torch = bool(ctx.get("auto_torch", False))
-    auto_torch_below_deg = float(
-        ctx.get("auto_torch_below_deg") if ctx.get("auto_torch_below_deg") is not None else 50.0
-    )
-    auto_focus_platter = bool(ctx.get("auto_focus_platter", True))
-    sweep_speed_deg_s = float(ctx.get("sweep_speed_deg_s") or 30.0)
-    focus_bracket_count = _normalize_focus_bracket_count(ctx.get("focus_bracket_count"), default=1, strict=False)
-    focus_bracket_positions = _normalize_focus_bracket_positions(
-        ctx.get("focus_bracket_positions") if ctx.get("focus_bracket_positions") else None,
-        focus_bracket_count,
-        strict=False,
-    )
-    zoom_hint = _capture_profile_zoom_hint(capture_profile)
-    raw_ctx_zoom = ctx.get("zoom_factor")
-    zoom_factor = (
-        zoom_hint
-        if zoom_hint is not None
-        else (
-            round(float(raw_ctx_zoom), 2)
-            if isinstance(raw_ctx_zoom, (int, float)) and not isinstance(raw_ctx_zoom, bool) and math.isfinite(float(raw_ctx_zoom)) and float(raw_ctx_zoom) > 0.0
-            else 1.0
-        )
-    )
-    prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
-        ctx.get("prescan_scale_reference"),
-        ctx.get("calibration_scale_mm_per_unit"),
-        strict=False,
-    )
-
-    state["elevation_angles"] = elevation_angles
-    state["shots_per_ring"] = shots_per_ring
-    state["settle_ms"] = settle_ms
-    state["upload_timeout_s"] = upload_timeout_s
-    state["auto_reconstruct"] = auto_reconstruct
-    state["detail"] = recon_detail
-    state["max_polys"] = _normalize_poly_budget(ctx.get("max_polys"))
-    state["preset"] = ctx.get("preset")
-    state["cpu_mode"] = ctx.get("cpu_mode")
-    state["dry_run"] = dry_run
-    state["manual_arm"] = manual_arm
-    state["capture_mode"] = capture_mode
-    state["capture_profile"] = capture_profile
-    state["zoom_factor"] = zoom_factor
-    state["focus_bracket_count"] = focus_bracket_count
-    state["focus_bracket_positions"] = list(focus_bracket_positions)
-    state["focus_stacked_photos"] = int(ctx.get("focus_stacked_photos") or 0)
-    state["single_frame_fallback_photos"] = int(ctx.get("single_frame_fallback_photos") or 0)
-    state["prescan_scale_reference"] = dict(prescan_scale_ref) if prescan_scale_ref is not None else None
-    state["calibration_scale_mm_per_unit"] = calibration_scale_mm_per_unit
-    state["surface_mode"] = str(ctx.get("surface_mode") or "standard")
-    state["auto_torch"] = auto_torch
-    state["auto_torch_below_deg"] = auto_torch_below_deg
-    state["auto_focus_platter"] = auto_focus_platter
-    state["sweep_speed_deg_s"] = sweep_speed_deg_s
-    state["scan_pass"] = 2 if ctx.get("scan_pass") == 2 else 1
-    state.setdefault("completed_shots", int(ctx.get("completed_shots") or 0))
-    state.setdefault("captured_photos", int(ctx.get("captured_photos") or 0))
-
+    prev_state = copy.deepcopy(state)
     await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Auto-Scan")
     try:
+        hub.rig._stop_requested = False
+
+        state["status"] = "running"
+        state["stop_requested"] = False
+        state["stop_failed"] = False
+        state["stop_error"] = None
+        state["error"] = None
+        state["can_resume"] = False
+        state["resumed"] = True
+        state["next_suggested_deg"] = None
+        state["arm_deg"] = hub.rig.arm_deg
+        state["turntable_deg"] = hub.rig.turntable_deg
+        state.pop("resume_context", None)
+
+        settle_ms = int(ctx.get("settle_ms") if ctx.get("settle_ms") is not None else 200)
+        upload_timeout_s = float(ctx.get("upload_timeout_s") or 12.0)
+        auto_reconstruct = bool(ctx.get("auto_reconstruct", True))
+        recon_detail = str(ctx.get("detail") or "full")
+        dry_run = bool(ctx.get("dry_run", False))
+        auto_torch = bool(ctx.get("auto_torch", False))
+        auto_torch_below_deg = float(
+            ctx.get("auto_torch_below_deg") if ctx.get("auto_torch_below_deg") is not None else 50.0
+        )
+        auto_focus_platter = bool(ctx.get("auto_focus_platter", True))
+        sweep_speed_deg_s = float(ctx.get("sweep_speed_deg_s") or 30.0)
+        focus_bracket_count = _normalize_focus_bracket_count(ctx.get("focus_bracket_count"), default=1, strict=False)
+        focus_bracket_positions = _normalize_focus_bracket_positions(
+            ctx.get("focus_bracket_positions") if ctx.get("focus_bracket_positions") else None,
+            focus_bracket_count,
+            strict=False,
+        )
+        zoom_hint = _capture_profile_zoom_hint(capture_profile)
+        raw_ctx_zoom = ctx.get("zoom_factor")
+        zoom_factor = (
+            zoom_hint
+            if zoom_hint is not None
+            else (
+                round(float(raw_ctx_zoom), 2)
+                if isinstance(raw_ctx_zoom, (int, float)) and not isinstance(raw_ctx_zoom, bool) and math.isfinite(float(raw_ctx_zoom)) and float(raw_ctx_zoom) > 0.0
+                else 1.0
+            )
+        )
+        prescan_scale_ref, calibration_scale_mm_per_unit = _normalize_prescan_scale_reference(
+            ctx.get("prescan_scale_reference"),
+            ctx.get("calibration_scale_mm_per_unit"),
+            strict=False,
+        )
+
+        state["elevation_angles"] = elevation_angles
+        state["shots_per_ring"] = shots_per_ring
+        state["settle_ms"] = settle_ms
+        state["upload_timeout_s"] = upload_timeout_s
+        state["auto_reconstruct"] = auto_reconstruct
+        state["detail"] = recon_detail
+        state["max_polys"] = _normalize_poly_budget(ctx.get("max_polys"))
+        state["preset"] = ctx.get("preset")
+        state["cpu_mode"] = ctx.get("cpu_mode")
+        state["dry_run"] = dry_run
+        state["manual_arm"] = manual_arm
+        state["capture_mode"] = capture_mode
+        state["capture_profile"] = capture_profile
+        state["zoom_factor"] = zoom_factor
+        state["focus_bracket_count"] = focus_bracket_count
+        state["focus_bracket_positions"] = list(focus_bracket_positions)
+        state["focus_stacked_photos"] = int(ctx.get("focus_stacked_photos") or 0)
+        state["single_frame_fallback_photos"] = int(ctx.get("single_frame_fallback_photos") or 0)
+        state["prescan_scale_reference"] = dict(prescan_scale_ref) if prescan_scale_ref is not None else None
+        state["calibration_scale_mm_per_unit"] = calibration_scale_mm_per_unit
+        state["surface_mode"] = str(ctx.get("surface_mode") or "standard")
+        state["auto_torch"] = auto_torch
+        state["auto_torch_below_deg"] = auto_torch_below_deg
+        state["auto_focus_platter"] = auto_focus_platter
+        state["sweep_speed_deg_s"] = sweep_speed_deg_s
+        state["scan_pass"] = 2 if ctx.get("scan_pass") == 2 else 1
+        state.setdefault("completed_shots", int(ctx.get("completed_shots") or 0))
+        state.setdefault("captured_photos", int(ctx.get("captured_photos") or 0))
+
         if manual_arm:
             advance_ring = bool(ctx.get("advance_ring_on_resume", False))
             if advance_ring:
@@ -11637,6 +11645,7 @@ async def resume_auto_scan(session_id: str, payload: Optional[Dict] = Body(defau
             )
         hub.auto_scan_tasks[session_id] = task
     except Exception:
+        hub.auto_scans[session_id] = prev_state
         await asyncio.shield(hub.hardware_lease.release("auto_scan", session_id=session_id, force=True))
         raise
     await hub.broadcast(
@@ -13640,7 +13649,6 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
     else:
         selected_count = len(all_targets)
 
-    hub.rig._stop_requested = False
     state = {
         "status": "running",
         "stop_requested": False,
@@ -13668,6 +13676,7 @@ async def start_cleanup_scan(session_id: str, payload: Optional[Dict] = Body(def
         "message": f"Starting Clean-Up Scan ({selected_count} blurry spot{'s' if selected_count != 1 else ''})...",
     }
     await hub.hardware_lease.acquire("auto_scan", session_id=session_id, label="Clean-Up Scan")
+    hub.rig._stop_requested = False
     hub.auto_scans[session_id] = state
     try:
         task = asyncio.create_task(
